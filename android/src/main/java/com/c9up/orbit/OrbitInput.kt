@@ -5,6 +5,7 @@ import android.graphics.Typeface
 import android.text.Editable
 import android.text.InputFilter
 import android.text.InputType
+import android.text.Spanned
 import android.text.TextWatcher
 import android.util.TypedValue
 import android.view.Gravity
@@ -126,7 +127,7 @@ class OrbitInput(context: Context) : EditText(context), Framed {
       imeOptions = EditorInfo.IME_ACTION_SEND
     }
     val max = p.optInt("maxLength", 0)
-    filters = if (max > 0) arrayOf(InputFilter.LengthFilter(max)) else arrayOf()
+    filters = if (max > 0) arrayOf(MaxLength(max)) else arrayOf()
     val editable = p.optBoolean("editable", true)
     isEnabled = editable
     isFocusableInTouchMode = editable
@@ -182,5 +183,27 @@ class OrbitInput(context: Context) : EditText(context), Framed {
     super.onMeasure(
       MeasureSpec.makeMeasureSpec(frame[2].toInt(), MeasureSpec.EXACTLY),
       MeasureSpec.makeMeasureSpec(frame[3].toInt(), MeasureSpec.EXACTLY))
+  }
+}
+
+/**
+ * `maxlength` as HTML keeps it: an edit may not make the value longer than
+ * `max`, nor longer than it already is when the app set it longer. Android's
+ * LengthFilter caps at `max` alone: over it, it turns any replacement into
+ * "", and a keyboard that composes the current word (SwiftKey replaces "B"
+ * by "Bx") erased the "B".
+ */
+internal class MaxLength(private val max: Int) : InputFilter {
+  override fun filter(source: CharSequence, start: Int, end: Int, dest: Spanned, dstart: Int, dend: Int): CharSequence? {
+    var keep = maxOf(max, dest.length) - (dest.length - (dend - dstart))
+    return when {
+      keep <= 0 -> ""
+      keep >= end - start -> null
+      else -> {
+        keep += start
+        if (Character.isHighSurrogate(source[keep - 1])) keep--
+        source.subSequence(start, keep)
+      }
+    }
   }
 }
