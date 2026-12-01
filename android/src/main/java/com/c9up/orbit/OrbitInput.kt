@@ -76,7 +76,6 @@ class OrbitInput(context: Context) : EditText(context), Framed {
     val weight = p.optString("fontWeight", "400")
     val bold = weight == "bold" || (weight.toIntOrNull() ?: 400) >= 600
     val italic = p.optString("fontStyle") == "italic"
-    setTypeface(Typeface.DEFAULT, (if (bold) Typeface.BOLD else 0) or (if (italic) Typeface.ITALIC else 0))
 
     val multiline = p.optBoolean("multiline", false)
     var type = when (p.optString("keyboard", "text")) {
@@ -90,13 +89,18 @@ class OrbitInput(context: Context) : EditText(context), Framed {
     if (p.optBoolean("secure", false)) type = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
     if (multiline) type = type or InputType.TYPE_TEXT_FLAG_MULTI_LINE
     if (inputType != type) inputType = type
+    // The input type alone makes the field single- or multi-line. Not
+    // `isSingleLine`: `setSingleLine` swaps the transformation method for
+    // SingleLineTransformationMethod, which drops a password's masking and
+    // shows it in clear.
+    // After the type: a password type sets a monospace typeface, which HTML
+    // does not.
+    setTypeface(Typeface.DEFAULT, (if (bold) Typeface.BOLD else 0) or (if (italic) Typeface.ITALIC else 0))
     val rows = p.optInt("rows", 1).coerceAtLeast(1)
     if (multiline) {
       minLines = rows
       gravity = Gravity.TOP or Gravity.START
-      isSingleLine = false
     } else {
-      isSingleLine = true
       gravity = Gravity.CENTER_VERTICAL or Gravity.START
       imeOptions = EditorInfo.IME_ACTION_SEND
     }
