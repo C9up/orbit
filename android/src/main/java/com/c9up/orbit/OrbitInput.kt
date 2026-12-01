@@ -64,7 +64,7 @@ class OrbitInput(context: Context) : EditText(context), Framed {
 
   private fun isMultiline() = inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE != 0
 
-  /** Apply orbit-host's INPUT payload (JSON); sizes in dp. */
+  /** Apply orbit-host's INPUT payload (JSON); sizes in dp, the font size in sp. */
   fun apply(json: String, density: Float) {
     if (json == lastJson) return
     lastJson = json
@@ -72,7 +72,8 @@ class OrbitInput(context: Context) : EditText(context), Framed {
     hint = p.optString("placeholder", "")
     if (p.has("placeholderColor")) setHintTextColor(p.getInt("placeholderColor"))
     if (p.has("color")) setTextColor(p.getInt("color"))
-    setTextSize(TypedValue.COMPLEX_UNIT_DIP, p.optDouble("fontSize", 14.0).toFloat())
+    // sp: the user's font size, as the texts measured by OrbitText.decode.
+    setTextSize(TypedValue.COMPLEX_UNIT_SP, p.optDouble("fontSize", 14.0).toFloat())
     val weight = p.optString("fontWeight", "400")
     val bold = weight == "bold" || (weight.toIntOrNull() ?: 400) >= 600
     val italic = p.optString("fontStyle") == "italic"

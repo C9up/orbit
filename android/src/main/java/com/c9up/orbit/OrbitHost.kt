@@ -1,8 +1,10 @@
 package com.c9up.orbit
 
 import android.app.Activity
+import android.content.res.Resources
 import android.os.Handler
 import android.os.Looper
+import android.util.DisplayMetrics
 import android.view.Choreographer
 import android.view.View
 import android.view.ViewGroup
@@ -102,9 +104,15 @@ object OrbitHost {
   var density = 1f
     private set
 
+  /** The activity's display metrics: density and the user's font size, for text. */
+  @Volatile
+  var metrics: DisplayMetrics = Resources.getSystem().displayMetrics
+    private set
+
   /** `animate`: tick animations into views on vsync (view host); the self-drawn host ticks them while drawing. */
   fun attach(activity: Activity, animate: Boolean = true): View {
     density = activity.resources.displayMetrics.density
+    metrics = activity.resources.displayMetrics
     // The C++ side lives in libappmodules; make sure it is loaded before binding.
     com.facebook.soloader.SoLoader.loadLibrary("appmodules")
     nativeInit()
@@ -150,7 +158,7 @@ object OrbitHost {
   /** Text size in dp, packed as two float bit patterns (width high, height low). */
   @JvmStatic
   fun measureText(spans: ByteArray, maxWidth: Float): Long {
-    val text = OrbitText.decode(spans, density)
+    val text = OrbitText.decode(spans, metrics)
     val maxPx = if (maxWidth.isInfinite() || maxWidth > 1e6f) Int.MAX_VALUE / 2 else (maxWidth * density).toInt()
     val (w, h) = text.measure(maxPx)
     // The width in whole dp, rounded up: the layout rounds frames to whole dp,
@@ -207,7 +215,7 @@ object OrbitHost {
         OP_TEXT -> {
           val bytes = ByteArray(buf.int)
           buf.get(bytes)
-          (views[tag] as? OrbitTextView)?.setText(OrbitText.decode(bytes, density))
+          (views[tag] as? OrbitTextView)?.setText(OrbitText.decode(bytes, metrics))
         }
         OP_INPUT -> {
           val bytes = ByteArray(buf.int)

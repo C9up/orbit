@@ -16,6 +16,8 @@ import android.text.style.ForegroundColorSpan
 import android.text.style.LineHeightSpan
 import android.text.style.StyleSpan
 import android.text.style.TypefaceSpan
+import android.util.DisplayMetrics
+import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
@@ -286,7 +288,12 @@ class OrbitText(val text: CharSequence, private val align: Layout.Alignment, pri
   }
 
   companion object {
-    fun decode(bytes: ByteArray, density: Float): OrbitText {
+    /**
+     * Sizes and line heights are CSS px, drawn as sp: they follow the user's
+     * font size (Android 14+ scales large text less), as React Native's Text.
+     */
+    fun decode(bytes: ByteArray, metrics: DisplayMetrics): OrbitText {
+      val sp = { value: Float -> TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, value, metrics) }
       val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
       val align = when (buf.get().toInt()) {
         1 -> Layout.Alignment.ALIGN_CENTER
@@ -305,10 +312,10 @@ class OrbitText(val text: CharSequence, private val align: Layout.Alignment, pri
         out.append(String(raw, Charsets.UTF_8))
         val end = out.length
         if (index == 0) {
-          paint.textSize = size * density
+          paint.textSize = sp(size)
           paint.color = color
         }
-        out.setSpan(AbsoluteSizeSpan((size * density).toInt()), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        out.setSpan(AbsoluteSizeSpan(sp(size).toInt()), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         out.setSpan(ForegroundColorSpan(color), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         val italic = flags and 2 != 0
         val weight = flags shr 4
@@ -323,7 +330,7 @@ class OrbitText(val text: CharSequence, private val align: Layout.Alignment, pri
         }
       }
       if (lineHeight > 0f && out.isNotEmpty()) {
-        out.setSpan(CssLineHeight(Math.round(lineHeight * density)), 0, out.length, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
+        out.setSpan(CssLineHeight(Math.round(sp(lineHeight))), 0, out.length, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
       }
       return OrbitText(out, align, paint)
     }
