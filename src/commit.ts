@@ -239,6 +239,7 @@ export class Root {
 	readonly #tree: NativeNode;
 	#scheduled = false;
 	#rootSent = false;
+	#remount = false;
 	/** Every commit's report, newest last (development and benchmarks). */
 	readonly reports: OrbitReport[] = [];
 
@@ -278,9 +279,19 @@ export class Root {
 		}
 	}
 
+	/**
+	 * The platform's views are gone while the tree lives on (Android recreated
+	 * the activity: a font size, a language, a display size changed): the host
+	 * creates, styles and places every view again, in the new activity.
+	 */
+	remount(): void {
+		this.#remount = true;
+		this.commitOrReport();
+	}
+
 	commit(): OrbitReport {
 		this.#scheduled = false;
-		const ops: unknown[] = [];
+		const ops: unknown[] = this.#remount ? [["m", this.#tree.tag]] : [];
 		const bytes: Bytes = [];
 		const sent: Sent = { created: [], patched: [], walked: [] };
 		visit(this.#tree, ops, bytes, sent);
@@ -301,6 +312,7 @@ export class Root {
 			throw refusal(answer);
 		}
 		this.#rootSent = true;
+		this.#remount = false;
 		for (const tag of answer.deleted) {
 			const node = byTag.get(tag);
 			if (!node) continue;

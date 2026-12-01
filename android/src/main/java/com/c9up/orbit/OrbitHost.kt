@@ -108,8 +108,14 @@ object OrbitHost {
     // The C++ side lives in libappmodules; make sure it is loaded before binding.
     com.facebook.soloader.SoLoader.loadLibrary("appmodules")
     nativeInit()
+    // A recreated activity (font size, language, display size…) attaches
+    // again: the last one's views die with it. JS asks the host to mount every
+    // view again (`Root.remount`); images keep their bytes, by tag.
+    views.clear()
+    early.clear()
     val view = OrbitRoot(activity)
     root = view
+    Choreographer.getInstance().removeFrameCallback(frame)
     if (animate) Choreographer.getInstance().postFrameCallback(frame)
     return view
   }

@@ -25,6 +25,7 @@ import {
 	Dimensions,
 	TurboModuleRegistry,
 } from "react-native";
+import type { Root } from "../commit.js";
 import { E_ORBIT_NO_HOST } from "../errors.js";
 import { NATIVE_MODULE_NAME, type OrbitHost, useHost } from "../host.js";
 import { goBack } from "../stack.js";
@@ -92,12 +93,32 @@ function followSystemScheme(): void {
 	});
 }
 
+/**
+ * React Native stops the activity's surface when the activity goes — recreated
+ * for a change it does not handle (font size, language, display size), or
+ * finished by the back button — through a global only React's renderer
+ * installs: without it the call throws and the app dies. orbit's tree outlives
+ * the activity, so there is nothing to stop: the next activity shows it again.
+ */
+function installStopSurface(): void {
+	const global = globalThis as { RN$stopSurface?: (surfaceId: number) => void };
+	global.RN$stopSurface ??= () => {};
+}
+
 /** Register `root` as the app and mount it when the activity starts. */
 export function run(
 	root: (props: LaunchProps) => TemplateResult,
 	options: RunOptions = {},
 ): void {
+	installStopSurface();
+	let mounted: Root | null = null;
 	AppRegistry.registerRunnable(APP_NAME, ({ initialProps }) => {
+		// A new activity (the last one was recreated or closed): the app, its
+		// state and its listeners are still here, only its views are new.
+		if (mounted) {
+			mounted.remount();
+			return;
+		}
 		const host = TurboModuleRegistry.getEnforcing(NATIVE_MODULE_NAME);
 		if (!isOrbitHost(host)) {
 			throw new E_ORBIT_NO_HOST([
@@ -110,6 +131,8 @@ export function run(
 		if (scheme === "system") followSystemScheme();
 		else colorScheme(scheme);
 		BackHandler.addEventListener("hardwareBackPress", goBack);
-		mount(root(initialProps ?? {}), { viewport: Dimensions.get("window") });
+		mounted = mount(root(initialProps ?? {}), {
+			viewport: Dimensions.get("window"),
+		});
 	});
 }

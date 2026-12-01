@@ -1,9 +1,9 @@
-import { html } from "@c9up/aurora/core";
+import { html, signal } from "@c9up/aurora/core";
 import { describe, expect, it } from "vitest";
 import { colorScheme, errors, NATIVE_MODULE_NAME } from "../../src/index.js";
 import { APP_NAME, run } from "../../src/react-native/index.js";
 import { FakeHost } from "./fakeHost.js";
-import { modules, registered, setScheme } from "./reactNative.js";
+import { backHandlers, modules, registered, setScheme } from "./reactNative.js";
 
 describe("run", () => {
 	it("registers the app the generated activity starts, and mounts it with the launch props", () => {
@@ -18,6 +18,31 @@ describe("run", () => {
 		expect(host.viewport).toEqual([360, 640]);
 		const texts = host.all("RCTText").map(([tag]) => host.text(tag));
 		expect(texts).toEqual(["salut"]);
+	});
+
+	it("shows the same app again in a recreated activity, which stopped its surface first", async () => {
+		const host = new FakeHost();
+		modules.set(NATIVE_MODULE_NAME, host);
+		const count = signal(1);
+		run(() => html`<p>${() => `n=${count()}`}</p>`);
+		const start = registered.get(APP_NAME);
+		start?.({});
+		count(2);
+		await new Promise((done) => setTimeout(done, 0));
+		const handlers = backHandlers.length;
+		const batches = host.batches.length;
+		// React Native stops the old activity's surface through this global,
+		// which only React's renderer installs: it must not throw.
+		const stop = Reflect.get(globalThis, "RN$stopSurface");
+		expect(stop).toBeTypeOf("function");
+		expect(() => stop(1)).not.toThrow();
+		start?.({});
+		// One batch asking the host to mount every view again; the tree, its
+		// state and the back listener are the ones the app already had.
+		expect(host.batches.slice(batches)).toEqual([[["m", host.root]]]);
+		expect(backHandlers.length).toBe(handlers);
+		const texts = host.all("RCTText").map(([tag]) => host.text(tag));
+		expect(texts).toEqual(["n=2"]);
 	});
 
 	it("refuses a module that is not orbit's host", () => {

@@ -123,6 +123,12 @@ impl Motion {
         self.scroll.remove(&view);
     }
 
+    /// The platform's views were made again (a new activity): every bound
+    /// value is sent with the next tick, changed or not.
+    pub fn resend(&mut self) {
+        self.last.clear();
+    }
+
     pub fn bind(&mut self, view: i32, prop: u8, node: i32) {
         self.bindings
             .retain(|(v, p, _)| !(*v == view && *p == prop));

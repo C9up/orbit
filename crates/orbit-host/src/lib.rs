@@ -872,6 +872,23 @@ impl Host {
                     }
                 }
                 "r" => self.root = Some(tag),
+                // The platform's views are gone (Android recreated the
+                // activity): forget what was mounted, so this commit creates,
+                // styles and places every view of the tree again. Texts are
+                // measured again — the new activity may have another density.
+                "m" => {
+                    self.mounted.clear();
+                    self.mounted_root = None;
+                    self.measure_cache.clear();
+                    for node in self.nodes.values() {
+                        if matches!(node.kind, Kind::Text | Kind::TextInput) {
+                            if let Some(id) = node.taffy {
+                                self.tree.mark_dirty(id).map_err(|e| e.to_string())?;
+                            }
+                        }
+                    }
+                    motion::with(|m| m.resend());
+                }
                 _ => {}
             }
         }
@@ -1771,6 +1788,20 @@ mod tests {
         let (out, info) = commit(&mut host, r#"[["k",1,[]]]"#);
         assert_eq!(info.deleted, vec![3]);
         assert_eq!(codes(&out), vec![OP_CHILDREN, OP_DELETE]);
+    }
+
+    #[test]
+    fn mounting_again_sends_the_whole_tree_and_measures_its_texts_again() {
+        let mut host = Host::default();
+        let tree = r#"[["c",1,"RCTView",{}],["c",2,"RCTText",{}],["c",3,"RCTRawText",{"text":"hi"}],["k",2,[3]],["k",1,[2]],["r",1]]"#;
+        let (first, _) = commit(&mut host, tree);
+        let (idle, info) = commit(&mut host, "[]");
+        assert!(idle.is_empty());
+        assert_eq!(info.measures, 0);
+        let (again, info) = commit(&mut host, r#"[["m",1]]"#);
+        assert_eq!(again, first);
+        assert!(info.deleted.is_empty());
+        assert!(info.measures > 0);
     }
 
     /// Frames of every tag in `tags`, in the root's coordinates.
