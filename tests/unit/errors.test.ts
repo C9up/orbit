@@ -1,4 +1,5 @@
 import { Exception } from "@c9up/flare";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 import { errors } from "../../src/index.js";
 
@@ -21,5 +22,19 @@ describe("orbit > errors", () => {
 		const encoding = new errors.E_ORBIT_UNSUPPORTED_ENCODING("latin1");
 		expect(encoding).toBeInstanceOf(RangeError);
 		expect(encoding.code).toBe("E_ORBIT_UNSUPPORTED_ENCODING");
+	});
+
+	it("is exported without an export namespace, which Metro's Babel preset does not compile", () => {
+		// React Native's preset leaves `export * as x from` alone and the app's
+		// bundle fails on orbit's dist (seen with RN 0.87.1).
+		const src = decodeURIComponent(
+			new URL("../../src/", import.meta.url).pathname,
+		);
+		const offenders = ts.sys
+			.readDirectory(src, [".ts"])
+			.filter((file) =>
+				/^\s*export\s*\*\s*as\s/m.test(ts.sys.readFile(file) ?? ""),
+			);
+		expect(offenders).toEqual([]);
 	});
 });

@@ -20,7 +20,11 @@ export {
 	type OrbitReport,
 	type Root,
 } from "./commit.js";
-export * as errors from "./errors.js";
+
+// Not `export * as errors from`: React Native's Babel preset (what Metro runs
+// over node_modules) does not transform an export namespace, and the bundle fails.
+import * as errors from "./errors.js";
+
 export { NATIVE_MODULE_NAME, type OrbitHost, useHost } from "./host.js";
 export {
 	bindMotion,
@@ -62,3 +66,4 @@ export { type GestureEvent, mount } from "./template.js";
 export { installTextDecoder, StandardTextDecoder } from "./textDecoder.js";
 /** A standard `URL` in place of the platform's, when it is not one (React Native's). */
 export { installStandardUrl, StandardURL } from "./url.js";
+export { errors };
