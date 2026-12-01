@@ -83,6 +83,11 @@ object OrbitHost {
     }
   }
 
+  /** A recreated activity's fields and scroll views take these back at creation, by tag. */
+  private val keptInputs = HashMap<Int, OrbitInput.Kept>()
+  private val keptScrolls = HashMap<Int, Int>()
+  private val restoring = ArrayList<OrbitScroll>()
+
   /** Motion values that reached a view before its creation, by tag then prop. */
   private val early = HashMap<Int, HashMap<Int, Float>>()
 
@@ -119,6 +124,17 @@ object OrbitHost {
     // A recreated activity (font size, language, display size…) attaches
     // again: the last one's views die with it. JS asks the host to mount every
     // view again (`Root.remount`); images keep their bytes, by tag.
+    // What the user typed and how far a list was scrolled live in those
+    // views, not in the tree: carried over to the views of the same tags.
+    keptInputs.clear()
+    keptScrolls.clear()
+    restoring.clear()
+    for ((tag, old) in views) {
+      when (old) {
+        is OrbitInput -> keptInputs[tag] = old.keep()
+        is OrbitScroll -> if (old.scrollY > 0) keptScrolls[tag] = old.scrollY
+      }
+    }
     views.clear()
     early.clear()
     val view = OrbitRoot(activity)
@@ -174,6 +190,9 @@ object OrbitHost {
     val root = root ?: return
     val buf = ByteBuffer.wrap(ops).order(ByteOrder.LITTLE_ENDIAN)
     val context = root.context
+    // Values bound before their view existed, set once the batch has given
+    // the view its look: OP_LOOK sets the static opacity, which they override.
+    val bound = ArrayList<Pair<View, HashMap<Int, Float>>>()
     while (buf.hasRemaining()) {
       val code = buf.get().toInt()
       val tag = buf.int
@@ -189,7 +208,11 @@ object OrbitHost {
           }
           view.tag = tag
           views[tag] = view
-          early.remove(tag)?.forEach { (prop, value) -> applyMotion(view, prop, value) }
+          keptInputs.remove(tag)?.let { (view as? OrbitInput)?.restore(it) }
+          keptScrolls.remove(tag)?.let { y ->
+            (view as? OrbitScroll)?.let { it.restoreY = y; restoring.add(it) }
+          }
+          early.remove(tag)?.let { bound.add(view to it) }
         }
         OP_DELETE -> {
           early.remove(tag)
@@ -244,6 +267,8 @@ object OrbitHost {
         else -> throw IllegalStateException("unknown op $code")
       }
     }
+    for ((view, values) in bound) values.forEach { (prop, value) -> applyMotion(view, prop, value) }
+    if (restoring.isNotEmpty()) restoring.removeAll { it.restore() }
   }
 
   /** Make `parent`'s children exactly `wanted`, moving only what is out of place. */

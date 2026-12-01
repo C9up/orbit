@@ -83,6 +83,18 @@ class OrbitScroll(context: Context) : ScrollView(context), Framed {
     }
   }
 
+  /** The last activity's offset in px, taken back once the content is placed; -1 for none. */
+  var restoreY = -1
+
+  /** Scroll back to [restoreY] once the content has its frame; true when done. */
+  fun restore(): Boolean {
+    val content = getChildAt(0) ?: return false
+    if (content.height <= 0) return false
+    scrollTo(0, restoreY)
+    restoreY = -1
+    return true
+  }
+
   override fun setFrame(x: Float, y: Float, w: Float, h: Float) {
     frame[0] = x; frame[1] = y; frame[2] = w; frame[3] = h
     applyFrame(frame)

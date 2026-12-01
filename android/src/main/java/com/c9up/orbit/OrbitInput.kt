@@ -62,6 +62,26 @@ class OrbitInput(context: Context) : EditText(context), Framed {
     OrbitHost.nativeDispatchText(tag, type, text?.toString() ?: "")
   }
 
+  /** What the user typed, the caret and the focus, carried to a recreated activity's field. */
+  class Kept(val text: String, val version: Int, val start: Int, val end: Int, val focused: Boolean)
+
+  fun keep() = Kept(text?.toString() ?: "", appliedVersion, selectionStart, selectionEnd, hasFocus())
+
+  /** Before its first payload: the payload's value is the one the old field had applied. */
+  fun restore(kept: Kept) {
+    appliedVersion = kept.version
+    muted = true
+    setValue(kept.text)
+    muted = false
+    // After the first payload, whose input type moves the caret, and once in
+    // the window: the keyboard comes back with the focus.
+    post {
+      val length = text?.length ?: 0
+      setSelection(kept.start.coerceIn(0, length), kept.end.coerceIn(0, length))
+      if (kept.focused) requestFocus()
+    }
+  }
+
   private fun isMultiline() = inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE != 0
 
   /** Apply orbit-host's INPUT payload (JSON); sizes in dp, the font size in sp. */
