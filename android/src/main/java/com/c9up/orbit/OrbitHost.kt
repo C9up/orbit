@@ -65,7 +65,6 @@ object OrbitHost {
       root?.let { OrbitPress.apply(it, nativeGestureTick(frameTimeNanos)) }
       val out = nativeTick(frameTimeNanos, tags, ys)
       val buf = ByteBuffer.wrap(out, 1, out.size - 1).order(ByteOrder.LITTLE_ENDIAN)
-      if (buf.remaining() >= 9) OrbitEffects.invalidateBackdrops()
       while (buf.remaining() >= 9) {
         val tag = buf.int
         val prop = buf.get().toInt()
@@ -77,7 +76,12 @@ object OrbitHost {
           early.getOrPut(tag) { HashMap() }[prop] = value
           continue
         }
+        // The host sends a bound value every tick, changed or not.
+        if (!changes(view, prop, value)) continue
+        // Where it was and where it goes: a glass over either redraws its backdrop.
+        OrbitEffects.moving(view)
         applyMotion(view, prop, value)
+        OrbitEffects.moving(view)
       }
       Choreographer.getInstance().postFrameCallback(this)
     }
@@ -90,6 +94,15 @@ object OrbitHost {
 
   /** Motion values that reached a view before its creation, by tag then prop. */
   private val early = HashMap<Int, HashMap<Int, Float>>()
+
+  private fun changes(view: View, prop: Int, value: Float) = when (prop) {
+    PROP_OPACITY -> view.alpha != value
+    PROP_TRANSLATE_X -> view.translationX != value * density
+    PROP_TRANSLATE_Y -> view.translationY != value * density
+    PROP_SCALE -> view.scaleX != value || view.scaleY != value
+    PROP_VISIBLE -> view.visibility != (if (value > 0.5f) View.VISIBLE else View.INVISIBLE)
+    else -> true
+  }
 
   private fun applyMotion(view: View, prop: Int, value: Float) {
     when (prop) {

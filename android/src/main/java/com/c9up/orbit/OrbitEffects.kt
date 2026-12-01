@@ -93,9 +93,76 @@ object OrbitEffects {
     box.invalidate()
   }
 
-  /** Something under a glass may have moved: scrolled, mounted or animated. */
+  /** Something under a glass may have moved: scrolled or mounted. */
   fun invalidateBackdrops() {
     for (glass in glasses.keys) glass.invalidate()
+  }
+
+  /**
+   * An animation moves `view` (called before and after): only the glasses
+   * whose backdrop shows it redraw. Invalidating every glass on every tick
+   * made a looping animation anywhere redraw the whole screen each frame —
+   * the damage of a header and a bottom card is one rect, the screen —
+   * where it redrew only the animated view.
+   */
+  fun moving(view: View) {
+    for (glass in glasses.keys) {
+      if (!glass.isDirty && shows(glass, view)) glass.invalidate()
+    }
+  }
+
+  private val moved = RectF()
+  private val covered = RectF()
+
+  /** Whether `view` is drawn in `glass`'s backdrop (under it in its parent and over its box), or is the glass. */
+  private fun shows(glass: OrbitBox, view: View): Boolean {
+    if (view === glass) return true
+    val parent = glass.parent as? ViewGroup ?: return false
+    // The view's ancestor among the glass's siblings, drawn before the glass.
+    var sibling = view
+    while (sibling.parent !== parent) sibling = sibling.parent as? View ?: return false
+    if (sibling === glass || parent.indexOfChild(sibling) > parent.indexOfChild(glass)) return false
+    drawnIn(view, parent, moved)
+    coveredBy(glass, covered)
+    return RectF.intersects(moved, covered)
+  }
+
+  /** What `view` draws (see [reach]), in the coordinates of its ancestor `parent`. */
+  private fun drawnIn(view: View, parent: View, out: RectF) {
+    out.setEmpty()
+    reach(view, out)
+    var at = view
+    while (at !== parent) {
+      at.matrix.mapRect(out)
+      out.offset(at.left.toFloat(), at.top.toFloat())
+      val up = at.parent as View
+      out.offset(-up.scrollX.toFloat(), -up.scrollY.toFloat())
+      at = up
+    }
+  }
+
+  /** The box `glass` covers, in its parent's coordinates. */
+  private fun coveredBy(glass: View, out: RectF) {
+    out.set(0f, 0f, glass.width.toFloat(), glass.height.toFloat())
+    glass.matrix.mapRect(out)
+    out.offset(glass.left.toFloat(), glass.top.toFloat())
+  }
+
+  /** What `view` draws, in its own coordinates: its box and, where it does not clip, its children's. */
+  private fun reach(view: View, out: RectF) {
+    out.union(0f, 0f, view.width.toFloat(), view.height.toFloat())
+    val group = view as? ViewGroup ?: return
+    if (group is OrbitScroll || group.clipChildren) return
+    val child = RectF()
+    for (i in 0 until group.childCount) {
+      val kid = group.getChildAt(i)
+      if (kid.visibility == View.GONE) continue
+      child.setEmpty()
+      reach(kid, child)
+      kid.matrix.mapRect(child)
+      child.offset(kid.left.toFloat(), kid.top.toFloat())
+      out.union(child)
+    }
   }
 
   private fun listen(view: View) {
@@ -257,10 +324,16 @@ object OrbitEffects {
       recording.scale(BACKDROP_SCALE, BACKDROP_SCALE)
       recording.translate(-(glass.left + glass.translationX), -(glass.top + glass.translationY))
       parent.background?.draw(recording)
+      coveredBy(glass, covered)
       for (i in 0 until parent.childCount) {
         val sibling = parent.getChildAt(i)
         if (sibling === glass) break
         if (sibling.visibility != View.VISIBLE) continue
+        // A sibling away from the glass is left out: recorded, its every
+        // change (an animation looping in a header far above) would make
+        // the blurred layer redraw, and the glass's whole box with it.
+        drawnIn(sibling, parent, moved)
+        if (!RectF.intersects(moved, covered)) continue
         recording.save()
         recording.translate(sibling.left + sibling.translationX, sibling.top + sibling.translationY)
         // A scrolling sibling shows only its viewport; its content is offset by its scroll.
