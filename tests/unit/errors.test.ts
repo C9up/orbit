@@ -27,14 +27,13 @@ describe("orbit > errors", () => {
 	it("is exported without an export namespace, which Metro's Babel preset does not compile", () => {
 		// React Native's preset leaves `export * as x from` alone and the app's
 		// bundle fails on orbit's dist (seen with RN 0.87.1).
-		const src = decodeURIComponent(
-			new URL("../../src/", import.meta.url).pathname,
+		// From the package root, where vitest runs: Vite rewrites
+		// `new URL(…, import.meta.url)` into an asset URL.
+		const sources = ts.sys.readDirectory(ts.sys.resolvePath("src"), [".ts"]);
+		expect(sources.length).toBeGreaterThan(0);
+		const offenders = sources.filter((file) =>
+			/^\s*export\s*\*\s*as\s/m.test(ts.sys.readFile(file) ?? ""),
 		);
-		const offenders = ts.sys
-			.readDirectory(src, [".ts"])
-			.filter((file) =>
-				/^\s*export\s*\*\s*as\s/m.test(ts.sys.readFile(file) ?? ""),
-			);
 		expect(offenders).toEqual([]);
 	});
 });
