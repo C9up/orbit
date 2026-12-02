@@ -12,6 +12,7 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import org.json.JSONObject
 import kotlin.math.ceil
@@ -27,6 +28,7 @@ class OrbitInput(context: Context) : EditText(context), Framed {
   private var appliedVersion = -1
   private var muted = false
   private var lastJson = ""
+  private var keyboardRestartPosted = false
 
   init {
     // orbit-host sends a field's props before it attaches the field to its
@@ -127,7 +129,7 @@ class OrbitInput(context: Context) : EditText(context), Framed {
       imeOptions = EditorInfo.IME_ACTION_SEND
     }
     val max = p.optInt("maxLength", 0)
-    filters = if (max > 0) arrayOf(MaxLength(max)) else arrayOf()
+    filters = if (max > 0) arrayOf(MaxLength(max, ::restartKeyboard)) else arrayOf()
     val editable = p.optBoolean("editable", true)
     isEnabled = editable
     isFocusableInTouchMode = editable
@@ -167,6 +169,25 @@ class OrbitInput(context: Context) : EditText(context), Framed {
     setSelection(text?.length ?: 0)
   }
 
+  /**
+   * After `maxlength` refused part of an edit. A keyboard that composes the
+   * current word (SwiftKey, Gboard) keeps its own copy of it: it asked for
+   * "Bx", the field kept "B", and since the caret and the composing region did
+   * not move, Android tells it nothing. It would go on composing "Bxy", and its
+   * next deletions would only remove letters the field never had. Restarting
+   * the input makes it read the field's text again. Once the edit is over:
+   * the keyboard is in the middle of its batch.
+   */
+  private fun restartKeyboard() {
+    if (keyboardRestartPosted) return
+    keyboardRestartPosted = true
+    post {
+      keyboardRestartPosted = false
+      val keyboard = context.getSystemService(InputMethodManager::class.java)
+      if (keyboard != null && keyboard.isActive(this)) keyboard.restartInput(this)
+    }
+  }
+
   override fun setFrame(x: Float, y: Float, w: Float, h: Float) {
     frame[0] = x; frame[1] = y; frame[2] = w; frame[3] = h
     measure(
@@ -191,19 +212,16 @@ class OrbitInput(context: Context) : EditText(context), Framed {
  * `max`, nor longer than it already is when the app set it longer. Android's
  * LengthFilter caps at `max` alone: over it, it turns any replacement into
  * "", and a keyboard that composes the current word (SwiftKey replaces "B"
- * by "Bx") erased the "B".
+ * by "Bx") erased the "B". `refused` runs when part of an edit is left out.
  */
-internal class MaxLength(private val max: Int) : InputFilter {
+internal class MaxLength(private val max: Int, private val refused: () -> Unit) : InputFilter {
   override fun filter(source: CharSequence, start: Int, end: Int, dest: Spanned, dstart: Int, dend: Int): CharSequence? {
-    var keep = maxOf(max, dest.length) - (dest.length - (dend - dstart))
-    return when {
-      keep <= 0 -> ""
-      keep >= end - start -> null
-      else -> {
-        keep += start
-        if (Character.isHighSurrogate(source[keep - 1])) keep--
-        source.subSequence(start, keep)
-      }
-    }
+    val room = maxOf(max, dest.length) - (dest.length - (dend - dstart))
+    if (room >= end - start) return null
+    refused()
+    if (room <= 0) return ""
+    var keep = start + room
+    if (Character.isHighSurrogate(source[keep - 1])) keep--
+    return source.subSequence(start, keep)
   }
 }
