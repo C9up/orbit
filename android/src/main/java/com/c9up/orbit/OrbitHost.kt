@@ -122,15 +122,23 @@ object OrbitHost {
   var density = 1f
     private set
 
-  /** The activity's display metrics: density and the user's font size, for text. */
+  /**
+   * The display metrics texts are measured and drawn with: density and the
+   * user's font size. The application's, which Android updates in place when
+   * the configuration changes, before it recreates the activity: React Native
+   * starts the new activity's surface, and JS remounts and measures, before
+   * `attach` runs. The last activity's metrics measured the first texts of
+   * that remount at the old font size.
+   */
   @Volatile
-  var metrics: DisplayMetrics = Resources.getSystem().displayMetrics
-    private set
+  private var resources: Resources = Resources.getSystem()
+  val metrics: DisplayMetrics
+    get() = resources.displayMetrics
 
   /** `animate`: tick animations into views on vsync (view host); the self-drawn host ticks them while drawing. */
   fun attach(activity: Activity, animate: Boolean = true): View {
+    resources = activity.applicationContext.resources
     density = activity.resources.displayMetrics.density
-    metrics = activity.resources.displayMetrics
     // The C++ side lives in libappmodules; make sure it is loaded before binding.
     com.facebook.soloader.SoLoader.loadLibrary("appmodules")
     nativeInit()
@@ -187,6 +195,9 @@ object OrbitHost {
   /** Text size in dp, packed as two float bit patterns (width high, height low). */
   @JvmStatic
   fun measureText(spans: ByteArray, maxWidth: Float): Long {
+    // One read: the measure and its dp agree even if the configuration changes now.
+    val metrics = metrics
+    val density = metrics.density
     val text = OrbitText.decode(spans, metrics)
     val maxPx = if (maxWidth.isInfinite() || maxWidth > 1e6f) Int.MAX_VALUE / 2 else (maxWidth * density).toInt()
     val (w, h) = text.measure(maxPx)
