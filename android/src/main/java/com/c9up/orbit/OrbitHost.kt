@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.res.Resources
 import android.os.Handler
 import android.os.Looper
+import android.os.Message
 import android.util.DisplayMetrics
 import android.view.Choreographer
 import android.view.View
@@ -117,6 +118,21 @@ object OrbitHost {
   }
 
   private val main = Handler(Looper.getMainLooper())
+
+  /**
+   * Runs `block` on the UI thread as an asynchronous message. An ordinary
+   * message waits behind a sync barrier: any invalidation (a press ripple, a
+   * running animation) puts one up until the next frame is drawn, so a commit
+   * posted then reached the screen one frame late, ~9 ms at 90 Hz (story
+   * 04-04). An asynchronous one runs before that frame's traversal, like input
+   * does. Commits and scrolls stay in the order JS sent them: they all go
+   * through here.
+   */
+  private fun onMain(block: () -> Unit) {
+    val message = Message.obtain(main, block)
+    message.isAsynchronous = true
+    main.sendMessage(message)
+  }
   private val views = HashMap<Int, View>()
   private var root: OrbitRoot? = null
   var density = 1f
@@ -168,7 +184,7 @@ object OrbitHost {
   /** Called by the C++ module on the JS thread; applied on the UI thread. */
   @JvmStatic
   fun apply(ops: ByteArray) {
-    main.post {
+    onMain {
       // A section for system traces (perfetto, atrace): what a commit costs on the UI thread.
       android.os.Trace.beginSection("orbit.apply")
       try {
@@ -183,8 +199,8 @@ object OrbitHost {
   /** Called by the C++ module on the JS thread: scroll a scroll view by `by` dp, or to its end. */
   @JvmStatic
   fun scroll(tag: Int, by: Float, toEnd: Boolean) {
-    main.post {
-      val view = views[tag] as? OrbitScroll ?: return@post
+    onMain {
+      val view = views[tag] as? OrbitScroll ?: return@onMain
       if (toEnd) {
         val content = view.getChildAt(0)
         view.scrollTo(0, maxOf(0, (content?.bottom ?: 0) - view.height))

@@ -5,7 +5,7 @@ One command per axis, each in alternated series (orbit, native, orbit, ...):
 
     python3 scripts/perf/phone.py scroll  [--runs 3] [--bare]  frame times while a list scrolls
     python3 scripts/perf/phone.py startup [--runs 5]   cold start to the first frame with content
-    python3 scripts/perf/phone.py tap     [--runs 3]   from a tap to the frame that shows its effect
+    python3 scripts/perf/phone.py tap     [--runs 3] [--screen rows]  from a tap to the frame that shows its effect
     python3 scripts/perf/phone.py widget  [--runs 15]  a home-screen widget update, cold then warm
 
 The app is labs/orbit-app (labs/rn-jsi-spike for `widget`): its orbit modes
@@ -48,6 +48,12 @@ COUNTER = {
     "orbit": (".MainActivity", ["--es", "mode", "template"]),
     "native": (".NativeBaseline", ["--es", "screen", "counter"]),
 }
+ROWS = {
+    "orbit": (".MainActivity", ["--es", "mode", "rows"]),
+    "native": (".NativeBaseline", ["--es", "screen", "rows"]),
+}
+# `tap --screen`: the screens and the text of the button tapped.
+TAPS = {"counter": (COUNTER, "+1"), "rows": (ROWS, "Remplacer")}
 STARTUP = {**{f"{k}-counter": v for k, v in COUNTER.items()}, **{f"{k}-list": v for k, v in SCROLL.items()}}
 
 
@@ -356,8 +362,8 @@ def pid_of(process: str) -> int:
     raise Stop(f"{process} is not running")
 
 
-def tap_run(name: str, taps: int, at: tuple) -> list:
-    activity, extras = COUNTER[name]
+def tap_run(screens: dict, name: str, taps: int, at: tuple) -> list:
+    activity, extras = screens[name]
     launch(activity, extras)
     time.sleep(4)
     require_focus()
@@ -379,16 +385,17 @@ def tap_cmd(args) -> None:
     results = defaultdict(list)
     # orbit's texts are not in the accessibility tree (uiautomator sees no
     # "+1"): the button is found in the native twin, laid out the same.
-    launch(*COUNTER["native"])
+    screens, button = TAPS[args.screen]
+    launch(*screens["native"])
     time.sleep(3)
-    at = find_text("+1")
-    print(f"+1 at {at[0]},{at[1]} px", flush=True)
+    at = find_text(button)
+    print(f"{button} at {at[0]},{at[1]} px", flush=True)
     for r in range(args.runs):
-        for name in COUNTER:
-            got = tap_run(name, args.taps, at)
+        for name in screens:
+            got = tap_run(screens, name, args.taps, at)
             results[name].extend(got)
             print(f"run {r + 1} {name:7} {len(got)}/{args.taps} taps, median total {median([g['total'] for g in got]):.1f} ms", flush=True)
-    print("ms, median over taps: from the UP's delivery to the end of the frame showing the new count")
+    print(f"ms, median over taps ({args.screen}): from the UP's delivery to the end of the frame showing the change")
     print("  touch: UP delivered -> event sent to JS (orbit) / onClick (native); js: -> orbit.commit;")
     print("  commit: orbit-host (parse, layout, diff); hop: -> UI thread; apply: the views; frame: -> queueBuffer done")
     for name, rs in results.items():
@@ -445,6 +452,8 @@ def main() -> None:
     p.add_argument("--swipes", type=int, default=6, help="scroll: down-and-up swipes per run")
     p.add_argument("--hz", type=float, default=90, help="scroll: the display's refresh rate")
     p.add_argument("--taps", type=int, default=10, help="tap: taps per run")
+    p.add_argument("--screen", choices=list(TAPS), default="counter",
+                   help="tap: the counter (+1, a small update) or 100 rows replaced at once (a large one)")
     p.add_argument("--cold", type=int, default=3, help="widget: cold updates")
     p.add_argument("--bare", action="store_true",
                    help="scroll: the list without its translucent header, which makes both variants GPU-bound")
