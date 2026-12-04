@@ -169,8 +169,14 @@ object OrbitHost {
   @JvmStatic
   fun apply(ops: ByteArray) {
     main.post {
-      applyNow(ops)
-      OrbitEffects.invalidateBackdrops()
+      // A section for system traces (perfetto, atrace): what a commit costs on the UI thread.
+      android.os.Trace.beginSection("orbit.apply")
+      try {
+        applyNow(ops)
+        OrbitEffects.invalidateBackdrops()
+      } finally {
+        android.os.Trace.endSection()
+      }
     }
   }
 

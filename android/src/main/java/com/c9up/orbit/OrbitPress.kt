@@ -46,7 +46,13 @@ object OrbitPress {
           val tag = buf.int
           val type = string(buf)
           val data = string(buf)
-          OrbitHost.nativeDispatchText(tag, type, data)
+          // In system traces: when a recognized press leaves for JS.
+          android.os.Trace.beginSection("orbit.event")
+          try {
+            OrbitHost.nativeDispatchText(tag, type, data)
+          } finally {
+            android.os.Trace.endSection()
+          }
         }
         else -> return claimed
       }

@@ -27,5 +27,6 @@ function(orbit_link target)
   add_library(orbit_host STATIC IMPORTED)
   set_target_properties(orbit_host PROPERTIES
     IMPORTED_LOCATION ${ORBIT_HOST_LIB})
-  target_link_libraries(${target} orbit_host)
+  # android: ATrace sections (NativeOrbit.cpp).
+  target_link_libraries(${target} orbit_host android)
 endfunction()

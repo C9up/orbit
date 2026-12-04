@@ -1,10 +1,13 @@
 #include "NativeOrbit.h"
 
+#include <android/trace.h>
+#include <dlfcn.h>
 #include <fbjni/fbjni.h>
 #include <jni.h>
 
 #include <algorithm>
 #include <cstdint>
+#include <cstdlib>
 #include <optional>
 #include <string>
 #include <mutex>
@@ -29,6 +32,31 @@ std::shared_ptr<OrbitEventHandler> gHandler;
 // The last safe-area size the platform reported (dp), replayed to a handler set later.
 float gViewportWidth = 0;
 float gViewportHeight = 0;
+
+// A section of system traces (perfetto, atrace) for the scope it lives in.
+struct TraceSection {
+  explicit TraceSection(const char* name) { ATrace_beginSection(name); }
+  ~TraceSection() { ATrace_endSection(); }
+  TraceSection(const TraceSection&) = delete;
+  TraceSection& operator=(const TraceSection&) = delete;
+};
+
+// One of the commit report's durations ("parseUs", "layoutUs", "diffUs") as a
+// trace counter, so a trace splits a commit without reading JS's logs.
+// ATrace_setCounter is API 29: looked up at run time, apps start at API 24.
+void traceReportCounter(const std::string& report, const char* key, const char* counter) {
+  using SetCounter = void (*)(const char*, int64_t);
+  static const auto setCounter =
+      reinterpret_cast<SetCounter>(dlsym(RTLD_DEFAULT, "ATrace_setCounter"));
+  if (setCounter == nullptr || !ATrace_isEnabled()) {
+    return;
+  }
+  std::string needle = std::string("\"") + key + "\":";
+  size_t at = report.find(needle);
+  if (at != std::string::npos) {
+    setCounter(counter, std::strtoll(report.c_str() + at + needle.size(), nullptr, 10));
+  }
+}
 
 std::string takeString(OrbitBuf buf) {
   std::string s(reinterpret_cast<const char*>(buf.ptr), buf.len);
@@ -61,6 +89,8 @@ void NativeOrbit::setViewport(jsi::Runtime&, double width, double height) {
 }
 
 std::string NativeOrbit::commit(jsi::Runtime& rt, std::string ops) {
+  // On the JS thread: orbit-host's diff and layout, and the hand-over to the UI thread.
+  TraceSection section("orbit.commit");
   OrbitBuf mountOps{};
   OrbitBuf info{};
   int32_t code = orbit_commit(reinterpret_cast<const uint8_t*>(ops.data()), ops.size(), &mountOps, &info);
@@ -73,6 +103,9 @@ std::string NativeOrbit::commit(jsi::Runtime& rt, std::string ops) {
   }
   orbit_buf_free(mountOps);
   std::string report = takeString(info);
+  traceReportCounter(report, "parseUs", "orbit.parseUs");
+  traceReportCounter(report, "layoutUs", "orbit.layoutUs");
+  traceReportCounter(report, "diffUs", "orbit.diffUs");
   if (code != 0) {
     throw jsi::JSError(rt, report);
   }
