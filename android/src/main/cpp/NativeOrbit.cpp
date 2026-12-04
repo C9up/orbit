@@ -69,6 +69,8 @@ uint64_t measureText(const uint8_t* spans, size_t len, float maxWidth) {
   if (gHostClass == nullptr) {
     return 0;
   }
+  // In system traces: what the platform's text measuring takes out of a commit's layout.
+  TraceSection section("orbit.measure");
   JNIEnv* env = facebook::jni::Environment::current();
   jbyteArray bytes = env->NewByteArray(static_cast<jsize>(len));
   env->SetByteArrayRegion(bytes, 0, static_cast<jsize>(len), reinterpret_cast<const jbyte*>(spans));

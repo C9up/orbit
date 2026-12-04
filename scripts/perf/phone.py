@@ -342,6 +342,9 @@ def tap_latencies(trace: str, pid: int, anchor: str) -> list:
                     "apply": (change[4] - change[3]) * 1e3,
                     "frame": (queue[4] - change[4]) * 1e3,
                 })
+                measures = [m for m in s if m[2] == "orbit.measure" and commit[3] <= m[3] <= commit[4]]
+                stages["measures"] = len(measures)
+                stages["measure"] = sum(m[4] - m[3] for m in measures) * 1e3
                 for c in ("parseUs", "layoutUs", "diffUs"):
                     vals = [v for t, v in counters.get(f"orbit.{c}", []) if commit[3] <= t <= commit[4] + 0.001]
                     if vals:
@@ -381,7 +384,7 @@ def tap_run(screens: dict, name: str, taps: int, at: tuple) -> list:
 
 
 def tap_cmd(args) -> None:
-    keys = ["total", "touch", "js", "commit", "parseUs", "layoutUs", "diffUs", "hop", "apply", "frame"]
+    keys = ["total", "touch", "js", "commit", "parseUs", "layoutUs", "measure", "measures", "diffUs", "hop", "apply", "frame"]
     results = defaultdict(list)
     # orbit's texts are not in the accessibility tree (uiautomator sees no
     # "+1"): the button is found in the native twin, laid out the same.
@@ -397,7 +400,8 @@ def tap_cmd(args) -> None:
             print(f"run {r + 1} {name:7} {len(got)}/{args.taps} taps, median total {median([g['total'] for g in got]):.1f} ms", flush=True)
     print(f"ms, median over taps ({args.screen}): from the UP's delivery to the end of the frame showing the change")
     print("  touch: UP delivered -> event sent to JS (orbit) / onClick (native); js: -> orbit.commit;")
-    print("  commit: orbit-host (parse, layout, diff); hop: -> UI thread; apply: the views; frame: -> queueBuffer done")
+    print("  commit: orbit-host (parse, layout, diff); measure: the part of layout spent in the platform's text")
+    print("  measuring (measures: how many texts); hop: -> UI thread; apply: the views; frame: -> queueBuffer done")
     for name, rs in results.items():
         cells = [f"{k} {median([g[k] for g in rs if k in g]):.2f}" for k in keys if any(k in g for g in rs)]
         print(f"MEDIAN {name:7} n={len(rs)} " + " | ".join(cells))
