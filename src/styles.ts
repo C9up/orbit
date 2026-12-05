@@ -154,6 +154,8 @@ export function useStyles(table: unknown): void {
 	selfRules = new Map();
 	relatedRules = new Map();
 	elementRules = new Map();
+	shapes.clear();
+	computedCache.clear();
 	known = new Set(table.inert);
 	properties = table.properties;
 	table.rules.forEach((rule, order) => {
@@ -211,7 +213,10 @@ function holds(cond: StyleCondition, el: StyledElement): boolean {
 		}
 		return cond.equals === null ? value !== null : value === cond.equals;
 	}
-	if ("scheme" in cond) return colorScheme() === cond.scheme;
+	if ("scheme" in cond) {
+		reads.scheme = true;
+		return colorScheme() === cond.scheme;
+	}
 	if ("class" in cond) return el.classes().includes(cond.class);
 	if ("not" in cond) return !cond.not.every((c) => holds(c, el));
 	if ("any" in cond) return cond.any.some((c) => holds(c, el));
@@ -237,6 +242,7 @@ function holds(cond: StyleCondition, el: StyledElement): boolean {
 
 function mediaHolds(media: StyleRule["media"]): boolean {
 	if (!media) return true;
+	reads.viewport = true;
 	const { width } = viewportSize();
 	if (media.minWidth !== undefined && width < media.minWidth) return false;
 	if (media.maxWidth !== undefined && width > media.maxWidth) return false;
@@ -322,7 +328,9 @@ function hits(el: StyledElement): Hit[] {
 // ─── Values ──────────────────────────────────────────────────────────
 
 function pick(value: SchemeValue): string {
-	return typeof value === "string" ? value : value[colorScheme()];
+	if (typeof value === "string") return value;
+	reads.scheme = true;
+	return value[colorScheme()];
 }
 
 /** `)` matching the `(` before `from`. */
@@ -502,8 +510,10 @@ function length(v: string, fontSize: number): number | string | undefined {
 		case "em":
 			return n * fontSize;
 		case "vw":
+			reads.viewport = true;
 			return (n / 100) * viewportSize().width;
 		default:
+			reads.viewport = true;
 			return (n / 100) * viewportSize().height;
 	}
 }
@@ -922,12 +932,155 @@ function compact(style: Style): void {
 	}
 }
 
+// ─── Sharing computed styles ─────────────────────────────────────────
+//
+// A list's rows have the same classes, inherit the same text style and sit
+// under parents whose variables are the same: computing each row's style
+// anew was most of a large update's JavaScript (orbit story 04-04). An
+// element's style is shared when nothing else can change it: no rule that
+// may apply to it looks at its ancestors or siblings. The cache key holds
+// everything else `resolve` reads; scheme and viewport are only read (and
+// keyed) when the element's rules read them, so an element depends on the
+// same signals whether its style came from the cache or not.
+
+/** What an element's tag and classes say about sharing its style. */
+interface Shape {
+	/** No rule that may apply looks at ancestors or siblings. */
+	shareable: boolean;
+	/** Attributes the rules that may apply look at. */
+	attributes: string[];
+}
+
+interface CacheEntry {
+	/** Whether `resolve` read the scheme or the viewport for this key. */
+	scheme: boolean;
+	viewport: boolean;
+	/** By scheme and viewport, when read. */
+	computed: Map<string, Computed>;
+}
+
+const shapes = new Map<string, Shape>();
+const computedCache = new Map<string, CacheEntry>();
+/** Past this many keys the cache starts over (keys hold identities of variable maps). */
+const CACHE_LIMIT = 4096;
+/** The reactive values the running `resolve` read. */
+let reads = { scheme: false, viewport: false };
+const varsIds = new WeakMap<ReadonlyMap<string, string>, number>();
+let nextVarsId = 1;
+
+function varsId(vars: ReadonlyMap<string, string> | undefined): number {
+	if (vars === undefined) return -1;
+	if (vars.size === 0) return 0;
+	let id = varsIds.get(vars);
+	if (id === undefined) {
+		id = nextVarsId++;
+		varsIds.set(vars, id);
+	}
+	return id;
+}
+
+/** Whether `cond` looks at other elements; the attribute names it reads go to `attributes`. */
+function structural(cond: StyleCondition, attributes: Set<string>): boolean {
+	if ("attribute" in cond) {
+		if (cond.attribute !== "class") attributes.add(cond.attribute);
+		return false;
+	}
+	if ("not" in cond) return cond.not.some((c) => structural(c, attributes));
+	if ("any" in cond) return cond.any.some((c) => structural(c, attributes));
+	if ("all" in cond) return cond.all.some((c) => structural(c, attributes));
+	return (
+		"ancestor" in cond ||
+		"parent" in cond ||
+		"previous" in cond ||
+		"previousAdjacent" in cond
+	);
+}
+
+function shapeOf(
+	el: StyledElement,
+	classes: readonly string[],
+	key: string,
+): Shape {
+	const known = shapes.get(key);
+	if (known) return known;
+	const attributes = new Set<string>();
+	let shareable = true;
+	const tags = el.root ? ["*", el.tag, "html", "body"] : ["*", el.tag];
+	const candidates = [
+		...tags.flatMap((tag) => elementRules.get(tag) ?? []),
+		...classes.flatMap((cls) => selfRules.get(cls) ?? []),
+	];
+	for (const { rule } of candidates)
+		for (const cond of rule.when ?? [])
+			if (structural(cond, attributes)) shareable = false;
+	const shape = { shareable, attributes: [...attributes] };
+	shapes.set(key, shape);
+	return shape;
+}
+
+/** The key `el`'s style is shared under; null: computed for `el` alone. */
+function cacheKey(el: StyledElement, inherited: Style): string | null {
+	const classes = el.classes();
+	const head = `${el.root ? "!" : ""}${el.tag} ${classes.join(" ")}`;
+	const shape = shapeOf(el, classes, head);
+	if (!shape.shareable) return null;
+	// Rules an ancestor's class aims at its descendants.
+	if (relatedRules.size > 0)
+		for (let a = el.parent; a; a = a.parent)
+			for (const cls of a.classes()) if (relatedRules.has(cls)) return null;
+	let key = `${head}|${inherited.fontSize}|${inherited.color}|${inherited.fontWeight}|${varsId(el.parent?.vars)}`;
+	for (const name of shape.attributes) {
+		const value = el.attribute(name);
+		key += value === null ? "|\u0000" : `|=${value}`;
+	}
+	return key;
+}
+
+function variant(entry: CacheEntry): string {
+	const scheme = entry.scheme ? colorScheme() : "";
+	if (!entry.viewport) return scheme;
+	const { width, height } = viewportSize();
+	return `${scheme} ${width}x${height}`;
+}
+
 /**
  * `el`'s style: the table's rules cascaded, custom properties resolved, read
  * into the host's keys. `inherited` is the text style it inherits (and its
- * colour, for `currentcolor`).
+ * colour, for `currentcolor`). Elements alike share one (read-only) result.
  */
 export function computeStyle(el: StyledElement, inherited: Style): Computed {
+	const key = cacheKey(el, inherited);
+	if (key === null) return resolve(el, inherited);
+	let entry = computedCache.get(key);
+	if (entry) {
+		const hit = entry.computed.get(variant(entry));
+		if (hit) return hit;
+	} else {
+		if (computedCache.size >= CACHE_LIMIT) computedCache.clear();
+		entry = { scheme: false, viewport: false, computed: new Map() };
+		computedCache.set(key, entry);
+	}
+	const outer = reads;
+	reads = { scheme: false, viewport: false };
+	let computed: Computed;
+	let read: typeof reads;
+	try {
+		computed = resolve(el, inherited);
+	} finally {
+		read = reads;
+		reads = outer;
+	}
+	if ((read.scheme && !entry.scheme) || (read.viewport && !entry.viewport)) {
+		// Results stored without that dimension in their key are no longer told apart.
+		entry.scheme ||= read.scheme;
+		entry.viewport ||= read.viewport;
+		entry.computed.clear();
+	}
+	entry.computed.set(variant(entry), computed);
+	return computed;
+}
+
+function resolve(el: StyledElement, inherited: Style): Computed {
 	const own = new Map<string, string>();
 	const declared: Array<[string, string]> = [];
 	const placeholder: Array<[string, string]> = [];

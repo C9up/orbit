@@ -135,6 +135,47 @@ describe("the app's style table", () => {
 		colorScheme("light");
 	});
 
+	it("shares a style between elements alike, and keeps apart what tells them apart", async () => {
+		const host = setup();
+		const state = signal("unchecked");
+		mount(
+			html`<div><div class="h-4 bg-white data-[state=checked]:bg-primary"></div><div data-state="${state}" class="h-4 bg-white data-[state=checked]:bg-primary"></div><div class="text-green-600"><span class="text-sm">a</span></div><div class="text-slate-500"><span class="text-sm">b</span></div><div class="h-5 bg-primary dark:border-2"></div><div class="h-5 bg-primary dark:border-2"></div></div>`,
+			{ viewport },
+		);
+		const backgrounds = () =>
+			host
+				.all("RCTView")
+				.filter(([, n]) => n.props.height === 16)
+				.map(([, n]) => n.props.backgroundColor);
+		const colorOf = (shown: string) =>
+			host.all("RCTText").find(([tag]) => host.text(tag) === shown)?.[1].props
+				.color;
+		const borders = () =>
+			host
+				.all("RCTView")
+				.filter(([, n]) => n.props.height === 20)
+				.map(([, n]) => n.props.borderWidth);
+		const white = colorToArgb("#ffffff");
+		expect(backgrounds()).toEqual([white, white]);
+		// Same classes, another inherited colour.
+		expect(colorOf("a")).toBe(colorToArgb("#00a63e"));
+		expect(colorOf("b")).toBe(colorToArgb("#62748e"));
+
+		// An attribute one of them has: only that one changes.
+		state("checked");
+		await Promise.resolve();
+		expect(backgrounds()).toEqual([white, colorToArgb("#171717")]);
+
+		// The scheme: every element alike follows it.
+		colorScheme("dark");
+		await Promise.resolve();
+		expect(borders()).toEqual([2, 2]);
+		colorScheme("light");
+		await Promise.resolve();
+		// Cleared on both.
+		expect(borders()).toEqual([null, null]);
+	});
+
 	it("matches an ancestor (group-*), the children (*:) and descendants ([&_svg]:)", async () => {
 		const host = setup();
 		const open = signal("closed");
