@@ -24,6 +24,7 @@ import android.view.ViewGroup
 import android.widget.ScrollView
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.text.BreakIterator
 import kotlin.math.ceil
 
 /** A host view whose frame and look come from orbit-host, not from Android layout. */
@@ -283,23 +284,146 @@ private class CssLineHeight(private val height: Int) : LineHeightSpan {
   }
 }
 
-/** Attributed text decoded from orbit-host's encoding; measured and drawn alike. */
-class OrbitText(val text: CharSequence, private val align: Layout.Alignment, private val paint: TextPaint) {
+/**
+ * Attributed text decoded from orbit-host's encoding; measured and drawn alike.
+ *
+ * Most texts have one style and fit on one line. Those are measured with the
+ * paint and drawn with `drawText`, where a StaticLayout used to be built twice
+ * (to measure, then to draw): ~0.3 ms a text on the Redmi Note 11, most of a
+ * small commit's layout (story 04-04). They land where the StaticLayout put
+ * them: same paint, same CSS line box, same alignment arithmetic as
+ * `Layout.draw`. Anything else (several styles, a line break, a right-to-left
+ * character, a line that wraps) still goes through a StaticLayout.
+ */
+class OrbitText private constructor(
+  private val align: Layout.Alignment,
+  private val paint: TextPaint,
+  /** The CSS line height in px; 0: the font's own. */
+  private val lineHeightPx: Int,
+  /** The whole text when it has one style, which `paint` then carries. */
+  private val plain: String?,
+  private val attributed: () -> CharSequence,
+) {
+  val text: CharSequence by lazy(LazyThreadSafetyMode.NONE) { attributed() }
+
+  /** One style, one line, left to right: the paint alone can measure and draw it. */
+  private val simple: Boolean by lazy(LazyThreadSafetyMode.NONE) {
+    plain != null && plain.codePoints().noneMatch { cp ->
+      cp == '\n'.code || when (Character.getDirectionality(cp)) {
+        Character.DIRECTIONALITY_RIGHT_TO_LEFT,
+        Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC,
+        Character.DIRECTIONALITY_RIGHT_TO_LEFT_EMBEDDING,
+        Character.DIRECTIONALITY_RIGHT_TO_LEFT_OVERRIDE,
+        Character.DIRECTIONALITY_RIGHT_TO_LEFT_ISOLATE -> true
+        else -> false
+      }
+    }
+  }
+
+  /** The line's width without its trailing whitespace, as `Layout.getLineWidth` gives it. */
+  private val plainWidth: Float by lazy(LazyThreadSafetyMode.NONE) {
+    val line = plain!!
+    paint.measureText(line, 0, line.trimEnd().length)
+  }
+
+  private val metrics: Paint.FontMetricsInt by lazy(LazyThreadSafetyMode.NONE) { paint.fontMetricsInt }
+
+  /** The CSS line height when the text has one (CssLineHeight is only set on a non-empty text). */
+  private val cssLine: Boolean get() = lineHeightPx > 0 && !plain.isNullOrEmpty()
+
+  /** Whether `drawLine` can draw it in a box this wide. */
+  fun oneLineAt(widthPx: Int): Boolean = simple && plainWidth <= widthPx
+
   fun layout(widthPx: Int): StaticLayout =
     StaticLayout.Builder.obtain(text, 0, text.length, paint, widthPx.coerceAtLeast(1))
       .setAlignment(align)
       .setIncludePad(false)
       .build()
 
+  /** A line's height, for a text `drawLine` can draw. */
+  private val lineHeight: Int
+    get() = if (cssLine) lineHeightPx else metrics.descent - metrics.ascent
+
+  /**
+   * The text's break opportunities (UAX #14, as CSS breaks lines): each
+   * segment's width without its trailing whitespace, and with it.
+   */
+  private val segments: List<Pair<Float, Float>> by lazy(LazyThreadSafetyMode.NONE) {
+    val string = plain ?: text.toString()
+    val breaks = lineBreaks.get()!!
+    breaks.setText(string)
+    val out = ArrayList<Pair<Float, Float>>()
+    var start = breaks.first()
+    var end = breaks.next()
+    while (end != BreakIterator.DONE) {
+      var trimmed = end
+      while (trimmed > start && string[trimmed - 1].isWhitespace()) trimmed--
+      out += if (plain != null) {
+        Pair(paint.measureText(plain, start, trimmed), paint.measureText(plain, start, end))
+      } else {
+        Pair(Layout.getDesiredWidth(text, start, trimmed, paint), Layout.getDesiredWidth(text, start, end, paint))
+      }
+      start = end
+      end = breaks.next()
+    }
+    out
+  }
+
+  /** CSS min-content: the widest word; a text is never laid out narrower. */
+  private val minContentWidth: Float by lazy(LazyThreadSafetyMode.NONE) {
+    segments.maxOfOrNull { it.first } ?: 0f
+  }
+
   fun measure(maxWidthPx: Int): Pair<Float, Float> {
+    if (oneLineAt(maxWidthPx)) return Pair(ceil(plainWidth), lineHeight.toFloat())
+    val minWidth = ceil(minContentWidth).toInt()
+    if (simple && maxWidthPx <= minWidth) {
+      // Min-content, which flexbox asks of every text that may shrink: the
+      // words broken greedily at the widest one's width, as a StaticLayout
+      // would, without building it (story 04-04).
+      var lines = 1
+      var line = 0f
+      for ((ink, advance) in segments) {
+        if (line > 0f && line + ink > minWidth) {
+          lines++
+          line = 0f
+        }
+        line += advance
+      }
+      return Pair(minWidth.toFloat(), (lines * lineHeight).toFloat())
+    }
     val desired = ceil(Layout.getDesiredWidth(text, paint)).toInt()
-    val laid = layout(minOf(desired, maxWidthPx))
+    val laid = layout(maxOf(minOf(desired, maxWidthPx), minWidth))
     var width = 0f
     for (i in 0 until laid.lineCount) width = maxOf(width, laid.getLineWidth(i))
     return Pair(ceil(width), laid.height.toFloat())
   }
 
+  /** Draws a text `oneLineAt(widthPx)` where a StaticLayout `widthPx` wide draws it. */
+  fun drawLine(canvas: Canvas, widthPx: Int) {
+    val line = plain ?: return
+    // CssLineHeight: the leading split above and below the glyphs; the line's top is 0.
+    val ascent = if (cssLine) {
+      val extra = lineHeightPx - (metrics.descent - metrics.ascent)
+      metrics.ascent - extra / 2
+    } else {
+      metrics.ascent
+    }
+    // Layout.draw: the line's extent in whole px, centred on an even width.
+    val extent = plainWidth.toInt()
+    val x = when (align) {
+      Layout.Alignment.ALIGN_CENTER -> (widthPx - (extent and 1.inv())) shr 1
+      Layout.Alignment.ALIGN_OPPOSITE -> widthPx - extent
+      else -> 0
+    }
+    canvas.drawText(line, x.toFloat(), -ascent.toFloat(), paint)
+  }
+
   companion object {
+    private val lineBreaks = object : ThreadLocal<BreakIterator>() {
+      override fun initialValue(): BreakIterator = BreakIterator.getLineInstance()
+    }
+
     /**
      * Sizes and line heights are CSS px, drawn as sp: they follow the user's
      * font size (Android 14+ scales large text less), as React Native's Text.
@@ -314,37 +438,65 @@ class OrbitText(val text: CharSequence, private val align: Layout.Alignment, pri
       }
       val lineHeight = buf.float
       val runs = buf.int
-      val out = SpannableStringBuilder()
-      val paint = TextPaint(TextPaint.ANTI_ALIAS_FLAG)
-      repeat(runs) { index ->
+      class Run(val color: Int, val size: Float, val flags: Int, val text: String)
+      val all = List(runs) {
         val color = buf.int; val size = buf.float; val flags = buf.int
         val raw = ByteArray(buf.int)
         buf.get(raw)
-        val start = out.length
-        out.append(String(raw, Charsets.UTF_8))
-        val end = out.length
-        if (index == 0) {
-          paint.textSize = sp(size)
-          paint.color = color
-        }
-        out.setSpan(AbsoluteSizeSpan(sp(size).toInt()), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        out.setSpan(ForegroundColorSpan(color), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-        val italic = flags and 2 != 0
-        val weight = flags shr 4
-        if (Build.VERSION.SDK_INT >= 28 && weight > 0) {
+        Run(color, size, flags, String(raw, Charsets.UTF_8))
+      }
+      val paint = TextPaint(TextPaint.ANTI_ALIAS_FLAG)
+      all.firstOrNull()?.let {
+        // The size the span sets: whole px.
+        paint.textSize = sp(it.size).toInt().toFloat()
+        paint.color = it.color
+      }
+      val lineHeightPx = if (lineHeight > 0f) Math.round(sp(lineHeight)) else 0
+      // The typeface a run's span sets; null: the paint's default.
+      fun typeface(run: Run): Typeface? {
+        val italic = run.flags and 2 != 0
+        val weight = run.flags shr 4
+        return if (Build.VERSION.SDK_INT >= 28 && weight > 0) {
           // The exact weight (font-medium is 500), as the web draws it.
-          if (weight != 400 || italic) {
-            out.setSpan(TypefaceSpan(Typeface.create(Typeface.DEFAULT, weight, italic)), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-          }
+          if (weight != 400 || italic) Typeface.create(Typeface.DEFAULT, weight, italic) else null
         } else {
-          val style = (if (flags and 1 != 0) Typeface.BOLD else 0) or (if (italic) Typeface.ITALIC else 0)
-          if (style != 0) out.setSpan(StyleSpan(style), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+          null
         }
       }
-      if (lineHeight > 0f && out.isNotEmpty()) {
-        out.setSpan(CssLineHeight(Math.round(sp(lineHeight))), 0, out.length, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
+      // A bold or italic run without an exact weight (or before API 28) goes
+      // through StyleSpan, which can fake either: left to the StaticLayout path.
+      val styled = { run: Run -> !(Build.VERSION.SDK_INT >= 28 && run.flags shr 4 > 0) && run.flags and 3 != 0 }
+      // One style throughout: a template's interpolations ("Row ${i}") arrive
+      // as runs of the same style, one a piece.
+      val first = all.firstOrNull()
+      val plain = first?.takeIf { run ->
+        !styled(run) && all.all { it.color == run.color && it.size == run.size && it.flags == run.flags }
+      }?.let { run ->
+        typeface(run)?.let { paint.typeface = it }
+        if (all.size == 1) run.text else all.joinToString("") { it.text }
       }
-      return OrbitText(out, align, paint)
+      return OrbitText(align, paint, lineHeightPx, plain) {
+        val out = SpannableStringBuilder()
+        for (run in all) {
+          val start = out.length
+          out.append(run.text)
+          val end = out.length
+          out.setSpan(AbsoluteSizeSpan(sp(run.size).toInt()), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+          out.setSpan(ForegroundColorSpan(run.color), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+          val italic = run.flags and 2 != 0
+          val weight = run.flags shr 4
+          if (Build.VERSION.SDK_INT >= 28 && weight > 0) {
+            typeface(run)?.let { out.setSpan(TypefaceSpan(it), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
+          } else {
+            val style = (if (run.flags and 1 != 0) Typeface.BOLD else 0) or (if (italic) Typeface.ITALIC else 0)
+            if (style != 0) out.setSpan(StyleSpan(style), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+          }
+        }
+        if (lineHeightPx > 0 && out.isNotEmpty()) {
+          out.setSpan(CssLineHeight(lineHeightPx), 0, out.length, Spanned.SPAN_INCLUSIVE_INCLUSIVE)
+        }
+        out
+      }
     }
   }
 }
@@ -352,11 +504,17 @@ class OrbitText(val text: CharSequence, private val align: Layout.Alignment, pri
 class OrbitTextView(context: Context) : View(context), Framed {
   val frame = FloatArray(4)
   private var text: OrbitText? = null
+
+  /**
+   * Built when first drawn, and only for a text `drawLine` cannot draw. A
+   * commit sets a new text before its frame: laid out then, it was laid out
+   * at the old width, often 0 (one glyph a line), then again (story 04-04).
+   */
   private var laid: StaticLayout? = null
 
   fun setText(value: OrbitText) {
     text = value
-    laid = value.layout(ceil(frame[2]).toInt())
+    laid = null
     invalidate()
   }
 
@@ -364,7 +522,7 @@ class OrbitTextView(context: Context) : View(context), Framed {
     val widthChanged = w != frame[2]
     frame[0] = x; frame[1] = y; frame[2] = w; frame[3] = h
     applyFrame(frame)
-    if (widthChanged) laid = text?.layout(ceil(w).toInt())
+    if (widthChanged) laid = null
     invalidate()
   }
 
@@ -376,6 +534,14 @@ class OrbitTextView(context: Context) : View(context), Framed {
   }
 
   override fun onDraw(canvas: Canvas) {
-    laid?.draw(canvas)
+    val text = text ?: return
+    val width = ceil(frame[2]).toInt()
+    if (text.oneLineAt(width)) {
+      text.drawLine(canvas, width)
+      return
+    }
+    val laid = laid ?: text.layout(width).also { laid = it }
+    laid.draw(canvas)
   }
 }
+
