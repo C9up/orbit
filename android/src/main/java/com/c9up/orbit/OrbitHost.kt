@@ -60,7 +60,6 @@ object OrbitHost {
   /** Every vsync: orbit-host advances its animations; no JS involved. */
   private val frame = object : Choreographer.FrameCallback {
     override fun doFrame(frameTimeNanos: Long) {
-      val scrolls = views.values.filterIsInstance<OrbitScroll>()
       val tags = IntArray(scrolls.size) { scrolls[it].tag as Int }
       val ys = FloatArray(scrolls.size) { scrolls[it].scrollY / density }
       root?.let { OrbitPress.apply(it, nativeGestureTick(frameTimeNanos)) }
@@ -134,6 +133,9 @@ object OrbitHost {
     main.sendMessage(message)
   }
   private val views = HashMap<Int, View>()
+
+  /** The scroll views among `views`: every vsync reads their offsets, without going through every view. */
+  private val scrolls = ArrayList<OrbitScroll>()
   private var root: OrbitRoot? = null
   var density = 1f
     private set
@@ -173,6 +175,7 @@ object OrbitHost {
       }
     }
     views.clear()
+    scrolls.clear()
     early.clear()
     val view = OrbitRoot(activity)
     root = view
@@ -220,9 +223,8 @@ object OrbitHost {
     // One read: the measure and its dp agree even if the configuration changes now.
     val metrics = metrics
     val density = metrics.density
-    val text = OrbitText.decode(spans, metrics)
     val maxPx = if (maxWidth.isInfinite() || maxWidth > 1e6f) Int.MAX_VALUE / 2 else (maxWidth * density).toInt()
-    val (w, h) = text.measure(maxPx)
+    val (w, h) = OrbitText.measuring(spans, metrics) { it.measure(maxPx) }
     // The width in whole dp, rounded up: the layout rounds frames to whole dp,
     // and a text even a fraction narrower than it measured wraps and loses its
     // last word. The height stays exact — rounded up, every line of a
@@ -254,6 +256,7 @@ object OrbitHost {
           }
           view.tag = tag
           views[tag] = view
+          if (view is OrbitScroll) scrolls.add(view)
           keptInputs.remove(tag)?.let { (view as? OrbitInput)?.restore(it) }
           keptScrolls.remove(tag)?.let { y ->
             (view as? OrbitScroll)?.let { it.restoreY = y; restoring.add(it) }
@@ -262,7 +265,10 @@ object OrbitHost {
         }
         OP_DELETE -> {
           early.remove(tag)
-          views.remove(tag)?.let { (it.parent as? ViewGroup)?.removeView(it) }
+          views.remove(tag)?.let {
+            if (it is OrbitScroll) scrolls.remove(it)
+            (it.parent as? ViewGroup)?.removeView(it)
+          }
           OrbitImages.release(tag)
         }
         OP_CHILDREN -> {
@@ -284,7 +290,7 @@ object OrbitHost {
         OP_TEXT -> {
           val bytes = ByteArray(buf.int)
           buf.get(bytes)
-          (views[tag] as? OrbitTextView)?.setText(OrbitText.decode(bytes, metrics))
+          (views[tag] as? OrbitTextView)?.setText(OrbitText.take(bytes, metrics))
         }
         OP_INPUT -> {
           val bytes = ByteArray(buf.int)

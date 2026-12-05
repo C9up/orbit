@@ -302,12 +302,14 @@ class OrbitText private constructor(
   private val lineHeightPx: Int,
   /** The whole text when it has one style, which `paint` then carries. */
   private val plain: String?,
+  /** One sp in px when decoded: the user's font size the paint follows. */
+  private val scale: Float,
   private val attributed: () -> CharSequence,
 ) {
   val text: CharSequence by lazy(LazyThreadSafetyMode.NONE) { attributed() }
 
   /** One style, one line, left to right: the paint alone can measure and draw it. */
-  private val simple: Boolean by lazy(LazyThreadSafetyMode.NONE) {
+  internal val simple: Boolean by lazy(LazyThreadSafetyMode.NONE) {
     plain != null && plain.codePoints().noneMatch { cp ->
       cp == '\n'.code || when (Character.getDirectionality(cp)) {
         Character.DIRECTIONALITY_RIGHT_TO_LEFT,
@@ -326,7 +328,7 @@ class OrbitText private constructor(
     paint.measureText(line, 0, line.trimEnd().length)
   }
 
-  private val metrics: Paint.FontMetricsInt by lazy(LazyThreadSafetyMode.NONE) { paint.fontMetricsInt }
+  internal val metrics: Paint.FontMetricsInt by lazy(LazyThreadSafetyMode.NONE) { paint.fontMetricsInt }
 
   /** The CSS line height when the text has one (CssLineHeight is only set on a non-empty text). */
   private val cssLine: Boolean get() = lineHeightPx > 0 && !plain.isNullOrEmpty()
@@ -425,6 +427,53 @@ class OrbitText private constructor(
     }
 
     /**
+     * Texts measured on the JS thread, by their bytes, until a commit hands
+     * them to their view. Decoded again there, each was measured again in its
+     * first draw: recording a frame of 200 new texts took 18 ms of the UI
+     * thread, 13 ms without (Redmi Note 11, story 04-04). `take` removes a text for the UI thread alone, and the lock
+     * keeps the JS thread from measuring one the UI thread holds.
+     */
+    private val measured = bounded(512)
+
+    /**
+     * Texts the UI thread was handed, by their bytes. orbit-host measures a
+     * text it has measured before from its own cache, without the JS thread:
+     * that text comes back from here, already measured too. Shared by views
+     * that show the same bytes, on the UI thread only.
+     */
+    private val shown = bounded(1024)
+
+    private fun bounded(size: Int) = object : LinkedHashMap<ByteBuffer, OrbitText>(16, 0.75f, true) {
+      override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ByteBuffer, OrbitText>) = this.size > size
+    }
+
+    private fun spScale(metrics: DisplayMetrics) =
+      TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 1f, metrics)
+
+    /** On the JS thread: `block` measures the text these bytes encode, kept for `take`. */
+    fun <T> measuring(bytes: ByteArray, metrics: DisplayMetrics, block: (OrbitText) -> T): T =
+      synchronized(measured) {
+        val key = ByteBuffer.wrap(bytes)
+        val text = measured[key]?.takeIf { it.scale == spScale(metrics) }
+          ?: decode(bytes, metrics).also { measured[key] = it }
+        val size = block(text)
+        // What drawLine reads besides the width: not the UI thread's to fetch.
+        if (text.simple) text.metrics
+        size
+      }
+
+    /** On the UI thread: the text measured for these bytes, else one shown before, else a new one. */
+    fun take(bytes: ByteArray, metrics: DisplayMetrics): OrbitText {
+      val key = ByteBuffer.wrap(bytes)
+      val scale = spScale(metrics)
+      val text = synchronized(measured) { measured.remove(key) }?.takeIf { it.scale == scale }
+        ?: shown[key]?.takeIf { it.scale == scale }
+        ?: decode(bytes, metrics)
+      shown[key] = text
+      return text
+    }
+
+    /**
      * Sizes and line heights are CSS px, drawn as sp: they follow the user's
      * font size (Android 14+ scales large text less), as React Native's Text.
      */
@@ -475,7 +524,7 @@ class OrbitText private constructor(
         typeface(run)?.let { paint.typeface = it }
         if (all.size == 1) run.text else all.joinToString("") { it.text }
       }
-      return OrbitText(align, paint, lineHeightPx, plain) {
+      return OrbitText(align, paint, lineHeightPx, plain, sp(1f)) {
         val out = SpannableStringBuilder()
         for (run in all) {
           val start = out.length
