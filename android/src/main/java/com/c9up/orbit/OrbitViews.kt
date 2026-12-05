@@ -310,16 +310,7 @@ class OrbitText private constructor(
 
   /** One style, one line, left to right: the paint alone can measure and draw it. */
   internal val simple: Boolean by lazy(LazyThreadSafetyMode.NONE) {
-    plain != null && plain.codePoints().noneMatch { cp ->
-      cp == '\n'.code || when (Character.getDirectionality(cp)) {
-        Character.DIRECTIONALITY_RIGHT_TO_LEFT,
-        Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC,
-        Character.DIRECTIONALITY_RIGHT_TO_LEFT_EMBEDDING,
-        Character.DIRECTIONALITY_RIGHT_TO_LEFT_OVERRIDE,
-        Character.DIRECTIONALITY_RIGHT_TO_LEFT_ISOLATE -> true
-        else -> false
-      }
-    }
+    plain != null && oneLine(plain)
   }
 
   /** The line's width without its trailing whitespace, as `Layout.getLineWidth` gives it. */
@@ -354,14 +345,22 @@ class OrbitText private constructor(
     val string = plain ?: text.toString()
     val breaks = lineBreaks.get()!!
     breaks.setText(string)
+    // One style: the advances of every character in one call, summed per
+    // segment, where measuring each segment twice was most of a text's
+    // measure (story 04-04).
+    val advances = plain?.let { FloatArray(it.length).also { widths -> paint.getTextWidths(it, widths) } }
     val out = ArrayList<Pair<Float, Float>>()
     var start = breaks.first()
     var end = breaks.next()
     while (end != BreakIterator.DONE) {
       var trimmed = end
       while (trimmed > start && string[trimmed - 1].isWhitespace()) trimmed--
-      out += if (plain != null) {
-        Pair(paint.measureText(plain, start, trimmed), paint.measureText(plain, start, end))
+      out += if (advances != null) {
+        var ink = 0f
+        for (i in start until trimmed) ink += advances[i]
+        var advance = ink
+        for (i in trimmed until end) advance += advances[i]
+        Pair(ink, advance)
       } else {
         Pair(Layout.getDesiredWidth(text, start, trimmed, paint), Layout.getDesiredWidth(text, start, end, paint))
       }
@@ -445,6 +444,30 @@ class OrbitText private constructor(
 
     private fun bounded(size: Int) = object : LinkedHashMap<ByteBuffer, OrbitText>(16, 0.75f, true) {
       override fun removeEldestEntry(eldest: MutableMap.MutableEntry<ByteBuffer, OrbitText>) = this.size > size
+    }
+
+    /** No line break and no right-to-left character: one line, laid out left to right. */
+    private fun oneLine(text: String): Boolean {
+      var i = 0
+      while (i < text.length) {
+        val c = text[i]
+        if (c == '\n') return false
+        // Below U+0590 (Hebrew), no character is right to left.
+        if (c.code >= 0x0590) {
+          val cp = text.codePointAt(i)
+          when (Character.getDirectionality(cp)) {
+            Character.DIRECTIONALITY_RIGHT_TO_LEFT,
+            Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC,
+            Character.DIRECTIONALITY_RIGHT_TO_LEFT_EMBEDDING,
+            Character.DIRECTIONALITY_RIGHT_TO_LEFT_OVERRIDE,
+            Character.DIRECTIONALITY_RIGHT_TO_LEFT_ISOLATE -> return false
+          }
+          i += Character.charCount(cp)
+        } else {
+          i++
+        }
+      }
+      return true
     }
 
     private fun spScale(metrics: DisplayMetrics) =
