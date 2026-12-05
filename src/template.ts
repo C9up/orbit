@@ -1514,22 +1514,40 @@ function virtualText(
 }
 
 // Children inside an RCTText: raw strings and nested virtual texts only.
+// Static text next to plain values (`Ligne ${i} · série ${s}`) is one raw
+// text: a node per piece cost a large list a third of its nodes.
 function textChildren(
 	nodes: TNode[],
 	values: readonly unknown[],
 	ctx: Ctx,
 ): Child[] {
 	const out: Child[] = [];
+	let pending = "";
+	const flushText = () => {
+		if (pending) out.push(rawText(pending));
+		pending = "";
+	};
 	for (const n of nodes) {
 		if (n.kind === "el") {
+			flushText();
 			out.push(virtualText(n, values, ctx));
 			continue;
 		}
 		for (const part of n.parts) {
-			if (typeof part === "string") out.push(rawText(part));
-			else out.push(...textValue(values[part], ctx));
+			if (typeof part === "string") {
+				pending += part;
+				continue;
+			}
+			const v = values[part];
+			if (isPrimitive(v)) {
+				pending += str(v);
+				continue;
+			}
+			flushText();
+			out.push(...textValue(v, ctx));
 		}
 	}
+	flushText();
 	return out;
 }
 
@@ -1557,7 +1575,14 @@ function viewChildren(
 ): Child[] {
 	const out: Child[] = [];
 	let run: Child[] = [];
+	// Static text and plain values next to each other: one raw text.
+	let pending = "";
+	const flushText = () => {
+		if (pending) run.push(rawText(pending));
+		pending = "";
+	};
 	const flushRun = () => {
+		flushText();
 		// A run of nothing but white space makes no box, as in CSS: the
 		// spaces between `${…}` in a template are not flex items.
 		const blank = run.every(
@@ -1573,6 +1598,7 @@ function viewChildren(
 		if (flexItems) flushRun();
 		if (n.kind === "el") {
 			if (isInline(n) && !flexItems && !isLink(n)) {
+				flushText();
 				run.push(virtualText(n, values, ctx));
 			} else {
 				flushRun();
@@ -1582,15 +1608,16 @@ function viewChildren(
 		}
 		for (const part of n.parts) {
 			if (typeof part === "string") {
-				run.push(rawText(part));
+				pending += part;
 				continue;
 			}
 			const v = values[part];
 			if (isPrimitive(v)) {
-				run.push(...textValue(v, ctx));
+				pending += str(v);
 			} else if (isGetter(v) && !readEach(v)) {
 				const slot = reactiveSlot(v, (value) => viewValue(value, ctx));
 				if (slot.text) {
+					flushText();
 					run.push(slot.child);
 				} else {
 					flushRun();

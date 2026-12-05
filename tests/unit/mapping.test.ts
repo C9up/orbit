@@ -376,6 +376,31 @@ describe("template mapping", () => {
 		expect(host.text(after)).toBe("b x1");
 	});
 
+	it("makes one raw text of static text and plain values, apart from a reactive slot", async () => {
+		const host = setup();
+		const n = signal(1);
+		mount(
+			html`<div><p>Ligne ${3} · série ${"b"}</p><p>Vu ${2} fois, ${() => n()} de plus</p></div>`,
+			{ viewport },
+		);
+		const raws = () =>
+			host.all("RCTRawText").map(([, node]) => String(node.props.text));
+		expect(raws()).toEqual([
+			"Ligne 3 · série b",
+			"Vu 2 fois, ",
+			"1",
+			" de plus",
+		]);
+		n(5);
+		await Promise.resolve();
+		expect(raws()).toEqual([
+			"Ligne 3 · série b",
+			"Vu 2 fois, ",
+			"5",
+			" de plus",
+		]);
+	});
+
 	it("decodes entities, skips comments, reads unquoted attributes and void elements", () => {
 		const host = setup();
 		mount(
