@@ -318,30 +318,185 @@ function ownLifecycle(result: TemplateResult): void {
 	});
 }
 
+/** What a region built from one value: its nodes, and what ends them. */
+interface Piece {
+	children: Child[];
+	disposers: Array<() => void>;
+	/** Built from a template whose values can change in place, or null. */
+	live: Live | null;
+}
+
+function endPiece(piece: Piece): void {
+	for (const dispose of piece.disposers.splice(0)) dispose();
+}
+
+/** A template or a list of them, none a component's: rebuilt in place when it can. */
+function templatesOf(value: unknown): readonly TemplateResult[] | null {
+	const list = Array.isArray(value) ? value : [value];
+	for (const item of list)
+		if (!isTemplateResult(item) || readComponentLifecycle(item)) return null;
+	return list as readonly TemplateResult[];
+}
+
+/**
+ * A reactive slot's nodes. When it gives templates again, one with the same
+ * strings at the same position keeps its native views and only takes its new
+ * values (as React and lit-html do): a list of 100 rows re-rendered with new
+ * texts changes 200 texts instead of building 500 nodes. Anything else is
+ * built anew.
+ */
 function region(
 	slot: () => unknown,
 	build: (value: unknown) => Child[],
 ): Region {
 	const out = new Region();
-	let disposers: Array<() => void> = [];
+	let pieces: Piece[] = [];
+	const buildPiece = (value: unknown, template: boolean): Piece => {
+		const [children, disposers] = scoped(() => {
+			const live =
+				template && isTemplateResult(value) ? liveTemplate(value) : null;
+			return { built: build(value), live };
+		});
+		return { children: children.built, disposers, live: children.live };
+	};
 	effect(() => {
 		const value = slot();
 		untrack(() => {
-			for (const dispose of disposers.splice(0)) dispose();
-			const scope: Array<() => void> = [];
-			const prevOwner = setOwner(scope);
-			const prevCollecting = collecting;
-			collecting = scope;
-			try {
-				out.set(build(value));
-			} finally {
-				collecting = prevCollecting;
-				setOwner(prevOwner);
+			const templates = templatesOf(value);
+			if (!templates) {
+				for (const piece of pieces) endPiece(piece);
+				pieces = [buildPiece(value, false)];
+				out.set(pieces[0]?.children ?? []);
+				return;
 			}
-			disposers = scope;
+			let changed = templates.length !== pieces.length;
+			const next = templates.map((template, i) => {
+				const kept = pieces[i];
+				if (kept?.live && refill(kept.live, template)) return kept;
+				if (kept) endPiece(kept);
+				changed = true;
+				return buildPiece(template, true);
+			});
+			for (const piece of pieces.slice(templates.length)) endPiece(piece);
+			pieces = next;
+			if (changed) out.set(next.flatMap((piece) => piece.children));
 		});
 	});
 	return out;
+}
+
+// ─── Templates rebuilt in place ──────────────────────────────────
+
+/**
+ * How a value is used in its template. A plain value in text and a gesture
+ * handler can change in place; any other value must stay the same for the
+ * template to be kept (a class may turn a box into a scroll view, which is
+ * read once when it is built).
+ */
+type Use = "text" | "gesture" | "fixed";
+
+const usesCache = new WeakMap<TemplateStringsArray, Use[]>();
+
+/** Elements whose values are read once, by code of their own. */
+const READ_ONCE = new Set(["input", "textarea", "img", "svg"]);
+
+function slotUses(strings: TemplateStringsArray): Use[] {
+	const cached = usesCache.get(strings);
+	if (cached) return cached;
+	const uses: Use[] = new Array<Use>(strings.length - 1).fill("fixed");
+	const walk = (nodes: TNode[]) => {
+		for (const n of nodes) {
+			if (n.kind === "text") {
+				for (const p of n.parts) if (typeof p === "number") uses[p] = "text";
+				continue;
+			}
+			if (READ_ONCE.has(n.tag)) continue;
+			for (const attr of n.attrs) {
+				const [only] = attr.parts;
+				if (
+					isGestureName(attr.name) &&
+					attr.parts.length === 1 &&
+					typeof only === "number"
+				)
+					uses[only] = "gesture";
+			}
+			walk(n.children);
+		}
+	};
+	walk(parse(strings));
+	usesCache.set(strings, uses);
+	return uses;
+}
+
+/** A template built with values that can change in place. */
+interface Live {
+	strings: TemplateStringsArray;
+	uses: Use[];
+	/** Per value: the cell it is read through, or null for a fixed value. */
+	cells: Array<Signal<unknown> | null>;
+	/** The values as written, for the fixed ones. */
+	raw: readonly unknown[];
+}
+
+/** The values a template is built with, when it is built to change in place. */
+const liveValues = new WeakMap<TemplateResult, unknown[]>();
+
+/** Text values read through a cell: they join the text around them. */
+const liveText = new WeakSet<() => unknown>();
+
+/** Non-blank text: a blank one may decide whether a text run exists. */
+const isText = (v: unknown) => isPrimitive(v) && /\S/.test(str(v));
+
+const isHandler = (v: unknown) =>
+	typeof v === "function" && readEach(v) === undefined;
+
+function liveTemplate(result: TemplateResult): Live {
+	const uses = slotUses(result.strings);
+	const cells: Array<Signal<unknown> | null> = [];
+	const values = result.values.map((value, i) => {
+		const use = uses[i];
+		if (use === "text" && isText(value)) {
+			const cell = signal(value);
+			cells.push(cell);
+			const read = () => cell();
+			liveText.add(read);
+			return read;
+		}
+		if ((use === "text" || use === "gesture") && isHandler(value)) {
+			const cell = signal(bindTemplateContext(result, value));
+			cells.push(cell);
+			return (...args: unknown[]): unknown =>
+				Reflect.apply(cell() as (...a: unknown[]) => unknown, undefined, args);
+		}
+		cells.push(null);
+		return bindTemplateContext(result, value);
+	});
+	liveValues.set(result, values);
+	return { strings: result.strings, uses, cells, raw: result.values };
+}
+
+/** Give a built template the values of `next`: false if it must be built anew. */
+function refill(live: Live, next: TemplateResult): boolean {
+	if (next.strings !== live.strings) return false;
+	const values = next.values;
+	for (let i = 0; i < values.length; i++) {
+		const cell = live.cells[i];
+		const v = values[i];
+		if (!cell) {
+			if (!Object.is(v, live.raw[i])) return false;
+		} else if (typeof untrack(cell) === "function") {
+			if (!isHandler(v)) return false;
+		} else if (!isText(v)) return false;
+	}
+	for (let i = 0; i < values.length; i++) {
+		const cell = live.cells[i];
+		if (!cell) continue;
+		const v = values[i];
+		// A function written to a signal is an updater: this one returns the handler.
+		cell(typeof v === "function" ? () => bindTemplateContext(next, v) : v);
+	}
+	live.raw = values;
+	return true;
 }
 
 /** Run `build` as a scope of its own: what it creates is ended by the returned disposers. */
@@ -1560,6 +1715,45 @@ function virtualText(
 	return withEvents(node, attrs);
 }
 
+/**
+ * Static text and plain values next to each other, joined as one raw text;
+ * a value a kept template may change (see `region`) is read through its cell.
+ */
+class PendingText {
+	private text = "";
+	private parts: Array<string | (() => unknown)> | null = null;
+
+	/** Join `v` if it is text: false for anything else. */
+	add(v: unknown): boolean {
+		if (isPrimitive(v)) {
+			this.text += str(v);
+			return true;
+		}
+		if (typeof v !== "function" || !liveText.has(v as () => unknown))
+			return false;
+		this.parts ??= [];
+		if (this.text) this.parts.push(this.text);
+		this.parts.push(v as () => unknown);
+		this.text = "";
+		return true;
+	}
+
+	/** The raw text of what was joined, or null for nothing. */
+	take(): NativeNode | null {
+		const parts = this.parts;
+		const text = this.text;
+		this.parts = null;
+		this.text = "";
+		if (!parts) return text ? rawText(text) : null;
+		if (text) parts.push(text);
+		return rawText(() => {
+			let joined = "";
+			for (const p of parts) joined += typeof p === "string" ? p : str(p());
+			return joined;
+		});
+	}
+}
+
 // Children inside an RCTText: raw strings and nested virtual texts only.
 // Static text next to plain values (`Ligne ${i} · série ${s}`) is one raw
 // text: a node per piece cost a large list a third of its nodes.
@@ -1569,10 +1763,10 @@ function textChildren(
 	ctx: Ctx,
 ): Child[] {
 	const out: Child[] = [];
-	let pending = "";
+	const pending = new PendingText();
 	const flushText = () => {
-		if (pending) out.push(rawText(pending));
-		pending = "";
+		const raw = pending.take();
+		if (raw) out.push(raw);
 	};
 	for (const n of nodes) {
 		if (n.kind === "el") {
@@ -1582,14 +1776,11 @@ function textChildren(
 		}
 		for (const part of n.parts) {
 			if (typeof part === "string") {
-				pending += part;
+				pending.add(part);
 				continue;
 			}
 			const v = values[part];
-			if (isPrimitive(v)) {
-				pending += str(v);
-				continue;
-			}
+			if (pending.add(v)) continue;
 			flushText();
 			out.push(...textValue(v, ctx));
 		}
@@ -1623,10 +1814,10 @@ function viewChildren(
 	const out: Child[] = [];
 	let run: Child[] = [];
 	// Static text and plain values next to each other: one raw text.
-	let pending = "";
+	const pending = new PendingText();
 	const flushText = () => {
-		if (pending) run.push(rawText(pending));
-		pending = "";
+		const raw = pending.take();
+		if (raw) run.push(raw);
 	};
 	const flushRun = () => {
 		flushText();
@@ -1655,12 +1846,12 @@ function viewChildren(
 		}
 		for (const part of n.parts) {
 			if (typeof part === "string") {
-				pending += part;
+				pending.add(part);
 				continue;
 			}
 			const v = values[part];
-			if (isPrimitive(v)) {
-				pending += str(v);
+			if (pending.add(v)) {
+				// joined to the text around it
 			} else if (isGetter(v) && !readEach(v)) {
 				const slot = reactiveSlot(v, (value) => viewValue(value, ctx));
 				if (slot.text) {
@@ -1708,6 +1899,8 @@ function viewValue(v: unknown, ctx: Ctx): Child[] {
  * screen's child) still injects what was provided around it.
  */
 function slotValues(result: TemplateResult): unknown[] {
+	const live = liveValues.get(result);
+	if (live) return live;
 	return result.values.map((value) => bindTemplateContext(result, value));
 }
 

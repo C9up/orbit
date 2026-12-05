@@ -113,12 +113,13 @@ describe("mount", () => {
 		items(["c"]);
 		await Promise.resolve();
 
-		const after = host.all("RCTText");
+		// The first row is written again: it keeps its view and takes "c".
+		const after = host.all("RCTText").filter(([tag]) => host.nodes.has(tag));
 		expect(after.map(([tag]) => host.text(tag))).toEqual(["c"]);
-		expect(before.some((tag) => host.nodes.has(tag))).toBe(false);
-		expect(root.reports.at(-1)?.deleted.length).toBeGreaterThanOrEqual(4);
+		expect(after.map(([tag]) => tag)).toEqual([before[0]]);
+		expect(host.nodes.has(before[1] ?? -1)).toBe(false);
+		expect(root.reports.at(-1)?.deleted.length).toBeGreaterThanOrEqual(2);
 	});
-
 	it("runs a component's onMount once its views reached the host", () => {
 		const host = setup();
 		const seen: number[] = [];
@@ -158,6 +159,119 @@ describe("mount", () => {
 			.all("RCTView")
 			.find(([, v]) => v.props.flexDirection === "row");
 		expect(row?.[1].children).toHaveLength(2);
+	});
+});
+
+describe("templates written again", () => {
+	const shown = (host: FakeHost) =>
+		host
+			.all("RCTText")
+			.filter(([tag]) => host.nodes.has(tag))
+			.map(([tag]) => tag);
+
+	it("keep their views and change only their texts", async () => {
+		const host = setup();
+		const series = signal(0);
+		mount(
+			html`<div>${() => {
+				const s = series();
+				return [1, 2, 3].map(
+					(i) =>
+						html`<div class="flex p-3"><span>Ligne ${i} · série ${s}</span><span>${(i + s) % 10} %</span></div>`,
+				);
+			}}</div>`,
+			{ viewport },
+		);
+		const before = shown(host);
+		const raws = host.all("RCTRawText").length;
+
+		series(1);
+		await Promise.resolve();
+
+		expect(shown(host)).toEqual(before);
+		expect(before.map((tag) => host.text(tag))).toEqual([
+			"Ligne 1 · série 1",
+			"2 %",
+			"Ligne 2 · série 1",
+			"3 %",
+			"Ligne 3 · série 1",
+			"4 %",
+		]);
+		// One raw text per text, as when built: the static words join the values.
+		expect(raws).toBe(6);
+		expect(host.all("RCTRawText")).toHaveLength(6);
+		expect(new Set(host.batches.at(-1)?.map((op) => op[0]))).toEqual(
+			new Set(["u"]),
+		);
+	});
+
+	it("call the handler of their last render, and follow a getter's new closure", async () => {
+		const host = setup();
+		const series = signal(0);
+		const count = signal(10);
+		const seen: number[] = [];
+		mount(
+			html`<div>${() => {
+				const s = series();
+				return html`<div class="p-4" @click=${() => seen.push(s)}><p>${() => count() + s}</p></div>`;
+			}}</div>`,
+			{ viewport },
+		);
+		const [text] = shown(host);
+		series(5);
+		await Promise.resolve();
+		expect(shown(host)).toEqual([text]);
+		expect(host.text(text ?? -1)).toBe("15");
+		count(20);
+		await Promise.resolve();
+		expect(host.text(text ?? -1)).toBe("25");
+
+		const press = host.all("RCTView").find(([, n]) => n.props.padding === 16);
+		host.handler?.(press?.[0] ?? -1, "topPress", 0, 0, "{}");
+		expect(seen).toEqual([5]);
+	});
+
+	it("are built anew when a class, a blank text or another template changes", async () => {
+		const host = setup();
+		const step = signal(0);
+		const forms = [
+			() => html`<p class="text-sm">a</p>`,
+			() => html`<p class="${"text-lg"}">a</p>`,
+			() => html`<p class="${"text-xs"}">a</p>`,
+		];
+		const texts = [() => html`<p>${"x"}</p>`, () => html`<p>${" "}</p>`];
+		mount(
+			html`<div>${() => {
+				const n = step();
+				return n < 3 ? forms[n]?.() : texts[n - 3]?.();
+			}}</div>`,
+			{ viewport },
+		);
+		const tags = [shown(host)];
+		for (const n of [1, 2, 3, 4]) {
+			step(n);
+			await Promise.resolve();
+			tags.push(shown(host));
+		}
+		// Each step builds a new text view: other strings, another class, a text turned blank.
+		const flat = tags.map((list) => list[0]);
+		expect(new Set(flat).size).toBe(flat.length);
+	});
+
+	it("are not kept when a component wrote them: its state is its own", async () => {
+		const host = setup();
+		const Row = component((props: { label: string }) => {
+			return html`<p>${props.label}</p>`;
+		});
+		const label = signal("a");
+		mount(html`<div>${() => Row({ label: label() })}</div>`, { viewport });
+		const before = shown(host);
+		label("b");
+		await Promise.resolve();
+		const after = shown(host);
+		expect(after).toHaveLength(1);
+		expect(after[0]).not.toBe(before[0]);
+		expect(host.text(after[0] ?? -1)).toBe("b");
 	});
 });
 
