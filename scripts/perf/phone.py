@@ -8,7 +8,8 @@ One command per axis, each in alternated series (orbit, native, orbit, ...):
     python3 scripts/perf/phone.py tap     [--runs 3] [--screen rows]  from a tap to the frame that shows its effect
     python3 scripts/perf/phone.py widget  [--runs 15]  a home-screen widget update, cold then warm
 
-The app is labs/orbit-app (labs/rn-jsi-spike for `widget`): its orbit modes
+The app is labs/orbit-app, com.c9up.orbitlab (labs/rn-jsi-spike,
+com.rnjsispike, for `widget`): its orbit modes
 (MainActivity `--es mode`) and their plain-views twins (NativeBaseline,
 `--es screen`, in a process without React Native).
 
@@ -37,7 +38,11 @@ import time
 from collections import defaultdict
 
 ADB = os.environ.get("ADB", os.path.expanduser("~/Android/Sdk/platform-tools/adb"))
-PKG = "com.rnjsispike"
+# labs/orbit-app's applicationId; its classes stay in com.rnjsispike, which
+# labs/rn-jsi-spike (the widget) still uses as its own id.
+PKG = "com.c9up.orbitlab"
+CLASSES = "com.rnjsispike"
+WIDGET_PKG = "com.rnjsispike"
 
 # What each axis compares: name -> (activity, extras).
 SCROLL = {
@@ -115,13 +120,19 @@ def prepare(args) -> None:
         raise Stop("no phone (adb get-state)")
     require_awake()
     if not args.no_compile:
-        print(f"compiling {PKG} (speed)...", flush=True)
-        shell("cmd", "package", "compile", "-m", "speed", "-f", PKG)
+        app = WIDGET_PKG if args.axis == "widget" else PKG
+        print(f"compiling {app} (speed)...", flush=True)
+        shell("cmd", "package", "compile", "-m", "speed", "-f", app)
         wait_dex2oat()
 
 
+def component(activity: str) -> str:
+    """`am`'s component for an orbit-app activity (`.MainActivity`), as the system logs it."""
+    return f"{PKG}/{CLASSES}{activity}" if activity.startswith(".") else f"{PKG}/{activity}"
+
+
 def launch(activity: str, extras: list, wait: bool = False) -> str:
-    cmd = ["am", "start", "-S", *(["-W"] if wait else []), "-n", f"{PKG}/{activity}", *extras]
+    cmd = ["am", "start", "-S", *(["-W"] if wait else []), "-n", component(activity), *extras]
     return shell(*cmd)
 
 
@@ -221,7 +232,7 @@ def fully_drawn(activity: str, since: float) -> float:
     for _ in range(40):
         log = adb("logcat", "-d", "-v", "epoch", "-s", "ActivityTaskManager:I")
         for line in reversed(log.splitlines()):
-            m = re.match(r"\s*([\d.]+).*Fully drawn " + re.escape(f"{PKG}/{activity}") + r": \+(?:(\d+)s)?(\d+)ms", line)
+            m = re.match(r"\s*([\d.]+).*Fully drawn " + re.escape(component(activity)) + r": \+(?:(\d+)s)?(\d+)ms", line)
             if m and float(m.group(1)) >= since:
                 return int(m.group(2) or 0) * 1000 + int(m.group(3))
         time.sleep(0.25)
@@ -412,10 +423,10 @@ def tap_cmd(args) -> None:
 
 def widget(args) -> None:
     """labs/rn-jsi-spike's bench (widget id -1, nothing placed on the home screen)."""
-    if not shell("pm", "path", PKG).strip():
-        raise Stop(f"{PKG} is not installed")
+    if not shell("pm", "path", WIDGET_PKG).strip():
+        raise Stop(f"{WIDGET_PKG} is not installed")
     adb("reverse", "tcp:3334", "tcp:3334")
-    action = ["am", "broadcast", "-a", "com.rnjsispike.WIDGET_REFRESH", "-n", f"{PKG}/.widget.OrbitWidgetProvider",
+    action = ["am", "broadcast", "-a", "com.rnjsispike.WIDGET_REFRESH", "-n", f"{WIDGET_PKG}/.widget.OrbitWidgetProvider",
               "--ez", "bench", "true", "--es", "theme", "auto"]
 
     def one(reason: str) -> dict:
@@ -436,7 +447,7 @@ def widget(args) -> None:
 
     cold = []
     for r in range(args.cold):
-        shell("am", "force-stop", PKG)
+        shell("am", "force-stop", WIDGET_PKG)
         time.sleep(1.5)
         cold.append(row(one("bench-cold")))
         print(f"cold {r + 1}", json.dumps(cold[-1]), flush=True)
