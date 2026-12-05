@@ -805,7 +805,21 @@ function attributeOf(attrs: Attrs, name: string): string | null {
 	return v === true ? "" : str(v);
 }
 
-const splitClasses = (classes: string) => classes.split(/\s+/).filter(Boolean);
+const classLists = new Map<string, readonly string[]>();
+
+/** A class attribute's classes; the same (read-only) list for the same text. */
+function splitClasses(classes: string): readonly string[] {
+	let list = classLists.get(classes);
+	if (!list) {
+		list = classes.split(/\s+/).filter(Boolean);
+		if (classLists.size >= 1024) classLists.clear();
+		classLists.set(classes, list);
+	}
+	return list;
+}
+
+/** No style of its own: one shared, read-only object. */
+const NO_STYLE: Style = Object.freeze({});
 
 interface Styled {
 	el: StyledElement;
@@ -840,25 +854,58 @@ function styled(tag: string, attrs: Attrs, ctx: Ctx, root = false): Styled {
 	return { el, computed };
 }
 
+// Computed styles are shared between elements alike (styles.ts); what is
+// built from them is shared too, read-only, so a list's rows do not each
+// allocate the same objects again.
+const shrinking = new WeakMap<Style, Style>();
+const mergedText = new WeakMap<Style, WeakMap<Style, Style>>();
+
 /** A view's box: its computed box, and CSS's flex-shrink in a flex container. */
 function boxOf(c: Computed, ctx: Ctx): Style {
-	return ctx.flexParent && c.box.flexShrink === undefined
-		? { flexShrink: 1, ...c.box }
-		: c.box;
+	if (!ctx.flexParent || c.box.flexShrink !== undefined) return c.box;
+	let box = shrinking.get(c.box);
+	if (!box) {
+		box = { flexShrink: 1, ...c.box };
+		shrinking.set(c.box, box);
+	}
+	return box;
+}
+
+/** `outer` overridden by `inner`: the same object for the same two. */
+function merged(outer: Style, inner: Style): Style {
+	if (inner === NO_STYLE) return outer;
+	let byInner = mergedText.get(outer);
+	if (!byInner) {
+		byInner = new WeakMap();
+		mergedText.set(outer, byInner);
+	}
+	let style = byInner.get(inner);
+	if (!style) {
+		style = { ...outer, ...inner };
+		byInner.set(inner, style);
+	}
+	return style;
 }
 
 /** Text props: a unitless line height (`1.5x`) becomes px against the font size. */
 function textProps(style: Style): Style {
 	const lh = style.lineHeight;
 	if (typeof lh !== "string" || !lh.endsWith("x")) return style;
-	const size = typeof style.fontSize === "number" ? style.fontSize : 16;
-	return { ...style, lineHeight: Number(lh.slice(0, -1)) * size };
+	let props = inPixels.get(style);
+	if (!props) {
+		const size = typeof style.fontSize === "number" ? style.fontSize : 16;
+		props = { ...style, lineHeight: Number(lh.slice(0, -1)) * size };
+		inPixels.set(style, props);
+	}
+	return props;
 }
 
+const inPixels = new WeakMap<Style, Style>();
+
 /** The children's context: what this element hands down. */
-function childCtx(s: Styled, ctx: Ctx, own: Style = {}): Ctx {
+function childCtx(s: Styled, ctx: Ctx, own: Style = NO_STYLE): Ctx {
 	return {
-		text: memo(() => ({ ...ctx.text(), ...own, ...s.computed().text })),
+		text: memo(() => merged(merged(ctx.text(), own), s.computed().text)),
 		parent: s.el,
 		flexParent: untrack(s.computed).flex,
 		siblings: { last: null },
@@ -867,23 +914,26 @@ function childCtx(s: Styled, ctx: Ctx, own: Style = {}): Ctx {
 
 /** Keep `node`'s style props equal to `compute()`, patching what changed; returns the first. */
 function bindStyle(node: NativeNode, compute: () => Style): Style {
-	let previous: Props = {};
-	let initial: Style = {};
+	// The first style is flattened by the caller, into the node's props; it
+	// is flattened here only if the style ever changes.
+	let previous: Props | null = null;
+	let initial: Style = NO_STYLE;
 	let first = true;
 	effect(() => {
 		const next = compute();
-		const flat = flatten(next);
 		if (first) {
 			initial = next;
 			first = false;
-		} else {
-			const patch: Props = {};
-			for (const [key, value] of Object.entries(flat))
-				if (previous[key] !== value) patch[key] = value;
-			for (const key of Object.keys(previous))
-				if (!(key in flat)) patch[key] = null;
-			if (Object.keys(patch).length > 0) node.setProps(patch);
+			return;
 		}
+		const flat = flatten(next);
+		const before = previous ?? flatten(initial);
+		const patch: Props = {};
+		for (const [key, value] of Object.entries(flat))
+			if (before[key] !== value) patch[key] = value;
+		for (const key of Object.keys(before))
+			if (!(key in flat)) patch[key] = null;
+		if (Object.keys(patch).length > 0) node.setProps(patch);
 		previous = flat;
 	});
 	return initial;
@@ -1447,7 +1497,7 @@ function element(
 	}
 	if (el.tag === "img") return imgElement(el, values, attrs, s, ctx);
 	if (el.tag === "svg") return svgElement(el, values, ctx, attrs, s);
-	const own = TAG_TEXT[el.tag] ?? {};
+	const own = TAG_TEXT[el.tag] ?? NO_STYLE;
 	if (TEXT_BLOCK.has(el.tag) || isInline(el)) {
 		const node = new NativeNode(
 			"RCTText",
@@ -1457,12 +1507,9 @@ function element(
 		node.props = flatten(
 			bindStyle(node, () => {
 				const c = s.computed();
-				return textProps({
-					...ctx.text(),
-					...own,
-					...c.text,
-					...boxOf(c, ctx),
-				});
+				return textProps(
+					merged(merged(merged(ctx.text(), own), c.text), boxOf(c, ctx)),
+				);
 			}),
 		);
 		return withEvents(node, attrs);
@@ -1489,7 +1536,7 @@ function virtualText(
 	}
 	const attrs = readAttrs(el, values);
 	const s = styled(el.tag, attrs, ctx);
-	const own = TAG_TEXT[el.tag] ?? {};
+	const own = TAG_TEXT[el.tag] ?? NO_STYLE;
 	const node = new NativeNode(
 		"RCTVirtualText",
 		{},

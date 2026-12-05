@@ -10,6 +10,20 @@ import { E_ORBIT_INVALID_COLOR } from "./errors.js";
  * comma or space syntax, and `transparent`.
  */
 export function colorToArgb(css: string): number {
+	let argb = known.get(css);
+	if (argb === undefined) {
+		argb = parse(css);
+		// A style table has a few dozen colours; data may bring more.
+		if (known.size >= 1024) known.clear();
+		known.set(css, argb);
+	}
+	return argb;
+}
+
+// Every view's colours go through here on each update: read each one once.
+const known = new Map<string, number>();
+
+function parse(css: string): number {
 	const value = css.trim().toLowerCase();
 	if (value === "transparent") return 0;
 	if (value.startsWith("#")) return fromHex(value.slice(1), css);
