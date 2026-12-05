@@ -289,23 +289,48 @@ fn justify(v: &Value) -> Option<JustifyContent> {
     }
 }
 
+/// A four-sided shorthand's prop names: all, horizontal, vertical, left,
+/// start, right, end, top, bottom.
+type SideNames = [&'static str; 9];
+
+macro_rules! side_names {
+    ($prefix:literal, $suffix:literal) => {
+        [
+            concat!($prefix, $suffix),
+            concat!($prefix, "Horizontal", $suffix),
+            concat!($prefix, "Vertical", $suffix),
+            concat!($prefix, "Left", $suffix),
+            concat!($prefix, "Start", $suffix),
+            concat!($prefix, "Right", $suffix),
+            concat!($prefix, "End", $suffix),
+            concat!($prefix, "Top", $suffix),
+            concat!($prefix, "Bottom", $suffix),
+        ]
+    };
+}
+
+// Written out once: building each name for each node was ~2 ms of a
+// 100-row commit (story 04-04).
+const PADDING: SideNames = side_names!("padding", "");
+const MARGIN: SideNames = side_names!("margin", "");
+const BORDER: SideNames = side_names!("border", "Width");
+
 /// Four-sided shorthand in React Native's precedence: side > axis > all.
 fn sides<T: Copy>(
     props: &Map<String, Value>,
-    prefix: &str,
-    suffix: &str,
+    names: &SideNames,
     zero: T,
     parse: fn(&Value) -> T,
 ) -> Rect<T> {
-    let get = |name: &str| props.get(&format!("{prefix}{name}{suffix}")).map(parse);
-    let all = get("").unwrap_or(zero);
-    let horizontal = get("Horizontal").unwrap_or(all);
-    let vertical = get("Vertical").unwrap_or(all);
+    let get = |i: usize| props.get(names[i]).map(parse);
+    let all = get(0).unwrap_or(zero);
+    let horizontal = get(1).unwrap_or(all);
+    let vertical = get(2).unwrap_or(all);
     Rect {
-        left: get("Left").or_else(|| get("Start")).unwrap_or(horizontal),
-        right: get("Right").or_else(|| get("End")).unwrap_or(horizontal),
-        top: get("Top").unwrap_or(vertical),
-        bottom: get("Bottom").unwrap_or(vertical),
+        left: get(3).or_else(|| get(4)).unwrap_or(horizontal),
+        right: get(5).or_else(|| get(6)).unwrap_or(horizontal),
+        top: get(7).unwrap_or(vertical),
+        bottom: get(8).unwrap_or(vertical),
     }
 }
 
@@ -375,22 +400,19 @@ fn style_of(props: &Map<String, Value>) -> Style {
     }
     s.padding = sides(
         props,
-        "padding",
-        "",
+        &PADDING,
         LengthPercentage::length(0.0),
         length_percentage,
     );
     s.margin = sides(
         props,
-        "margin",
-        "",
+        &MARGIN,
         LengthPercentageAuto::length(0.0),
         length_percentage_auto,
     );
     s.border = sides(
         props,
-        "border",
-        "Width",
+        &BORDER,
         LengthPercentage::length(0.0),
         length_percentage,
     );
