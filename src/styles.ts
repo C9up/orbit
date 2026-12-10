@@ -851,6 +851,10 @@ function apply(
 		case "object-fit":
 			set("objectFit", v);
 			return;
+		case "image-rendering":
+			// Tailwind has no utility for it: `[image-rendering:pixelated]`.
+			set("imageRendering", v);
+			return;
 		case "field-sizing":
 			set("fieldSizing", v);
 			return;

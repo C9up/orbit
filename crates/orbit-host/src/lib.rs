@@ -609,8 +609,9 @@ fn encode_input(props: &Map<String, Value>, layout: &taffy::Layout) -> Vec<u8> {
     Value::Object(field).to_string().into_bytes()
 }
 
-/// An image's mount payload: where it comes from, how it fits its box, and
-/// what a screen reader says. Its frame and corners travel as for any view.
+/// An image's mount payload: where it comes from, how it fits its box, how
+/// it is scaled, and what a screen reader says. Its frame and corners travel
+/// as for any view.
 fn encode_image(props: &Map<String, Value>) -> Vec<u8> {
     let text = |key: &str| props.get(key).and_then(Value::as_str).unwrap_or("");
     serde_json::json!({
@@ -618,6 +619,13 @@ fn encode_image(props: &Map<String, Value>) -> Vec<u8> {
         "fit": match text("objectFit") {
             fit @ ("cover" | "contain" | "none" | "scale-down") => fit,
             _ => "fill",
+        },
+        // `pixelated` (and `crisp-edges`, which browsers draw the same way
+        // for a scaled-up image): every source pixel a block of one colour,
+        // as pixel art wants. Anything else is smoothed.
+        "rendering": match text("imageRendering") {
+            "pixelated" | "crisp-edges" => "pixelated",
+            _ => "auto",
         },
         "alt": text("alt"),
     })
@@ -1702,13 +1710,27 @@ mod tests {
         assert_eq!(codes(&first).iter().filter(|c| **c == OP_IMAGE).count(), 2);
         let json = String::from_utf8_lossy(&first);
         assert!(
-            json.contains(r#"{"alt":"Plage","fit":"cover","src":"https://cdn.example.com/a.jpg"}"#),
+            json.contains(r#"{"alt":"Plage","fit":"cover","rendering":"auto","src":"https://cdn.example.com/a.jpg"}"#),
             "{json}"
         );
         assert!(
             json.contains(r#""fit":"fill""#),
             "CSS's default fit: {json}"
         );
+
+        // Pixel art: `pixelated` and `crisp-edges` turn smoothing off, and
+        // changing only that sends the image op again.
+        let (pixel, _) = commit(&mut host, r#"[["u",5,{"imageRendering":"pixelated"}]]"#);
+        assert_eq!(codes(&pixel), vec![OP_IMAGE]);
+        assert!(
+            String::from_utf8_lossy(&pixel).contains(r#""rendering":"pixelated""#),
+            "{}",
+            String::from_utf8_lossy(&pixel)
+        );
+        let (crisp, _) = commit(&mut host, r#"[["u",5,{"imageRendering":"crisp-edges"}]]"#);
+        assert!(codes(&crisp).is_empty(), "crisp-edges draws as pixelated");
+        let (smooth, _) = commit(&mut host, r#"[["u",5,{"imageRendering":"auto"}]]"#);
+        assert_eq!(codes(&smooth), vec![OP_IMAGE]);
 
         // A new source: one IMAGE op; a resize alone: only the frame.
         let (second, _) = commit(&mut host, r#"[["u",5,{"src":"bytes:2"}]]"#);

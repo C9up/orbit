@@ -246,11 +246,19 @@ class OrbitImage(context: Context) : View(context), Framed {
     }
   }
 
-  /** The image op's payload: `{src, fit, alt}`. */
+  /** The image op's payload: `{src, fit, rendering, alt}`. */
   fun apply(json: String) {
     val props = JSONObject(json)
     val nextSrc = props.optString("src")
     val nextFit = props.optString("fit", "fill")
+    // `pixelated`: scaled without filtering or anti-aliasing, each source
+    // pixel a block of one colour (CSS's image-rendering).
+    val smooth = props.optString("rendering", "auto") != "pixelated"
+    if (paint.isFilterBitmap != smooth) {
+      paint.isFilterBitmap = smooth
+      paint.isAntiAlias = smooth
+      invalidate()
+    }
     val alt = props.optString("alt")
     contentDescription = alt.ifEmpty { null }
     importantForAccessibility =

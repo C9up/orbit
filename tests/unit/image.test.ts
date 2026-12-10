@@ -54,6 +54,18 @@ describe("images", () => {
 		});
 	});
 
+	it("keeps pixel art sharp with image-rendering: pixelated", () => {
+		const host = setup();
+		mount(
+			html`<div><img src="sprites/koala.png" class="size-48 [image-rendering:pixelated]" /></div>`,
+			{ viewport },
+		);
+		expect(image(host).node.props).toMatchObject({
+			src: "asset:sprites/koala.png",
+			imageRendering: "pixelated",
+		});
+	});
+
 	it("sizes by aspect ratio against a full width", () => {
 		const host = setup();
 		mount(
