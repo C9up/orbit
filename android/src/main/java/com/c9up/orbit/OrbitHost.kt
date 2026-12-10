@@ -11,6 +11,7 @@ import android.view.View
 import android.view.ViewGroup
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentLinkedQueue
 
 /**
  * The platform side of orbit's Rust host. orbit-host (Rust) owns the
@@ -60,6 +61,9 @@ object OrbitHost {
   /** Every vsync: orbit-host advances its animations; no JS involved. */
   private val frame = object : Choreographer.FrameCallback {
     override fun doFrame(frameTimeNanos: Long) {
+      // Commits that arrived before this vsync go out in its frame: their
+      // message would only run after the frame (story 04-03).
+      applyPending()
       val tags = IntArray(scrolls.size) { scrolls[it].tag as Int }
       val ys = FloatArray(scrolls.size) { scrolls[it].scrollY / density }
       root?.let { OrbitPress.apply(it, nativeGestureTick(frameTimeNanos)) }
@@ -186,10 +190,25 @@ object OrbitHost {
     return view
   }
 
+  /** Commits from the JS thread, in their order, until the UI thread applies them. */
+  private val pending = ConcurrentLinkedQueue<ByteArray>()
+
   /** Called by the C++ module on the JS thread; applied on the UI thread. */
   @JvmStatic
   fun apply(ops: ByteArray) {
-    onMain {
+    pending.add(ops)
+    onMain(::applyPending)
+  }
+
+  /**
+   * Applies the commits that arrived, in order. The vsync callback also calls
+   * it, before the frame's layout: a commit that arrived while the UI thread
+   * was busy (the first one lands while the activity resumes) had its message
+   * queued behind the vsync, and that frame went out without it (story 04-03).
+   */
+  internal fun applyPending() {
+    while (true) {
+      val ops = pending.poll() ?: return
       // A section for system traces (perfetto, atrace): what a commit costs on the UI thread.
       android.os.Trace.beginSection("orbit.apply")
       try {
