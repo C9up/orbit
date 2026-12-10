@@ -66,6 +66,16 @@ describe("images", () => {
 		});
 	});
 
+	it("lets max-w-none lift the preflight's max-width", () => {
+		const host = setup();
+		mount(
+			html`<div><img src="sprites/atlas.png" class="absolute h-[256px] w-[512px] max-w-none" /></div>`,
+			{ viewport },
+		);
+		expect(image(host).node.props).toMatchObject({ width: 512, height: 256 });
+		expect(image(host).node.props.maxWidth).toBeUndefined();
+	});
+
 	it("sizes by aspect ratio against a full width", () => {
 		const host = setup();
 		mount(

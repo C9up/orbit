@@ -593,8 +593,14 @@ function apply(
 		case "min-height":
 		case "max-width":
 		case "max-height": {
-			if (v === "none" || /content$/.test(v)) return;
 			const key = prop.replace(/-(\w)/, (_, c: string) => c.toUpperCase());
+			// `max-w-none` lifts a limit set before it (the preflight's
+			// `max-width: 100%` on an image).
+			if (v === "none") {
+				delete out[key];
+				return;
+			}
+			if (/content$/.test(v)) return;
 			set(key, len(v));
 			return;
 		}

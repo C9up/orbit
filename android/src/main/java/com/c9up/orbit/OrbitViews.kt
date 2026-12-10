@@ -123,7 +123,6 @@ open class OrbitBox(context: Context) : ViewGroup(context), Framed {
   internal var appliedSigma = -1f
   /** The backdrop's render node (Android 12+), kept across frames. */
   internal var backdropNode: Any? = null
-  private var radius = 0f
   private var clips = false
 
   init {
@@ -133,10 +132,15 @@ open class OrbitBox(context: Context) : ViewGroup(context), Framed {
     clipToPadding = false
   }
 
+  /**
+   * `overflow-hidden`. `clipChildren` alone clips each child to its own
+   * bounds, not to this box: a child larger than the box, or moved by a
+   * transform, would still draw past it. The outline clips to this box.
+   */
   fun setClip(clip: Boolean) {
     clips = clip
     clipChildren = clip
-    clipToOutline = clip && radius > 0f
+    if (clip) clipToOwnBox() else clipToOutline = false
   }
 
   override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean {
@@ -155,9 +159,8 @@ open class OrbitBox(context: Context) : ViewGroup(context), Framed {
   }
 
   override fun setLook(background: Int, borderColor: Int, borderWidth: Float, radius: Float, opacity: Float) {
-    this.radius = radius
     applyLook(background, borderColor, borderWidth, radius, opacity)
-    clipToOutline = clips && radius > 0f
+    if (clips) invalidateOutline()
   }
 
   override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
