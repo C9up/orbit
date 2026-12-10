@@ -8,7 +8,7 @@ import {
 } from "../../src/index.js";
 import { APP_NAME, run } from "../../src/react-native/index.js";
 import { FakeHost } from "./fakeHost.js";
-import { back, modules, registered } from "./reactNative.js";
+import { back, installing, modules, registered } from "./reactNative.js";
 
 /** The texts the host shows now. */
 function texts(host: FakeHost): string[] {
@@ -19,7 +19,7 @@ describe("the back button", () => {
 	it("pops the innermost shown stack, then leaves the app to the platform", async () => {
 		vi.useFakeTimers();
 		const host = new FakeHost();
-		modules.set(NATIVE_MODULE_NAME, host);
+		modules.set(NATIVE_MODULE_NAME, installing(host));
 		const handles: { [name: string]: Screen } = {};
 		const Page = component((props: { name: string }) => {
 			handles[props.name] = useScreen();

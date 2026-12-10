@@ -9,6 +9,7 @@ import android.util.DisplayMetrics
 import android.view.Choreographer
 import android.view.View
 import android.view.ViewGroup
+import com.c9up.orbit.modules.OrbitModules
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -159,13 +160,34 @@ object OrbitHost {
   val metrics: DisplayMetrics
     get() = resources.displayMetrics
 
+  /**
+   * The native library orbit's C++ is linked into: `appmodules` in a React
+   * Native app (React Native has loaded it by then), the host's own library
+   * on orbit's Hermes host, which loads it before JS runs.
+   */
+  @JvmStatic
+  var library: String = "appmodules"
+
+  /**
+   * Bind orbit's C++ to this class, from a Java thread (the app's class
+   * loader): before JS runs, on a host that can, or when an activity attaches.
+   */
+  @JvmStatic
+  fun init() {
+    try {
+      nativeInit()
+    } catch (_: UnsatisfiedLinkError) {
+      System.loadLibrary(library)
+      nativeInit()
+    }
+  }
+
   /** `animate`: tick animations into views on vsync (view host); the self-drawn host ticks them while drawing. */
   fun attach(activity: Activity, animate: Boolean = true): View {
     resources = activity.applicationContext.resources
     density = activity.resources.displayMetrics.density
-    // The C++ side lives in libappmodules; make sure it is loaded before binding.
-    com.facebook.soloader.SoLoader.loadLibrary("appmodules")
-    nativeInit()
+    init()
+    OrbitModules.attach(activity)
     // A recreated activity (font size, language, display size…) attaches
     // again: the last one's views die with it. JS asks the host to mount every
     // view again (`Root.remount`); images keep their bytes, by tag.

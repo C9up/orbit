@@ -5,8 +5,9 @@
  *     import { App } from "./App.js";
  *     run(App);
  *
- * React Native supplies the JS engine, the JSI module registry and the
- * activity; nothing of React is used. `run` registers the app under the name
+ * React Native supplies the JS engine and the activity; nothing of React is
+ * used. Its NativeOrbit TurboModule only installs orbit's host and module
+ * registry, the same two orbit's own Hermes host installs. `run` registers the app under the name
  * the activity `ream android:*` generates starts, gives orbit its native host
  * and the app's style table, and mounts the root component with the launch
  * props (intent extras). The
@@ -119,10 +120,17 @@ export function run(
 			mounted.remount();
 			return;
 		}
-		const host = TurboModuleRegistry.getEnforcing(NATIVE_MODULE_NAME);
+		// The TurboModule installs orbit's host (and its module registry) on
+		// the runtime; the host's methods are plain JSI functions from then on.
+		const orbit: unknown = TurboModuleRegistry.getEnforcing(NATIVE_MODULE_NAME);
+		if (typeof orbit === "object" && orbit !== null) {
+			const install: unknown = Reflect.get(orbit, "install");
+			if (typeof install === "function") Reflect.apply(install, orbit, []);
+		}
+		const host: unknown = Reflect.get(globalThis, "__orbitHost");
 		if (!isOrbitHost(host)) {
 			throw new E_ORBIT_NO_HOST([
-				`the ${NATIVE_MODULE_NAME} module is not orbit's native host: is the app built by ream android:build?`,
+				`the ${NATIVE_MODULE_NAME} module did not install orbit's native host: is the app built by ream android:build?`,
 			]);
 		}
 		useHost(host);

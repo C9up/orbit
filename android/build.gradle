@@ -1,0 +1,42 @@
+// @c9up/orbit's Android library: the Kotlin side of orbit (OrbitHost, the
+// views, the native module registry com.c9up.orbit.modules), for the app and
+// for the orbit-* packages that compile against it. orbit's C++ is linked
+// into the app's own native library by orbit.cmake, not built here.
+
+def fromRoot(name, fallback) {
+    return rootProject.ext.has(name) ? rootProject.ext.get(name) : fallback
+}
+
+apply plugin: "com.android.library"
+
+// AGP 9 compiles Kotlin itself unless `android.builtInKotlin=false`.
+def agpMajor = com.android.Version.ANDROID_GRADLE_PLUGIN_VERSION.tokenize(".")[0].toInteger()
+def builtInKotlin = providers.gradleProperty("android.builtInKotlin").orNull
+if (agpMajor <= 8 || (builtInKotlin != null && !builtInKotlin.toBoolean())) {
+    apply plugin: "org.jetbrains.kotlin.android"
+}
+
+android {
+    namespace "com.c9up.orbit"
+    compileSdkVersion fromRoot("compileSdkVersion", 36)
+    defaultConfig {
+        minSdkVersion fromRoot("minSdkVersion", 24)
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    // android.util.Log and the like return defaults in local unit tests.
+    testOptions { unitTests.returnDefaultValues = true }
+}
+
+repositories {
+    google()
+    mavenCentral()
+}
+
+dependencies {
+    testImplementation "junit:junit:4.13.2"
+    // Android's org.json is a stub in local unit tests.
+    testImplementation "org.json:json:20250517"
+}

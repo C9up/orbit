@@ -21,6 +21,16 @@
       "import": "./src/react-native/index.ts",
       "default": "./src/react-native/index.ts"
     },
+    "./modules": {
+      "types": "./src/modules.ts",
+      "import": "./src/modules.ts",
+      "default": "./src/modules.ts"
+    },
+    "./modules/testing": {
+      "types": "./src/modulesTesting.ts",
+      "import": "./src/modulesTesting.ts",
+      "default": "./src/modulesTesting.ts"
+    },
     "./pages": {
       "types": "./src/pages.ts",
       "import": "./src/pages.ts",
@@ -62,9 +72,11 @@
     "crates/orbit-host/src",
     "crates/orbit-host/Cargo.toml",
     "android/orbit.cmake",
+    "android/build.gradle",
     "android/src",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "react-native.config.js"
   ],
   "reamNative": {
     "specs": "specs",
@@ -75,7 +87,8 @@
       }
     ],
     "android": {
-      "java": "android/src/main/java",
+      "gradle": "android",
+      "initializer": "com.c9up.orbit.modules.OrbitModules.start",
       "cmake": {
         "file": "android/orbit.cmake",
         "link": "orbit_link"
@@ -101,6 +114,16 @@
         "types": "./dist/react-native/index.d.ts",
         "import": "./dist/react-native/index.js",
         "default": "./dist/react-native/index.js"
+      },
+      "./modules": {
+        "types": "./dist/modules.d.ts",
+        "import": "./dist/modules.js",
+        "default": "./dist/modules.js"
+      },
+      "./modules/testing": {
+        "types": "./dist/modulesTesting.d.ts",
+        "import": "./dist/modulesTesting.js",
+        "default": "./dist/modulesTesting.js"
       },
       "./pages": {
         "types": "./dist/pages.d.ts",

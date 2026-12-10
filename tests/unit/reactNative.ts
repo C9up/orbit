@@ -66,3 +66,13 @@ export const TurboModuleRegistry = {
 		return modules.get(name);
 	},
 };
+
+/** NativeOrbit as React Native gives it: `install` puts `host` on the runtime. */
+export function installing(host: unknown): { install(): boolean } {
+	return {
+		install() {
+			Reflect.set(globalThis, "__orbitHost", host);
+			return true;
+		},
+	};
+}

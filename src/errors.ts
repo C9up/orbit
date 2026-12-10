@@ -176,3 +176,9 @@ export class E_ORBIT_INVALID_ENCODED_DATA extends TypeError {
 	static readonly code = "E_ORBIT_INVALID_ENCODED_DATA";
 	readonly code = "E_ORBIT_INVALID_ENCODED_DATA";
 }
+
+/** A package's native module is not in the app, or the app has no module registry. */
+export const E_ORBIT_NO_MODULE = createError<[string]>(
+	"[orbit] %s",
+	"E_ORBIT_NO_MODULE",
+);

@@ -13,3 +13,7 @@ coverage/
 .workstream/
 # Built by scripts/build-android.sh
 android/libs/
+
+# Gradle (android/build.gradle, built from an app)
+android/build/
+android/.gradle/

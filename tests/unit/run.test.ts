@@ -3,12 +3,18 @@ import { describe, expect, it } from "vitest";
 import { colorScheme, errors, NATIVE_MODULE_NAME } from "../../src/index.js";
 import { APP_NAME, run } from "../../src/react-native/index.js";
 import { FakeHost } from "./fakeHost.js";
-import { backHandlers, modules, registered, setScheme } from "./reactNative.js";
+import {
+	backHandlers,
+	installing,
+	modules,
+	registered,
+	setScheme,
+} from "./reactNative.js";
 
 describe("run", () => {
 	it("registers the app the generated activity starts, and mounts it with the launch props", () => {
 		const host = new FakeHost();
-		modules.set(NATIVE_MODULE_NAME, host);
+		modules.set(NATIVE_MODULE_NAME, installing(host));
 		run(
 			(props) => html`<div class="p-4"><p>${String(props.greeting)}</p></div>`,
 		);
@@ -22,7 +28,7 @@ describe("run", () => {
 
 	it("shows the same app again in a recreated activity, which stopped its surface first", async () => {
 		const host = new FakeHost();
-		modules.set(NATIVE_MODULE_NAME, host);
+		modules.set(NATIVE_MODULE_NAME, installing(host));
 		const count = signal(1);
 		run(() => html`<p>${() => `n=${count()}`}</p>`);
 		const start = registered.get(APP_NAME);
@@ -46,7 +52,7 @@ describe("run", () => {
 	});
 
 	it("refuses a module that is not orbit's host", () => {
-		modules.set(NATIVE_MODULE_NAME, { commit() {} });
+		modules.set(NATIVE_MODULE_NAME, installing({ commit() {} }));
 		run(() => html`<div></div>`);
 		expect(() => registered.get(APP_NAME)?.({})).toThrow(
 			errors.E_ORBIT_NO_HOST,
@@ -55,7 +61,7 @@ describe("run", () => {
 
 	it("follows the phone's light / dark setting until the app chooses", () => {
 		setScheme("dark");
-		modules.set(NATIVE_MODULE_NAME, new FakeHost());
+		modules.set(NATIVE_MODULE_NAME, installing(new FakeHost()));
 		run(() => html`<p>x</p>`);
 		registered.get(APP_NAME)?.({});
 		expect(colorScheme()).toBe("dark");
@@ -69,7 +75,7 @@ describe("run", () => {
 
 	it("keeps the scheme run() was given, whatever the phone says", () => {
 		setScheme("dark");
-		modules.set(NATIVE_MODULE_NAME, new FakeHost());
+		modules.set(NATIVE_MODULE_NAME, installing(new FakeHost()));
 		run(() => html`<p>x</p>`, { colorScheme: "light" });
 		registered.get(APP_NAME)?.({});
 		expect(colorScheme()).toBe("light");

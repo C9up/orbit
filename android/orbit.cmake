@@ -1,4 +1,6 @@
 # Link orbit into a React Native app's native library (`appmodules`).
+# orbit's own Hermes host compiles orbit_jsi.cpp and orbit_modules.cpp
+# without NativeOrbit.cpp (the TurboModule).
 #
 #   include(${ORBIT_DIR}/android/orbit.cmake)      # in the app's jni/CMakeLists.txt
 #   orbit_link(${CMAKE_PROJECT_NAME})
@@ -22,11 +24,14 @@ else()
 endif()
 
 function(orbit_link target)
-  target_sources(${target} PRIVATE ${ORBIT_ANDROID_DIR}/src/main/cpp/NativeOrbit.cpp)
+  target_sources(${target} PRIVATE
+    ${ORBIT_ANDROID_DIR}/src/main/cpp/NativeOrbit.cpp
+    ${ORBIT_ANDROID_DIR}/src/main/cpp/orbit_jsi.cpp
+    ${ORBIT_ANDROID_DIR}/src/main/cpp/orbit_modules.cpp)
   target_include_directories(${target} PUBLIC ${ORBIT_ANDROID_DIR}/src/main/cpp)
   add_library(orbit_host STATIC IMPORTED)
   set_target_properties(orbit_host PROPERTIES
     IMPORTED_LOCATION ${ORBIT_HOST_LIB})
-  # android: ATrace sections (NativeOrbit.cpp).
+  # android: ATrace sections (orbit_jsi.cpp).
   target_link_libraries(${target} orbit_host android)
 endfunction()
