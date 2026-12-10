@@ -35,6 +35,16 @@
       "types": "./src/pages.ts",
       "import": "./src/pages.ts",
       "default": "./src/pages.ts"
+    },
+    "./web": {
+      "types": "./src/web/install.ts",
+      "import": "./src/web/install.ts",
+      "default": "./src/web/install.ts"
+    },
+    "./hermes": {
+      "types": "./src/hermes.ts",
+      "import": "./src/hermes.ts",
+      "default": "./src/hermes.ts"
     }
   },
   "scripts": {
@@ -98,7 +108,10 @@
           "name": "NativeOrbit",
           "header": "NativeOrbit.h"
         }
-      ]
+      ],
+      "modules": {
+        "OrbitWeb": "com.c9up.orbit.web.OrbitWebModule"
+      }
     }
   },
   "publishConfig": {

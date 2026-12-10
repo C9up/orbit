@@ -17,3 +17,4 @@ android/libs/
 # Gradle (android/build.gradle, built from an app)
 android/build/
 android/.gradle/
+tests/web/www/conformance.js

@@ -35,3 +35,27 @@ function(orbit_link target)
   # android: ATrace sections (orbit_jsi.cpp).
   target_link_libraries(${target} orbit_host android)
 endfunction()
+
+# orbit's own Hermes host, without React Native (story 07-03): the JS thread,
+# its loop and the primitives `@c9up/orbit/hermes` builds the web APIs on,
+# with orbit's module. The app's library brings Hermes, fbjni and JSI:
+#
+#   find_package(hermes-engine REQUIRED CONFIG)
+#   find_package(fbjni REQUIRED CONFIG)
+#   add_library(app SHARED)                   # loaded by JsHost.start(app, "app")
+#   orbit_host_link(app)
+#   target_link_libraries(app hermes-engine::hermesvm fbjni::fbjni jsi)
+function(orbit_host_link target)
+  target_sources(${target} PRIVATE
+    ${ORBIT_ANDROID_DIR}/src/main/cpp/host/jshost.cpp
+    ${ORBIT_ANDROID_DIR}/src/main/cpp/orbit_jsi.cpp
+    ${ORBIT_ANDROID_DIR}/src/main/cpp/orbit_modules.cpp)
+  target_include_directories(${target} PUBLIC ${ORBIT_ANDROID_DIR}/src/main/cpp)
+  if(NOT TARGET orbit_host)
+    add_library(orbit_host STATIC IMPORTED)
+    set_target_properties(orbit_host PROPERTIES
+      IMPORTED_LOCATION ${ORBIT_HOST_LIB})
+  endif()
+  target_compile_options(${target} PRIVATE -fexceptions -frtti)
+  target_link_libraries(${target} orbit_host android log)
+endfunction()

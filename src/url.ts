@@ -17,6 +17,7 @@ import {
 	E_ORBIT_INVALID_URL,
 	E_ORBIT_OBJECT_URL_UNAVAILABLE,
 } from "./errors.js";
+import { StandardURLSearchParams } from "./web/searchParams.js";
 
 const SCHEME = /^([a-zA-Z][a-zA-Z\d+.-]*):/;
 const DEFAULT_PORTS: { [scheme: string]: string } = {
@@ -148,8 +149,17 @@ function resolve(reference: string, base: Parts): Parts | null {
 	return next;
 }
 
+/**
+ * The query class URL's `searchParams` builds on: the platform's, or orbit's
+ * own where the engine has none (Hermes), decided when this module loads.
+ */
+const SearchParamsBase: typeof URLSearchParams =
+	typeof Reflect.get(globalThis, "URLSearchParams") === "function"
+		? URLSearchParams
+		: (StandardURLSearchParams as unknown as typeof URLSearchParams);
+
 /** A query whose changes reach the URL it belongs to, as WHATWG's does. */
-class LinkedSearchParams extends URLSearchParams {
+class LinkedSearchParams extends SearchParamsBase {
 	readonly #changed: (query: string) => void;
 	constructor(query: string, changed: (query: string) => void) {
 		super(query);

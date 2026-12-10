@@ -1,0 +1,13 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>orbit web conformance</title>
+<pre id="out">running</pre>
+<script type="module">
+	// conformance.js is built from tests/web/conformance.ts (tests/web/build.sh).
+	import { run } from "./conformance.js";
+	const results = await run(location.origin);
+	window.__results = results;
+	document.getElementById("out").textContent = results
+		.map((r) => `${r.ok ? (r.skipped ? "skip" : "ok  ") : "FAIL"} ${r.name}${r.error ? ` - ${r.error}` : ""}`)
+		.join("\n");
+</script>
