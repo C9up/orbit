@@ -497,6 +497,28 @@ function withAlpha(css: string, factor: number): string {
 	return `rgba(${r}, ${g}, ${b}, ${Math.round(a * factor * 1000) / 1000})`;
 }
 
+/**
+ * `object-view-box`, normalized for the host: `xywh x y w h` or `inset t r b
+ * l`, in the image's px. `xywh()` and `inset()` with px (or unitless 0)
+ * lengths; `none` or anything else gives no view box.
+ */
+function viewBox(v: string): string | undefined {
+	const m = /^(xywh|inset)\(([^)]*)\)$/.exec(v.trim());
+	if (!m) return undefined;
+	const parts = split(m[2] ?? "", " ").map((x) =>
+		/^-?\d*\.?\d+(px)?$/.test(x) ? Number.parseFloat(x) : Number.NaN,
+	);
+	if (parts.some(Number.isNaN)) return undefined;
+	if (m[1] === "xywh") {
+		const [x, y, w, h] = parts;
+		if (parts.length !== 4 || !(Number(w) > 0 && Number(h) > 0))
+			return undefined;
+		return `xywh ${x} ${y} ${w} ${h}`;
+	}
+	const four = fourSides(parts.map(String));
+	return four ? `inset ${four.join(" ")}` : undefined;
+}
+
 function length(v: string, fontSize: number): number | string | undefined {
 	if (v === "auto") return "auto";
 	if (v.endsWith("%")) return v;
@@ -860,6 +882,12 @@ function apply(
 		case "image-rendering":
 			// Tailwind has no utility for it: `[image-rendering:pixelated]`.
 			set("imageRendering", v);
+			return;
+		case "object-view-box":
+			// One rectangle of the image, in its own px, shown as if it were
+			// the whole image: a sprite cut from an atlas.
+			// `[object-view-box:xywh(16px_0_16px_16px)]`.
+			set("objectViewBox", viewBox(v));
 			return;
 		case "field-sizing":
 			set("fieldSizing", v);

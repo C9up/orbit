@@ -614,7 +614,7 @@ fn encode_input(props: &Map<String, Value>, layout: &taffy::Layout) -> Vec<u8> {
 /// as for any view.
 fn encode_image(props: &Map<String, Value>) -> Vec<u8> {
     let text = |key: &str| props.get(key).and_then(Value::as_str).unwrap_or("");
-    serde_json::json!({
+    let mut image = serde_json::json!({
         "src": text("src"),
         "fit": match text("objectFit") {
             fit @ ("cover" | "contain" | "none" | "scale-down") => fit,
@@ -628,9 +628,14 @@ fn encode_image(props: &Map<String, Value>) -> Vec<u8> {
             _ => "auto",
         },
         "alt": text("alt"),
-    })
-    .to_string()
-    .into_bytes()
+    });
+    // One rectangle of the image shown as the whole (`object-view-box`, as
+    // styles.ts normalized it): a sprite cut from an atlas.
+    let view_box = text("objectViewBox");
+    if !view_box.is_empty() {
+        image["viewBox"] = Value::from(view_box);
+    }
+    image.to_string().into_bytes()
 }
 
 impl Host {
@@ -1732,6 +1737,22 @@ mod tests {
         let (smooth, _) = commit(&mut host, r#"[["u",5,{"imageRendering":"auto"}]]"#);
         assert_eq!(codes(&smooth), vec![OP_IMAGE]);
 
+        // A sprite cut from an atlas: the view box travels with the image,
+        // and only when there is one.
+        let (cut, _) = commit(
+            &mut host,
+            r#"[["u",5,{"objectViewBox":"xywh 16 0 16 16"}]]"#,
+        );
+        assert_eq!(codes(&cut), vec![OP_IMAGE]);
+        assert!(
+            String::from_utf8_lossy(&cut).contains(r#""viewBox":"xywh 16 0 16 16""#),
+            "{}",
+            String::from_utf8_lossy(&cut)
+        );
+        let (whole, _) = commit(&mut host, r#"[["u",5,{"objectViewBox":null}]]"#);
+        assert_eq!(codes(&whole), vec![OP_IMAGE]);
+        assert!(!String::from_utf8_lossy(&whole).contains("viewBox"));
+
         // A new source: one IMAGE op; a resize alone: only the frame.
         let (second, _) = commit(&mut host, r#"[["u",5,{"src":"bytes:2"}]]"#);
         assert_eq!(codes(&second), vec![OP_IMAGE]);
@@ -1876,6 +1897,18 @@ mod tests {
                     Some([30.0, 30.0, 240.0, 100.0]),
                     Some([234.0, 34.0, 30.0, 30.0]),
                     Some([54.0, 120.0, 216.0, 10.0]),
+                ],
+            ),
+            // a sprite cut from an atlas: the whole atlas, absolute and wider
+            // than its box, keeps its own width
+            (
+                r#"[["c",1,"RCTView",{}],["c",3,"RCTView",{"position":"absolute","width":64,"height":64,"overflow":"hidden"}],
+                ["c",5,"OrbitImage",{"position":"absolute","left":-64,"top":0,"width":512,"height":256,"src":"asset:atlas.png"}],
+                ["k",3,[5]],["k",1,[3]],["r",1]]"#,
+                &[3, 5],
+                vec![
+                    Some([0.0, 0.0, 64.0, 64.0]),
+                    Some([-64.0, 0.0, 512.0, 256.0]),
                 ],
             ),
             // insets on an in-flow box move it (relative positioning)

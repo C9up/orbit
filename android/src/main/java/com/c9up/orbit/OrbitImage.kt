@@ -8,6 +8,7 @@ import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Outline
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
@@ -46,6 +47,9 @@ class Decoded(val bitmap: Bitmap, val naturalWidth: Int, val naturalHeight: Int)
 object OrbitImages {
   /** A download or a local file larger than this is refused, not read. */
   private const val MAX_SOURCE_BYTES = 64 * 1024 * 1024
+  /** The fit `load` decodes with for `whole`: the natural size. */
+  private const val WHOLE = "whole"
+
   /** No decoded side exceeds this, whatever the source declares. */
   private const val MAX_SIDE = 4096
   private const val TIMEOUT_MS = 15_000
@@ -85,17 +89,28 @@ object OrbitImages {
   /**
    * UI thread: `done` gets the image decoded for a `width` x `height` px view
    * under `fit`, on the UI thread, or null when it could not be loaded.
+   * `whole`: at its natural size, whatever the view — an atlas, decoded once
+   * for every sprite cut from it.
    */
-  fun load(context: Context, src: String, tag: Int, width: Int, height: Int, fit: String, done: (Decoded?) -> Unit) {
+  fun load(
+    context: Context,
+    src: String,
+    tag: Int,
+    width: Int,
+    height: Int,
+    fit: String,
+    whole: Boolean = false,
+    done: (Decoded?) -> Unit,
+  ) {
     val source = if (src.startsWith("bytes:")) "bytes:$tag:${src.substring(6)}" else src
-    val key = "$source@${width}x$height/$fit"
+    val key = if (whole) "$source@whole" else "$source@${width}x$height/$fit"
     cache.get(key)?.let { return done(it) }
     pending[key]?.let { it.add(done); return }
     pending[key] = mutableListOf(done)
     val app = context.applicationContext
     workers.execute {
       val decoded = try {
-        decode(app, src, tag, width, height, fit)
+        decode(app, src, tag, width, height, if (whole) WHOLE else fit)
       } catch (e: Exception) {
         android.util.Log.w("ORBIT", "image $src: ${e.message}")
         null
@@ -121,6 +136,7 @@ object OrbitImages {
     val x = max(width, 1) / w
     val y = max(height, 1) / h
     var scale = when (fit) {
+      WHOLE -> 1f
       "cover" -> max(x, y)
       "none" -> 1f
       "fill" -> max(x, y)
@@ -227,6 +243,11 @@ class OrbitImage(context: Context) : View(context), Framed {
   val frame = FloatArray(4)
   private var src = ""
   private var fit = "fill"
+  /** `object-view-box`, as orbit-host sends it: `xywh x y w h`, `inset t r b l`, or "". */
+  private var viewBox = ""
+  /** `viewBox`'s four numbers, read once; `viewXywh`: xywh, else inset. */
+  private val viewNumbers = FloatArray(4)
+  private var viewXywh = true
   private var decoded: Decoded? = null
   /** The view size the current image was decoded for, in px. */
   private var decodedFor = Pair(0, 0)
@@ -236,6 +257,7 @@ class OrbitImage(context: Context) : View(context), Framed {
   private val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
   private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
   private val drawMatrix = Matrix()
+  private val shown = RectF()
 
   init {
     outlineProvider = object : ViewOutlineProvider() {
@@ -246,7 +268,7 @@ class OrbitImage(context: Context) : View(context), Framed {
     }
   }
 
-  /** The image op's payload: `{src, fit, rendering, alt}`. */
+  /** The image op's payload: `{src, fit, rendering, alt, viewBox?}`. */
   fun apply(json: String) {
     val props = JSONObject(json)
     val nextSrc = props.optString("src")
@@ -263,9 +285,22 @@ class OrbitImage(context: Context) : View(context), Framed {
     contentDescription = alt.ifEmpty { null }
     importantForAccessibility =
       if (alt.isEmpty()) IMPORTANT_FOR_ACCESSIBILITY_NO else IMPORTANT_FOR_ACCESSIBILITY_YES
-    val changed = nextSrc != src || nextFit != fit
+    var nextViewBox = props.optString("viewBox")
+    val parts = nextViewBox.split(' ')
+    val numbers = parts.drop(1).mapNotNull { it.toFloatOrNull() }
+    if (numbers.size == 4) {
+      numbers.forEachIndexed { i, n -> viewNumbers[i] = n }
+      viewXywh = parts[0] == "xywh"
+    } else {
+      nextViewBox = ""
+    }
+    // Into or out of a view box: the image is decoded another way. Another
+    // rectangle of the same atlas only draws again.
+    val whole = nextViewBox.isNotEmpty()
+    val changed = nextSrc != src || whole != viewBox.isNotEmpty() || (!whole && nextFit != fit)
     src = nextSrc
     fit = nextFit
+    viewBox = nextViewBox
     if (changed) {
       decoded = null
       decodedFor = Pair(0, 0)
@@ -279,8 +314,9 @@ class OrbitImage(context: Context) : View(context), Framed {
     applyFrame(frame)
     invalidateOutline()
     // Grown past what was decoded: decode again, sharper. Shrinking keeps it.
+    // An atlas is decoded whole, once, whatever the size.
     val (dw, dh) = decodedFor
-    if (ceil(w).toInt() > dw || ceil(h).toInt() > dh) load()
+    if (viewBox.isEmpty() && (ceil(w).toInt() > dw || ceil(h).toInt() > dh)) load()
     invalidate()
   }
 
@@ -311,24 +347,50 @@ class OrbitImage(context: Context) : View(context), Framed {
     if (src.isEmpty() || w <= 0 || h <= 0) return
     val token = ++request
     decodedFor = Pair(w, h)
-    OrbitImages.load(context, src, tag, w, h, fit) { image ->
+    OrbitImages.load(context, src, tag, w, h, fit, whole = viewBox.isNotEmpty()) { image ->
       if (token != request) return@load
       decoded = image
       invalidate()
     }
   }
 
+  /**
+   * The part of the bitmap shown, in its px: all of it, or the view box (in
+   * the image's own px) scaled to what was decoded.
+   */
+  private fun shownRect(image: Decoded): RectF {
+    val bw = image.bitmap.width.toFloat()
+    val bh = image.bitmap.height.toFloat()
+    if (viewBox.isEmpty()) return shown.apply { set(0f, 0f, bw, bh) }
+    val n = viewNumbers
+    val fx = bw / max(image.naturalWidth, 1)
+    val fy = bh / max(image.naturalHeight, 1)
+    val nw = image.naturalWidth.toFloat()
+    val nh = image.naturalHeight.toFloat()
+    // `xywh x y w h` or `inset top right bottom left`, in the image's px.
+    if (viewXywh) {
+      shown.set(n[0], n[1], n[0] + n[2], n[1] + n[3])
+    } else {
+      shown.set(n[3], n[0], nw - n[1], nh - n[2])
+    }
+    return shown.apply { set(left * fx, top * fy, right * fx, bottom * fy) }
+  }
+
   override fun onDraw(canvas: Canvas) {
     val w = width.toFloat()
     val h = height.toFloat()
     decoded?.let { image ->
-      val bw = image.bitmap.width.toFloat()
-      val bh = image.bitmap.height.toFloat()
+      // What is shown, in bitmap px: the whole bitmap, or the view box's
+      // rectangle, which then fits the view as the whole image would.
+      val shown = shownRect(image)
+      val bw = shown.width()
+      val bh = shown.height()
+      if (bw <= 0f || bh <= 0f) return@let
       // `none` shows the natural size: one image pixel per dp, as one per CSS px.
-      val natural = OrbitHost.density * image.naturalWidth / bw
-      drawMatrix.reset()
+      val natural = OrbitHost.density * image.naturalWidth / image.bitmap.width
+      drawMatrix.setTranslate(-shown.left, -shown.top)
       if (fit == "fill") {
-        drawMatrix.setScale(w / bw, h / bh)
+        drawMatrix.postScale(w / bw, h / bh)
       } else {
         val contain = min(w / bw, h / bh)
         val scale = when (fit) {
@@ -337,7 +399,7 @@ class OrbitImage(context: Context) : View(context), Framed {
           "scale-down" -> min(contain, natural)
           else -> contain
         }
-        drawMatrix.setScale(scale, scale)
+        drawMatrix.postScale(scale, scale)
         drawMatrix.postTranslate((w - bw * scale) / 2f, (h - bh * scale) / 2f)
       }
       canvas.save()

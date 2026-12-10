@@ -66,6 +66,23 @@ describe("images", () => {
 		});
 	});
 
+	it("cuts a sprite from an atlas with object-view-box", () => {
+		const host = setup();
+		mount(
+			html`<div>
+				<img src="sprites/atlas.png" class="size-16 [object-view-box:xywh(16px_0_16px_16px)]" />
+				<img src="sprites/atlas.png" class="size-16 [object-view-box:inset(0_16px_16px_0)]" />
+				<img src="sprites/atlas.png" class="size-16 [object-view-box:xywh(0_0_0_16px)]" />
+			</div>`,
+			{ viewport },
+		);
+		const props = host.all("OrbitImage").map(([, node]) => node.props);
+		expect(props?.[0]).toMatchObject({ objectViewBox: "xywh 16 0 16 16" });
+		expect(props?.[1]).toMatchObject({ objectViewBox: "inset 0 16 16 0" });
+		// An empty rectangle shows nothing: no view box, the whole image.
+		expect(props?.[2]?.objectViewBox).toBeUndefined();
+	});
+
 	it("lets max-w-none lift the preflight's max-width", () => {
 		const host = setup();
 		mount(
