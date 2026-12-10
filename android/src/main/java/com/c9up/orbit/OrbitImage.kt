@@ -314,9 +314,11 @@ class OrbitImage(context: Context) : View(context), Framed {
     applyFrame(frame)
     invalidateOutline()
     // Grown past what was decoded: decode again, sharper. Shrinking keeps it.
-    // An atlas is decoded whole, once, whatever the size.
+    // An atlas is decoded whole, once, whatever the size: only its first load
+    // waits for one, when the view had none (`load()` skips an empty view).
     val (dw, dh) = decodedFor
-    if (viewBox.isEmpty() && (ceil(w).toInt() > dw || ceil(h).toInt() > dh)) load()
+    val reload = if (viewBox.isEmpty()) ceil(w).toInt() > dw || ceil(h).toInt() > dh else dw == 0
+    if (reload) load()
     invalidate()
   }
 
