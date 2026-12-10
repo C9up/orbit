@@ -57,6 +57,7 @@ function(orbit_host_link target)
   endif()
   target_sources(${target} PRIVATE
     ${ORBIT_ANDROID_DIR}/src/main/cpp/host/jshost.cpp
+    ${ORBIT_ANDROID_DIR}/src/main/cpp/host/devtools.cpp
     ${ORBIT_ANDROID_DIR}/src/main/cpp/orbit_jsi.cpp
     ${ORBIT_ANDROID_DIR}/src/main/cpp/orbit_modules.cpp)
   target_include_directories(${target} PUBLIC ${ORBIT_ANDROID_DIR}/src/main/cpp)
@@ -66,5 +67,10 @@ function(orbit_host_link target)
       IMPORTED_LOCATION ${ORBIT_HOST_LIB})
   endif()
   target_compile_options(${target} PRIVATE -fexceptions -frtti)
+  # A debug build links the debug Hermes AAR (Gradle picks it by build type),
+  # whose CDP agent the host serves to DevTools (host/devtools.cpp); the
+  # release AAR has none, and a release build compiles none of it.
+  target_compile_definitions(${target} PRIVATE
+    "$<$<CONFIG:Debug>:ORBIT_DEVTOOLS;HERMES_ENABLE_DEBUGGER>")
   target_link_libraries(${target} orbit_host android log hermes-engine::hermesvm fbjni::fbjni jsi)
 endfunction()

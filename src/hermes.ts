@@ -14,7 +14,8 @@
 import { installWebApis } from "./web/install.js";
 
 interface HostPrimitives {
-	__jshostLog?: (level: number, text: string) => void;
+	/** Level 0 debug to 3 error, the formatted text, then the values logged. */
+	__jshostLog?: (level: number, text: string, ...values: unknown[]) => void;
 	__jshostNow?: () => number;
 }
 
@@ -91,7 +92,9 @@ export function format(args: unknown[]): string {
 }
 
 /** Android's log priorities, as the host takes them: 0 debug, 1 info, 2 warn, 3 error. */
-function makeConsole(log: (level: number, text: string) => void): Console {
+function makeConsole(
+	log: (level: number, text: string, ...values: unknown[]) => void,
+): Console {
 	const counts = new Map<string, number>();
 	const timers = new Map<string, number>();
 	let indent = "";
@@ -99,7 +102,7 @@ function makeConsole(log: (level: number, text: string) => void): Console {
 	const at =
 		(level: number) =>
 		(...args: unknown[]) =>
-			log(level, indent + format(args));
+			log(level, indent + format(args), ...args);
 	const out = {
 		debug: at(0),
 		log: at(1),
@@ -118,8 +121,10 @@ function makeConsole(log: (level: number, text: string) => void): Console {
 					`${indent}Assertion failed${args.length ? `: ${format(args)}` : ""}`,
 				);
 		},
-		dir: (value: unknown) => log(1, indent + describe(value, 1, new Set())),
-		table: (value: unknown) => log(1, indent + describe(value, 1, new Set())),
+		dir: (value: unknown) =>
+			log(1, indent + describe(value, 1, new Set()), value),
+		table: (value: unknown) =>
+			log(1, indent + describe(value, 1, new Set()), value),
 		count: (label = "default") => {
 			const n = (counts.get(label) ?? 0) + 1;
 			counts.set(label, n);

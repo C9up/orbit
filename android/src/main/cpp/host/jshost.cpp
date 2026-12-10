@@ -5,6 +5,7 @@
 // timers. `@c9up/orbit/hermes` builds the web APIs on these primitives.
 
 #include "jshost.h"
+#include "devtools.h"
 #include "../orbit_jsi.h"
 
 #include <android/asset_manager.h>
@@ -163,12 +164,19 @@ void installGlobals(jsi::Runtime& rt, float width, float height) {
   setFunction(rt, global, "__jshostNow", 0, [](jsi::Runtime&, const jsi::Value&, const jsi::Value*, size_t) {
     return jsi::Value(std::chrono::duration<double, std::milli>(Clock::now() - gOrigin).count());
   });
-  // `console` (@c9up/orbit/hermes) writes through it: level 0 debug to 3 error.
-  setFunction(rt, global, "__jshostLog", 2, [](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* a, size_t n) {
+  // `console` (@c9up/orbit/hermes) writes through it: level 0 debug to 3 error,
+  // the formatted text, then the values logged (for a debug build's DevTools).
+  setFunction(rt, global, "__jshostLog", 3, [](jsi::Runtime& rt, const jsi::Value&, const jsi::Value* a, size_t n) {
     static const int kPriority[] = {ANDROID_LOG_DEBUG, ANDROID_LOG_INFO, ANDROID_LOG_WARN, ANDROID_LOG_ERROR};
     int level = n > 0 && a[0].isNumber() ? static_cast<int>(a[0].getNumber()) : 1;
     std::string text = n > 1 ? a[1].toString(rt).utf8(rt) : std::string();
     __android_log_write(kPriority[level < 0 ? 0 : level > 3 ? 3 : level], kTag, text.c_str());
+    // A debug build's DevTools console: the values logged, else the text.
+    if (n > 2) {
+      devtools::console(rt, level, a + 2, n - 2);
+    } else if (n > 1) {
+      devtools::console(rt, level, a + 1, 1);
+    }
     return jsi::Value::undefined();
   });
   // One vsync callback (Choreographer) for `requestAnimationFrame`: the frame
@@ -374,11 +382,19 @@ extern "C" JNIEXPORT void JNICALL Java_com_c9up_orbit_host_JsHost_nativeRun(
     // runtime compiles itself; without it every `let`/`const` of a loop is one
     // binding, and closures made in the loop all see its last value. Release
     // bytecode gets the same from hermesc's -Xes6-block-scoping.
-    auto config =
-        ::hermes::vm::RuntimeConfig::Builder().withMicrotaskQueue(true).withES6BlockScoping(true).build();
+    auto builder = ::hermes::vm::RuntimeConfig::Builder().withMicrotaskQueue(true).withES6BlockScoping(true);
+#ifdef ORBIT_DEVTOOLS
+    // The debugger resolves a breakpoint only in functions already compiled,
+    // and not again when a lazy one compiles later: compiled all at once, the
+    // source of a debug build takes breakpoints anywhere.
+    builder.withCompilationMode(::hermes::vm::CompilationMode::ForceEagerCompilation);
+#endif
+    auto config = builder.build();
     runtime = facebook::hermes::makeHermesRuntime(config);
   }
   jsi::Runtime& rt = *runtime;
+  // Before the bundle, so the debugger knows its script.
+  devtools::start(*runtime);
   installGlobals(rt, width, height);
   orbit::install(rt, [](orbit::Task task) { post(std::move(task)); });
   if (orbit::installApp != nullptr) {

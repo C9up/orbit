@@ -91,9 +91,15 @@ describe("installWebApis", () => {
 describe("@c9up/orbit/hermes", () => {
 	it("builds console, performance and window on the host's primitives", async () => {
 		const lines: Array<[number, string]> = [];
+		const values: unknown[][] = [];
 		hide("console", "performance", "window", "self", "navigator");
-		Reflect.set(globalThis, "__jshostLog", (level: number, text: string) =>
-			lines.push([level, text]),
+		Reflect.set(
+			globalThis,
+			"__jshostLog",
+			(level: number, text: string, ...logged: unknown[]) => {
+				lines.push([level, text]);
+				values.push(logged);
+			},
 		);
 		Reflect.set(globalThis, "__jshostNow", () => 12.5);
 		let tracker:
@@ -113,6 +119,13 @@ describe("@c9up/orbit/hermes", () => {
 		await import("../../src/hermes.js");
 		const c = globalThis.console;
 		c.debug("d");
+		// The values themselves reach the host too, for DevTools' console.
+		const point = { k: 1 };
+		c.warn("p", point);
+		expect(values.at(-1)).toEqual(["p", point]);
+		expect(values.at(-1)?.[1]).toBe(point);
+		lines.pop();
+		values.pop();
 		c.log(
 			"a %s b %d c %i %f %o %j %c 100%% %x",
 			"S",
