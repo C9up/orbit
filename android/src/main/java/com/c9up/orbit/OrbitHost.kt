@@ -187,6 +187,8 @@ object OrbitHost {
     root = view
     Choreographer.getInstance().removeFrameCallback(frame)
     if (animate) Choreographer.getInstance().postFrameCallback(frame)
+    // Commits that came before any root waited for it: they reach its first frame.
+    onMain(::applyPending)
     return view
   }
 
@@ -205,8 +207,12 @@ object OrbitHost {
    * it, before the frame's layout: a commit that arrived while the UI thread
    * was busy (the first one lands while the activity resumes) had its message
    * queued behind the vsync, and that frame went out without it (story 04-03).
+   * Before `attach` there is nothing to apply them to: they wait for the root.
+   * A host that starts JS with the process, before the activity, commits the
+   * first screen then (story 07-01).
    */
   internal fun applyPending() {
+    if (root == null) return
     while (true) {
       val ops = pending.poll() ?: return
       // A section for system traces (perfetto, atrace): what a commit costs on the UI thread.
