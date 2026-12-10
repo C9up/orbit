@@ -1,4 +1,12 @@
-import { component, html, onMount, signal } from "@c9up/aurora/core";
+import {
+	component,
+	createContext,
+	html,
+	inject,
+	onMount,
+	provide,
+	signal,
+} from "@c9up/aurora/core";
 import { Exception } from "@c9up/flare";
 import { describe, expect, it } from "vitest";
 import { colorToArgb, MotionValue, mount, useHost } from "../../src/index.js";
@@ -306,16 +314,52 @@ describe("gestures", () => {
 
 	it("hands each recognized gesture to its handler, with its numbers", () => {
 		const { seen, deliver } = row("all");
-		deliver("topPress", '{"x":12,"y":11}');
-		deliver("topLongPress", '{"x":12,"y":11}');
-		deliver("topPan", '{"phase":"move","dx":-30,"dy":2,"vx":-400,"vy":10}');
-		deliver("topSwipe", '{"direction":"left","vx":-900,"vy":0}');
+		const at = '"pageX":112,"pageY":211,"locationX":12,"locationY":11';
+		deliver("topPress", `{${at}}`);
+		deliver("topLongPress", `{${at}}`);
+		deliver(
+			"topPan",
+			`{"phase":"move",${at},"dx":-30,"dy":2,"vx":-400,"vy":10}`,
+		);
+		deliver("topSwipe", `{"direction":"left",${at},"vx":-900,"vy":0}`);
+		const where = { pageX: 112, pageY: 211, locationX: 12, locationY: 11 };
 		expect(seen).toEqual([
-			{ type: "click", x: 12, y: 11 },
-			{ type: "longpress", x: 12, y: 11 },
-			{ type: "pan", phase: "move", dx: -30, dy: 2, vx: -400, vy: 10 },
-			{ type: "swipe", direction: "left", vx: -900, vy: 0 },
+			{ type: "click", ...where },
+			{ type: "longpress", ...where },
+			{
+				type: "pan",
+				phase: "move",
+				...where,
+				dx: -30,
+				dy: 2,
+				vx: -400,
+				vy: 10,
+			},
+			{ type: "swipe", direction: "left", ...where, vx: -900, vy: 0 },
 		]);
+	});
+
+	it("hands the event to a handler written under a provider", () => {
+		// aurora binds such a template's functions to its providers; the
+		// binding once dropped the arguments, and every handler got undefined.
+		const host = setup();
+		const Theme = createContext<string>("Theme");
+		const seen: unknown[] = [];
+		const Provider = component((props: { children: () => unknown }) => {
+			provide(Theme, "dark");
+			return html`<div>${props.children()}</div>`;
+		});
+		const Row = component(() => {
+			const record = (event: unknown) => seen.push([inject(Theme), event]);
+			return html`<div class="p-4" @click=${record}><p>Ligne</p></div>`;
+		});
+		mount(html`<div>${Provider({ children: () => Row({}) })}</div>`, {
+			viewport,
+		});
+		const entry = host.all("RCTView").find(([, n]) => n.props.padding === 16);
+		if (!entry) throw new Error("no row");
+		host.handler?.(entry[0], "topPress", 0, 0, '{"pageX":5,"locationX":1}');
+		expect(seen).toEqual([["dark", { type: "click", pageX: 5, locationX: 1 }]]);
 	});
 
 	it("ignores what it did not ask for, and data it cannot read", () => {

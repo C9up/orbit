@@ -366,13 +366,9 @@ export function mountTree(tree: NativeNode, options: MountOptions): Root {
 			root.commitOrReport();
 			return;
 		}
-		const payload = {
-			pageX: x,
-			pageY: y,
-			locationX: x,
-			locationY: y,
-			text: data,
-		};
+		// A gesture's numbers, where the finger is among them, come in `data`
+		// (JSON, see template.ts `gestureData`); x and y are no place in a view.
+		const payload = { pageX: x, pageY: y, text: data };
 		for (let node = byTag.get(tag) ?? null; node; node = node.parent) {
 			if (node.onEvent) {
 				node.onEvent(type, payload);

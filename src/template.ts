@@ -849,7 +849,13 @@ function lazyRegion(
 
 // ─── Instantiation ───────────────────────────────────────────────
 
-/** What a gesture handler receives: the shape a DOM handler reads, plus the gesture's numbers. */
+/**
+ * What a gesture handler receives: its `type` and the gesture's numbers. Each
+ * says where the finger is, in dp: `locationX`, `locationY` in the view that
+ * listens (its translations and scrolls included), `pageX`, `pageY` in the
+ * root. A pan's `start` gives where the finger came down, each `move` where it
+ * is now, beside `dx`, `dy`, `vx`, `vy`.
+ */
 export type GestureEvent = { type: string } & { [key: string]: unknown };
 type GestureHandler = (event: GestureEvent) => void;
 
@@ -1126,7 +1132,8 @@ function gestureData(payload: unknown): { [key: string]: unknown } {
  * with this thread busy — and delivers the outcome here. A click fires on
  * release if the finger stayed put and nothing took the touch over (a scroll
  * view, a long press); a pan reports `phase`, `dx`, `dy`, `vx`, `vy` (dp,
- * dp/s); a swipe is a pan that ended fast, with its `direction`.
+ * dp/s); a swipe is a pan that ended fast, with its `direction`. Every one
+ * says where the finger is (see `GestureEvent`).
  */
 function withEvents(node: NativeNode, attrs: Attrs): NativeNode {
 	const { gestures } = attrs;

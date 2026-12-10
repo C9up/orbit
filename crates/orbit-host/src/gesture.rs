@@ -211,7 +211,7 @@ impl Gestures {
                 out,
                 active.owner,
                 "topLongPress",
-                &serde_json::json!({ "x": x, "y": y }),
+                &serde_json::json!({ "pageX": x, "pageY": y }),
             );
         }
     }
@@ -250,12 +250,22 @@ impl Gestures {
                 out.push(CMD_CLAIM);
                 put_i32(out, owner);
                 if pans {
-                    event(out, owner, "topPan", &pan_data("start", dx, dy, 0.0, 0.0));
+                    event(
+                        out,
+                        owner,
+                        "topPan",
+                        &pan_data("start", (sx, sy), dx, dy, 0.0, 0.0),
+                    );
                 }
             }
             State::Panning if pans => {
                 let (vx, vy) = velocity(&active.samples);
-                event(out, owner, "topPan", &pan_data("move", dx, dy, vx, vy));
+                event(
+                    out,
+                    owner,
+                    "topPan",
+                    &pan_data("move", (x, y), dx, dy, vx, vy),
+                );
             }
             _ => {}
         }
@@ -280,7 +290,7 @@ impl Gestures {
                         out,
                         active.owner,
                         "topPress",
-                        &serde_json::json!({ "x": x, "y": y }),
+                        &serde_json::json!({ "pageX": x, "pageY": y }),
                     );
                 }
             }
@@ -292,7 +302,7 @@ impl Gestures {
                         out,
                         active.owner,
                         "topPan",
-                        &pan_data("end", dx, dy, vx, vy),
+                        &pan_data("end", (x, y), dx, dy, vx, vy),
                     );
                 }
                 if active.flags & SWIPE != 0 {
@@ -309,7 +319,13 @@ impl Gestures {
                             out,
                             active.owner,
                             "topSwipe",
-                            &serde_json::json!({ "direction": direction, "vx": vx, "vy": vy }),
+                            &serde_json::json!({
+                                "direction": direction,
+                                "pageX": x,
+                                "pageY": y,
+                                "vx": vx,
+                                "vy": vy,
+                            }),
                         );
                     }
                 }
@@ -331,14 +347,31 @@ impl Gestures {
                 out,
                 active.owner,
                 "topPan",
-                &pan_data("cancel", x - sx, y - sy, 0.0, 0.0),
+                &pan_data("cancel", (x, y), x - sx, y - sy, 0.0, 0.0),
             );
         }
     }
 }
 
-fn pan_data(phase: &str, dx: f32, dy: f32, vx: f32, vy: f32) -> serde_json::Value {
-    serde_json::json!({ "phase": phase, "dx": dx, "dy": dy, "vx": vx, "vy": vy })
+/// A pan's event. `page` is where the finger is — on `start`, where it first
+/// came down — in the root's dp; the host adds where that is in the view.
+fn pan_data(
+    phase: &str,
+    page: (f32, f32),
+    dx: f32,
+    dy: f32,
+    vx: f32,
+    vy: f32,
+) -> serde_json::Value {
+    serde_json::json!({
+        "phase": phase,
+        "pageX": page.0,
+        "pageY": page.1,
+        "dx": dx,
+        "dy": dy,
+        "vx": vx,
+        "vy": vy,
+    })
 }
 
 /// dp per second over the recent moves.
@@ -550,6 +583,38 @@ mod tests {
         );
         assert_eq!(kinds(&cancelled), vec!["claim", "topPan", "topPan"]);
         assert!(cancelled[2].2.contains(r#""phase":"cancel""#));
+    }
+
+    #[test]
+    fn every_event_says_where_the_finger_is_and_a_pan_starts_where_it_came_down() {
+        let page = |data: &str| {
+            let v: serde_json::Value = serde_json::from_str(data).unwrap();
+            (v["pageX"].as_f64().unwrap(), v["pageY"].as_f64().unwrap())
+        };
+        let mut g = tree(PRESS, false);
+        let tap = run(&mut g, &[(DOWN, 10.0, 10.0, 0), (UP, 12.0, 11.0, 80)]);
+        assert_eq!(page(&tap[2].2), (12.0, 11.0));
+
+        let mut g = tree(LONG_PRESS, false);
+        let held = run(&mut g, &[(DOWN, 30.0, 40.0, 0), (TICK, 0.0, 0.0, 520)]);
+        assert_eq!(kinds(&held), vec!["pressed", "topLongPress"]);
+        assert_eq!(page(&held[1].2), (30.0, 40.0));
+
+        let mut g = tree(PAN, false);
+        let pan = run(
+            &mut g,
+            &[
+                (DOWN, 100.0, 200.0, 0),
+                (MOVE, 120.0, 205.0, 16),
+                (MOVE, 150.0, 210.0, 32),
+                (UP, 160.0, 212.0, 48),
+            ],
+        );
+        assert_eq!(kinds(&pan), vec!["claim", "topPan", "topPan", "topPan"]);
+        assert_eq!(page(&pan[1].2), (100.0, 200.0), "start: where it came down");
+        assert_eq!(page(&pan[2].2), (150.0, 210.0), "move: where it is now");
+        assert_eq!(page(&pan[3].2), (160.0, 212.0));
+        assert!(pan[2].2.contains(r#""dx":50.0"#), "{}", pan[2].2);
     }
 
     #[test]

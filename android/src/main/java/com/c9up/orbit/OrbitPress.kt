@@ -49,7 +49,7 @@ object OrbitPress {
           // In system traces: when a recognized press leaves for JS.
           android.os.Trace.beginSection("orbit.event")
           try {
-            OrbitHost.nativeDispatchText(tag, type, data)
+            OrbitHost.nativeDispatchText(tag, type, withLocation(root, tag, data))
           } finally {
             android.os.Trace.endSection()
           }
@@ -58,6 +58,28 @@ object OrbitPress {
       }
     }
     return claimed
+  }
+
+  /**
+   * The event's data with where the finger is in the view (`locationX`,
+   * `locationY`, dp) beside where it is in the root (`pageX`, `pageY`, which
+   * the recognizer sets): the view's place now, its translations and the
+   * scrolls above it included, so a sprite moved by a motion value still
+   * reports the spot of it under the finger.
+   */
+  private fun withLocation(root: OrbitRoot, tag: Int, data: String): String {
+    val view = OrbitHost.viewOf(tag) ?: return data
+    return try {
+      val json = org.json.JSONObject(data)
+      if (!json.has("pageX")) return data
+      val (left, top) = offsetIn(root.content, view)
+      val d = OrbitHost.density
+      json.put("locationX", json.getDouble("pageX") - left / d)
+      json.put("locationY", json.getDouble("pageY") - top / d)
+      json.toString()
+    } catch (_: org.json.JSONException) {
+      data
+    }
   }
 
   private fun string(buf: ByteBuffer): String {
