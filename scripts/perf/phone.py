@@ -3,7 +3,7 @@
 
 One command per axis, each in alternated series (orbit, native, orbit, ...):
 
-    python3 scripts/perf/phone.py scroll  [--runs 3] [--bare]  frame times while a list scrolls
+    python3 scripts/perf/phone.py scroll  [--runs 3] [--bare] [--cards 400]  frame times while a list scrolls
     python3 scripts/perf/phone.py startup [--runs 5]   cold start to the first frame with content
     python3 scripts/perf/phone.py tap     [--runs 3] [--screen rows]  from a tap to the frame that shows its effect
     python3 scripts/perf/phone.py widget  [--runs 15]  a home-screen widget update, cold then warm
@@ -210,6 +210,11 @@ def scroll(args) -> None:
         SCROLL["native"] = (".NativeBaseline", ["--es", "screen", "list", "--es", "drop", "header"])
     if args.native_extras:
         SCROLL["native"] = (SCROLL["native"][0], SCROLL["native"][1] + args.native_extras.split())
+    if args.mode:
+        SCROLL["orbit"] = (".MainActivity", ["--es", "mode", args.mode])
+    if args.cards:
+        for name in SCROLL:
+            SCROLL[name] = (SCROLL[name][0], SCROLL[name][1] + ["--ei", "cards", str(args.cards)])
     for r in range(args.runs):
         for name in SCROLL:
             res = scroll_run(name, args.swipes, args.hz)
@@ -472,6 +477,8 @@ def main() -> None:
     p.add_argument("--cold", type=int, default=3, help="widget: cold updates")
     p.add_argument("--bare", action="store_true",
                    help="scroll: the list without its translucent header, which makes both variants GPU-bound")
+    p.add_argument("--cards", type=int, help="scroll: cards in both lists (default 40)")
+    p.add_argument("--mode", help="scroll: the orbit mode measured (default glass-plain), e.g. glass")
     p.add_argument("--native-extras", help="extras added to the native twin's intent, e.g. '--es drop header'")
     p.add_argument("--no-compile", action="store_true", help="skip `cmd package compile -m speed`")
     args = p.parse_args()

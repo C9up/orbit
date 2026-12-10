@@ -105,6 +105,8 @@ object OrbitHost {
   }
 
   private fun applyMotion(view: View, prop: Int, value: Float) {
+    // A transform moves the view's ink in its parent (OrbitInk).
+    if (prop == PROP_TRANSLATE_X || prop == PROP_TRANSLATE_Y || prop == PROP_SCALE) OrbitInk.changed(view)
     when (prop) {
       PROP_OPACITY -> view.alpha = value
       PROP_TRANSLATE_X -> view.translationX = value * density

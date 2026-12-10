@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.Layout
@@ -26,6 +27,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.text.BreakIterator
 import kotlin.math.ceil
+import kotlin.math.max
 
 /** A host view whose frame and look come from orbit-host, not from Android layout. */
 interface Framed {
@@ -34,7 +36,14 @@ interface Framed {
 }
 
 fun View.applyFrame(frame: FloatArray) {
-  layout(frame[0].toInt(), frame[1].toInt(), (frame[0] + frame[2]).toInt(), (frame[1] + frame[3]).toInt())
+  val l = frame[0].toInt()
+  val t = frame[1].toInt()
+  val r = (frame[0] + frame[2]).toInt()
+  val b = (frame[1] + frame[3]).toInt()
+  val moved = l != left || t != top || r != right || b != bottom
+  // Always: a view that asked for a layout (an input's new text) gets it here.
+  layout(l, t, r, b)
+  if (moved) OrbitInk.changed(this)
 }
 
 fun View.applyLook(fill: Int, borderColor: Int, borderWidth: Float, radius: Float, opacity: Float) {
@@ -123,11 +132,20 @@ open class OrbitBox(context: Context) : ViewGroup(context), Framed {
   internal var appliedSigma = -1f
   /** The backdrop's render node (Android 12+), kept across frames. */
   internal var backdropNode: Any? = null
-  private var clips = false
+  /** `overflow-hidden`. */
+  internal var clips = false
+    private set
+
+  /** Where this box and what it holds draw, in its own px (OrbitInk). */
+  internal val ink = RectF()
+  internal val childInk = RectF()
+  internal var inkBounded = true
+  internal var inkDirty = true
 
   init {
     // CSS's overflow is visible: a child, and the shadow its parent draws for
-    // it, may reach past this box. `overflow-hidden` clips (setClip).
+    // it, may reach past this box. `overflow-hidden` clips (setClip), and so
+    // does a box whose children all draw inside their own box (OrbitInk).
     clipChildren = false
     clipToPadding = false
   }
@@ -138,9 +156,20 @@ open class OrbitBox(context: Context) : ViewGroup(context), Framed {
    * transform, would still draw past it. The outline clips to this box.
    */
   fun setClip(clip: Boolean) {
+    if (clip == clips) return
     clips = clip
-    clipChildren = clip
     if (clip) clipToOwnBox() else clipToOutline = false
+    OrbitInk.changed(this)
+  }
+
+  override fun onViewAdded(child: View) {
+    super.onViewAdded(child)
+    OrbitInk.changed(this)
+  }
+
+  override fun onViewRemoved(child: View) {
+    super.onViewRemoved(child)
+    OrbitInk.changed(this)
   }
 
   override fun drawChild(canvas: Canvas, child: View, drawingTime: Long): Boolean {
@@ -151,6 +180,13 @@ open class OrbitBox(context: Context) : ViewGroup(context), Framed {
   override fun draw(canvas: Canvas) {
     if (backdropSigma > 0f) OrbitEffects.drawBackdrop(this, canvas)
     super.draw(canvas)
+  }
+
+  override fun dispatchDraw(canvas: Canvas) {
+    // The root works the ink out before each frame (OrbitRoot), and again
+    // here for a change made between that pass and its drawing.
+    if (this is OrbitRoot) OrbitInk.refresh(this)
+    super.dispatchDraw(canvas)
   }
 
   override fun setFrame(x: Float, y: Float, w: Float, h: Float) {
@@ -195,6 +231,11 @@ class OrbitRoot(context: Context) : OrbitBox(context) {
 
   init {
     addView(content)
+    // Before each frame: whether each box can clip its children (OrbitInk).
+    viewTreeObserver.addOnPreDrawListener {
+      OrbitInk.refresh(this)
+      true
+    }
     setOnApplyWindowInsetsListener { _, windowInsets ->
       if (android.os.Build.VERSION.SDK_INT >= 30) {
         val types = android.view.WindowInsets.Type.systemBars() or
@@ -307,6 +348,8 @@ class OrbitText private constructor(
   private val plain: String?,
   /** One sp in px when decoded: the user's font size the paint follows. */
   private val scale: Float,
+  /** The largest run's font size in px. */
+  internal val largest: Float,
   private val attributed: () -> CharSequence,
 ) {
   val text: CharSequence by lazy(LazyThreadSafetyMode.NONE) { attributed() }
@@ -550,7 +593,7 @@ class OrbitText private constructor(
         typeface(run)?.let { paint.typeface = it }
         if (all.size == 1) run.text else all.joinToString("") { it.text }
       }
-      return OrbitText(align, paint, lineHeightPx, plain, sp(1f)) {
+      return OrbitText(align, paint, lineHeightPx, plain, sp(1f), sp(all.maxOfOrNull { it.size } ?: 0f)) {
         val out = SpannableStringBuilder()
         for (run in all) {
           val start = out.length
@@ -591,6 +634,7 @@ class OrbitTextView(context: Context) : View(context), Framed {
     text = value
     laid = null
     invalidate()
+    OrbitInk.changed(this)
   }
 
   override fun setFrame(x: Float, y: Float, w: Float, h: Float) {
@@ -599,6 +643,27 @@ class OrbitTextView(context: Context) : View(context), Framed {
     applyFrame(frame)
     if (widthChanged) laid = null
     invalidate()
+  }
+
+  /**
+   * How far the glyphs may reach past the box, in px (OrbitInk): half an em
+   * for accents, descenders and italics, plus lines wider or taller than it.
+   */
+  internal fun inkOverflow(): Float {
+    val text = text ?: return 0f
+    val width = ceil(frame[2]).toInt()
+    val margin = text.largest / 2f
+    if (text.oneLineAt(width)) {
+      val m = text.metrics
+      return margin + max(m.descent - m.ascent - frame[3], 0f)
+    }
+    // Laid out now rather than when first drawn: the same layout, once.
+    val laid = laid ?: text.layout(width).also { laid = it }
+    var over = max(laid.height - frame[3], 0f)
+    for (i in 0 until laid.lineCount) {
+      over = max(over, max(-laid.getLineLeft(i), laid.getLineRight(i) - width))
+    }
+    return margin + over
   }
 
   override fun setLook(background: Int, borderColor: Int, borderWidth: Float, radius: Float, opacity: Float) =

@@ -80,6 +80,7 @@ object OrbitEffects {
   fun apply(view: View, shadow: Shadow?, backdropSigma: Float, clip: Boolean) {
     if (shadow == null || shadow.color ushr 24 == 0) shadows.remove(view) else shadows[view] = shadow
     (view.parent as? View)?.invalidate()
+    OrbitInk.changed(view)
     val box = view as? OrbitBox ?: return
     box.setClip(clip)
     box.backdropSigma = backdropSigma
@@ -170,6 +171,18 @@ object OrbitEffects {
     if (!observer.isAlive || listened.containsKey(observer)) return
     listened[observer] = true
     observer.addOnScrollChangedListener { invalidateBackdrops() }
+  }
+
+  /** Where `child`'s shadow draws, in the child's px; false without one (OrbitInk). */
+  fun shadowInk(child: View, out: RectF): Boolean {
+    val shadow = shadows[child] ?: return false
+    // The blur reaches 3 sigma past the spread shape; sigma is blur / 2.
+    val reach = shadow.spread + shadow.blur * 1.5f
+    out.set(
+      -reach + shadow.dx, -reach + shadow.dy,
+      child.width + reach + shadow.dx, child.height + reach + shadow.dy,
+    )
+    return true
   }
 
   /** Called by a parent before it draws `child`. */
