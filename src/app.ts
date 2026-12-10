@@ -131,6 +131,11 @@ function launchOf(value: unknown): (Launch & { id: number }) | null {
  * one (a link followed while the app runs). The JS starts before the
  * activity: an app that picks its first screen from the launch shows it
  * from here.
+ *
+ * Mounting from here waits for the activity, which costs a cold start the
+ * time Android takes to create it (about 80 ms on a mid-range phone). An app
+ * whose first screen does not depend on the launch calls `run()` at once and
+ * only routes from here.
  */
 export function onLaunch(listener: (launch: Launch) => void): Subscription {
 	const app = nativeModule<NativeApp>("OrbitApp");
