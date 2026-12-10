@@ -69,6 +69,22 @@ struct Active {
     feedback_shown: bool,
 }
 
+impl Active {
+    /// Add a sample, keeping only the last `VELOCITY_WINDOW_NS` of them (at
+    /// least two): the velocity is taken over what is left.
+    fn sample(&mut self, now: i64, x: f32, y: f32) {
+        self.samples.push_back((now, x, y));
+        while self.samples.len() > 2
+            && self
+                .samples
+                .front()
+                .is_some_and(|(t, _, _)| now - t > VELOCITY_WINDOW_NS)
+        {
+            self.samples.pop_front();
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Gestures {
     nodes: HashMap<i32, NodeInfo>,
@@ -220,15 +236,7 @@ impl Gestures {
         let Some(active) = self.active.as_mut() else {
             return;
         };
-        active.samples.push_back((now, x, y));
-        while active.samples.len() > 2
-            && active
-                .samples
-                .front()
-                .is_some_and(|(t, _, _)| now - t > VELOCITY_WINDOW_NS)
-        {
-            active.samples.pop_front();
-        }
+        active.sample(now, x, y);
         let (sx, sy, _) = active.start;
         let (dx, dy) = (x - sx, y - sy);
         let owner = active.owner;
@@ -275,7 +283,7 @@ impl Gestures {
         let Some(mut active) = self.active.take() else {
             return;
         };
-        active.samples.push_back((now, x, y));
+        active.sample(now, x, y);
         let (sx, sy, _) = active.start;
         let (dx, dy) = (x - sx, y - sy);
         match active.state {
@@ -583,6 +591,31 @@ mod tests {
         );
         assert_eq!(kinds(&cancelled), vec!["claim", "topPan", "topPan"]);
         assert!(cancelled[2].2.contains(r#""phase":"cancel""#));
+    }
+
+    #[test]
+    fn the_release_velocity_drops_the_samples_older_than_the_window() {
+        // 40 dp in the last 50 ms (800 dp/s), but 40 dp over the whole 110 ms
+        // (364 dp/s): the press at 0 ms is out of the window at the release.
+        let mut g = tree(PAN | SWIPE, false);
+        let cmds = run(
+            &mut g,
+            &[
+                (DOWN, 0.0, 0.0, 0),
+                (MOVE, 0.0, 0.0, 60),
+                (MOVE, 30.0, 0.0, 100),
+                (UP, 40.0, 0.0, 110),
+            ],
+        );
+        assert_eq!(kinds(&cmds), vec!["claim", "topPan", "topPan", "topSwipe"]);
+        let end: serde_json::Value = serde_json::from_str(&cmds[2].2).unwrap();
+        let vx = end["vx"].as_f64().unwrap();
+        assert!((vx - 800.0).abs() < 0.01, "{vx}");
+        assert!(
+            cmds[3].2.contains(r#""direction":"right""#),
+            "{}",
+            cmds[3].2
+        );
     }
 
     #[test]
