@@ -35,6 +35,15 @@ internal object OrbitInk {
     }
   }
 
+  /**
+   * [view] was moved or transformed: its ink in its own px is the same, only
+   * its place in its parent changed. A scroll-linked motion does this every
+   * frame, so the view and its children are not worked out again.
+   */
+  fun moved(view: View) {
+    (view.parent as? View)?.let(::changed)
+  }
+
   /** Works out [box]'s ink and clipping again where marked; false when its ink has no known bounds. */
   fun refresh(box: OrbitBox): Boolean {
     if (!box.inkDirty) return box.inkBounded

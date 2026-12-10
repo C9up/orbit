@@ -105,13 +105,13 @@ object OrbitHost {
   }
 
   private fun applyMotion(view: View, prop: Int, value: Float) {
-    // A transform moves the view's ink in its parent (OrbitInk).
-    if (prop == PROP_TRANSLATE_X || prop == PROP_TRANSLATE_Y || prop == PROP_SCALE) OrbitInk.changed(view)
     when (prop) {
       PROP_OPACITY -> view.alpha = value
-      PROP_TRANSLATE_X -> view.translationX = value * density
-      PROP_TRANSLATE_Y -> view.translationY = value * density
-      PROP_SCALE -> { view.scaleX = value; view.scaleY = value }
+      // A transform moves the view's ink in its parent (OrbitInk): marked only
+      // when it changes, since a clamped scroll-linked value comes back each frame.
+      PROP_TRANSLATE_X -> (value * density).let { if (view.translationX != it) { view.translationX = it; OrbitInk.moved(view) } }
+      PROP_TRANSLATE_Y -> (value * density).let { if (view.translationY != it) { view.translationY = it; OrbitInk.moved(view) } }
+      PROP_SCALE -> if (view.scaleX != value || view.scaleY != value) { view.scaleX = value; view.scaleY = value; OrbitInk.moved(view) }
       // Invisible keeps the layout (and a scroll view's offset) but is not
       // drawn and takes no touch: a covered screen.
       PROP_VISIBLE -> view.visibility = if (value > 0.5f) View.VISIBLE else View.INVISIBLE
