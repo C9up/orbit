@@ -426,6 +426,11 @@ def tap_cmd(args) -> None:
 # --- widget -----------------------------------------------------------------
 
 
+def nanmedian(xs: list) -> float:
+    xs = [x for x in xs if x == x]
+    return median(xs) if xs else float("nan")
+
+
 def widget(args) -> None:
     """labs/rn-jsi-spike's bench (widget id -1, nothing placed on the home screen)."""
     if not shell("pm", "path", WIDGET_PKG).strip():
@@ -433,6 +438,10 @@ def widget(args) -> None:
     adb("reverse", "tcp:3334", "tcp:3334")
     action = ["am", "broadcast", "-a", "com.rnjsispike.WIDGET_REFRESH", "-n", f"{WIDGET_PKG}/.widget.OrbitWidgetProvider",
               "--ez", "bench", "true", "--es", "theme", "auto"]
+    if args.prefetch:
+        action += ["--ez", "prefetch", "true" if args.prefetch == "on" else "false"]
+    if args.early:
+        action += ["--ez", "early", "true" if args.early == "on" else "false"]
 
     def one(reason: str) -> dict:
         since = device_epoch()
@@ -447,8 +456,14 @@ def widget(args) -> None:
 
     def row(d: dict) -> dict:
         js = d.get("js", {})
-        return {"total": d["totalMs"], "fetch": js.get("fetchMs", float("nan")), "draw": d["drawMs"],
-                "remoteViews": d["remoteViewsMs"]}
+        if js.get("version") == "offline":
+            sys.exit("stopped: the widget drew its offline page (is widget-server.mjs running, with adb reverse?)")
+        marks = d.get("marks", {})
+        nan = float("nan")
+        return {"total": d["totalMs"], "process": d.get("processMs", nan), "host": marks.get("host", nan),
+                "task": marks.get("task", nan), "fetch": js.get("fetchMs", nan),
+                "kotlinFetch": d.get("kotlinFetchMs", nan), "tries": marks.get("fetchTries", nan), "layout": js.get("layoutMs", nan),
+                "draw": d["drawMs"], "remoteViews": d["remoteViewsMs"]}
 
     cold = []
     for r in range(args.cold):
@@ -460,9 +475,11 @@ def widget(args) -> None:
     for r in range(args.runs):
         warm.append(row(one("bench-warm")))
         time.sleep(0.5)
-    print("ms, median: total (update() -> RemoteViews ready) | fetch of the page object | sd.rs drawing | RemoteViews")
+    print("ms, median: total (update() -> RemoteViews ready) | process (fork -> update(), cold only) | host ready"
+          " and task started (since update()) | the task's wait for the page object | Kotlin's fetch (prefetch on)"
+          " | first variant's layout | sd.rs drawing | RemoteViews")
     for label, rs in (("cold", cold), ("warm", warm)):
-        print(f"MEDIAN {label} n={len(rs)} " + " | ".join(f"{k} {median([x[k] for x in rs]):.1f}" for k in rs[0]))
+        print(f"MEDIAN {label} n={len(rs)} " + " | ".join(f"{k} {nanmedian([x[k] for x in rs]):.1f}" for k in rs[0]))
 
 
 def main() -> None:
@@ -477,6 +494,10 @@ def main() -> None:
     p.add_argument("--cold", type=int, default=3, help="widget: cold updates")
     p.add_argument("--bare", action="store_true",
                    help="scroll: the list without its translucent header, which makes both variants GPU-bound")
+    p.add_argument("--prefetch", choices=["on", "off"],
+                   help="widget: fetch the page object from Kotlin while React starts (rn-jsi-spike's default: on)")
+    p.add_argument("--early", choices=["on", "off"],
+                   help="widget: start React before loading the fonts, both at once (rn-jsi-spike's default: on)")
     p.add_argument("--cards", type=int, help="scroll: cards in both lists (default 40)")
     p.add_argument("--mode", help="scroll: the orbit mode measured (default glass-plain), e.g. glass")
     p.add_argument("--native-extras", help="extras added to the native twin's intent, e.g. '--es drop header'")
