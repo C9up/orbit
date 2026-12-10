@@ -55,5 +55,10 @@
 			"!**/scripts/**",
 			"!**/tests/styles/table.json"
 		]
+	},
+	"vcs": {
+		"enabled": true,
+		"clientKind": "git",
+		"useIgnoreFile": true
 	}
 }

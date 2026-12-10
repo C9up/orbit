@@ -12,3 +12,15 @@ using Task = std::function<void(facebook::jsi::Runtime&)>;
 void post(Task task);
 
 } // namespace jshost
+
+namespace orbit {
+
+/**
+ * The app's own JSI installers (its packages' `reamNative.android.jsi`), which
+ * `ream android:*` generates into the app's library. The host calls it once,
+ * after orbit's module and before the bundle. Weak: an app wired by hand may
+ * have none.
+ */
+void installApp(facebook::jsi::Runtime& rt) __attribute__((weak));
+
+} // namespace orbit

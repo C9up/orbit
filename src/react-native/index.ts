@@ -28,7 +28,7 @@ import {
 } from "react-native";
 import type { Root } from "../commit.js";
 import { E_ORBIT_NO_HOST } from "../errors.js";
-import { NATIVE_MODULE_NAME, type OrbitHost, useHost } from "../host.js";
+import { isOrbitHost, NATIVE_MODULE_NAME, useHost } from "../host.js";
 import { goBack } from "../stack.js";
 import { colorScheme, useStyles } from "../styles.js";
 import { mount } from "../template.js";
@@ -47,23 +47,6 @@ installTextDecoder();
 export const APP_NAME = "main";
 
 export type LaunchProps = { [key: string]: unknown };
-
-const METHODS: ReadonlyArray<keyof OrbitHost> = [
-	"setViewport",
-	"commit",
-	"imageBytes",
-	"layout",
-	"scroll",
-	"setEventHandler",
-];
-
-function isOrbitHost(value: unknown): value is OrbitHost {
-	return (
-		typeof value === "object" &&
-		value !== null &&
-		METHODS.every((name) => typeof Reflect.get(value, name) === "function")
-	);
-}
 
 export interface RunOptions {
 	/**

@@ -45,6 +45,11 @@
       "types": "./src/hermes.ts",
       "import": "./src/hermes.ts",
       "default": "./src/hermes.ts"
+    },
+    "./app": {
+      "types": "./src/app.ts",
+      "import": "./src/app.ts",
+      "default": "./src/app.ts"
     }
   },
   "scripts": {
@@ -60,7 +65,8 @@
     "@c9up/photon": "^0.1.25"
   },
   "dependencies": {
-    "@c9up/flare": "^0.1.0"
+    "@c9up/flare": "^0.1.0",
+    "hermes-compiler": "250829098.0.17"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.8",
@@ -89,7 +95,6 @@
     "react-native.config.js"
   ],
   "reamNative": {
-    "specs": "specs",
     "rust": [
       {
         "manifest": "crates/orbit-host/Cargo.toml",
@@ -98,17 +103,10 @@
     ],
     "android": {
       "gradle": "android",
-      "initializer": "com.c9up.orbit.modules.OrbitModules.start",
       "cmake": {
         "file": "android/orbit.cmake",
-        "link": "orbit_link"
+        "link": "orbit_host_link"
       },
-      "cxxModules": [
-        {
-          "name": "NativeOrbit",
-          "header": "NativeOrbit.h"
-        }
-      ],
       "modules": {
         "OrbitWeb": "com.c9up.orbit.web.OrbitWebModule"
       }
@@ -142,6 +140,21 @@
         "types": "./dist/pages.d.ts",
         "import": "./dist/pages.js",
         "default": "./dist/pages.js"
+      },
+      "./web": {
+        "types": "./dist/web/install.d.ts",
+        "import": "./dist/web/install.js",
+        "default": "./dist/web/install.js"
+      },
+      "./hermes": {
+        "types": "./dist/hermes.d.ts",
+        "import": "./dist/hermes.js",
+        "default": "./dist/hermes.js"
+      },
+      "./app": {
+        "types": "./dist/app.d.ts",
+        "import": "./dist/app.js",
+        "default": "./dist/app.js"
       }
     },
     "access": "public"

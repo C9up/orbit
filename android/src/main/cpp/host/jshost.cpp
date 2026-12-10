@@ -11,6 +11,10 @@
 #include <android/asset_manager_jni.h>
 #include <android/log.h>
 #include <android/trace.h>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <fbjni/fbjni.h>
 #include <hermes/hermes.h>
 #include <jni.h>
@@ -210,6 +214,36 @@ class AssetBuffer : public jsi::Buffer {
   std::vector<uint64_t> copy_;
 };
 
+// A bundle in a file (an update robledo staged): mapped, page-aligned.
+class FileBuffer : public jsi::Buffer {
+ public:
+  static std::shared_ptr<FileBuffer> open(const std::string& path) {
+    int fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+      return nullptr;
+    }
+    struct stat st {};
+    if (fstat(fd, &st) != 0 || st.st_size <= 0) {
+      ::close(fd);
+      return nullptr;
+    }
+    void* mapped = mmap(nullptr, static_cast<size_t>(st.st_size), PROT_READ, MAP_PRIVATE, fd, 0);
+    ::close(fd);
+    if (mapped == MAP_FAILED) {
+      return nullptr;
+    }
+    return std::shared_ptr<FileBuffer>(new FileBuffer(mapped, static_cast<size_t>(st.st_size)));
+  }
+  ~FileBuffer() override { munmap(data_, size_); }
+  size_t size() const override { return size_; }
+  const uint8_t* data() const override { return static_cast<const uint8_t*>(data_); }
+
+ private:
+  FileBuffer(void* data, size_t size) : data_(data), size_(size) {}
+  void* data_;
+  size_t size_;
+};
+
 [[noreturn]] void loop(jsi::Runtime& rt) {
   for (;;) {
     std::deque<Task> tasks;
@@ -283,35 +317,76 @@ extern "C" JNIEXPORT void JNICALL Java_com_c9up_orbit_host_JsHost_nativeFrame(JN
   });
 }
 
+namespace {
+
+std::string text(JNIEnv* env, jstring value) {
+  if (value == nullptr) {
+    return {};
+  }
+  const char* chars = env->GetStringUTFChars(value, nullptr);
+  std::string out(chars);
+  env->ReleaseStringUTFChars(value, chars);
+  return out;
+}
+
+} // namespace
+
+// One of three bundles, by what JsHost found: `source` (JS text from the dev
+// server, debug builds), `file` (bytecode robledo staged), else the APK's
+// asset `asset`. `url` names it in stack traces.
 extern "C" JNIEXPORT void JNICALL Java_com_c9up_orbit_host_JsHost_nativeRun(
-    JNIEnv* env, jclass host, jobject assets, jstring bundle, jfloat width, jfloat height) {
+    JNIEnv* env, jclass host, jobject assets, jstring asset, jstring file, jbyteArray source, jstring url,
+    jfloat width, jfloat height) {
   using namespace jshost;
   gHostClass = static_cast<jclass>(env->NewGlobalRef(host));
   gRequestFrame = env->GetStaticMethodID(gHostClass, "requestFrame", "()V");
-  // The Java AssetManager outlives the loop: AAssetManager is only valid while it lives.
-  AAssetManager* manager = AAssetManager_fromJava(env, env->NewGlobalRef(assets));
-  const char* chars = env->GetStringUTFChars(bundle, nullptr);
-  std::string name(chars);
-  env->ReleaseStringUTFChars(bundle, chars);
+  std::string sourceUrl = text(env, url);
+
+  std::shared_ptr<const jsi::Buffer> buffer;
+  if (source != nullptr) {
+    jsize length = env->GetArrayLength(source);
+    std::string js(static_cast<size_t>(length), '\0');
+    env->GetByteArrayRegion(source, 0, length, reinterpret_cast<jbyte*>(js.data()));
+    buffer = std::make_shared<jsi::StringBuffer>(std::move(js));
+  } else if (file != nullptr) {
+    std::string path = text(env, file);
+    buffer = FileBuffer::open(path);
+    if (buffer == nullptr) {
+      logError("bundle", "cannot read " + path);
+      return;
+    }
+  } else {
+    // The Java AssetManager outlives the loop: AAssetManager is only valid while it lives.
+    AAssetManager* manager = AAssetManager_fromJava(env, env->NewGlobalRef(assets));
+    std::string name = text(env, asset);
+    AAsset* opened = AAssetManager_open(manager, name.c_str(), AASSET_MODE_BUFFER);
+    if (opened == nullptr) {
+      logError("bundle", "no asset " + name);
+      return;
+    }
+    buffer = std::make_shared<AssetBuffer>(opened);
+  }
 
   std::unique_ptr<facebook::hermes::HermesRuntime> runtime;
   {
     Section section("jshost.runtime");
-    auto config = ::hermes::vm::RuntimeConfig::Builder().withMicrotaskQueue(true).build();
+    // Block scoping: a debug build runs the dev server's JS source, which the
+    // runtime compiles itself; without it every `let`/`const` of a loop is one
+    // binding, and closures made in the loop all see its last value. Release
+    // bytecode gets the same from hermesc's -Xes6-block-scoping.
+    auto config =
+        ::hermes::vm::RuntimeConfig::Builder().withMicrotaskQueue(true).withES6BlockScoping(true).build();
     runtime = facebook::hermes::makeHermesRuntime(config);
   }
   jsi::Runtime& rt = *runtime;
   installGlobals(rt, width, height);
   orbit::install(rt, [](orbit::Task task) { post(std::move(task)); });
-  AAsset* asset = AAssetManager_open(manager, name.c_str(), AASSET_MODE_BUFFER);
-  if (asset == nullptr) {
-    logError("bundle", "no asset " + name);
-    return;
+  if (orbit::installApp != nullptr) {
+    guarded(rt, "installApp", [&] { orbit::installApp(rt); });
   }
   {
     Section section("jshost.bundle");
-    auto buffer = std::make_shared<AssetBuffer>(asset);
-    guarded(rt, "bundle", [&] { rt.evaluateJavaScript(buffer, name); });
+    guarded(rt, "bundle", [&] { rt.evaluateJavaScript(buffer, sourceUrl); });
   }
   loop(rt);
 }

@@ -36,16 +36,25 @@ function(orbit_link target)
   target_link_libraries(${target} orbit_host android)
 endfunction()
 
-# orbit's own Hermes host, without React Native (story 07-03): the JS thread,
-# its loop and the primitives `@c9up/orbit/hermes` builds the web APIs on,
-# with orbit's module. The app's library brings Hermes, fbjni and JSI:
+# orbit's own Hermes host, without React Native (stories 07-03, 07-04): the JS
+# thread, its loop and the primitives `@c9up/orbit/hermes` builds the web APIs
+# on, with orbit's module, Hermes (the hermes-android AAR, by prefab) and JSI:
 #
-#   find_package(hermes-engine REQUIRED CONFIG)
-#   find_package(fbjni REQUIRED CONFIG)
 #   add_library(app SHARED)                   # loaded by JsHost.start(app, "app")
 #   orbit_host_link(app)
-#   target_link_libraries(app hermes-engine::hermesvm fbjni::fbjni jsi)
+#
+# The app's Gradle build depends on com.facebook.hermes:hermes-android and
+# com.facebook.fbjni:fbjni, with `buildFeatures { prefab true }`.
+# libhermesvm.so needs libjsi.so beside it: built here from JSI's single source
+# (third_party/jsi, MIT), the version that Hermes release was built against.
 function(orbit_host_link target)
+  find_package(hermes-engine REQUIRED CONFIG)
+  find_package(fbjni REQUIRED CONFIG)
+  if(NOT TARGET jsi)
+    add_library(jsi SHARED ${ORBIT_ANDROID_DIR}/src/main/cpp/third_party/jsi/jsi/jsi.cpp)
+    target_include_directories(jsi PUBLIC ${ORBIT_ANDROID_DIR}/src/main/cpp/third_party/jsi)
+    target_compile_options(jsi PRIVATE -O3 -fexceptions -frtti -Wno-non-virtual-dtor)
+  endif()
   target_sources(${target} PRIVATE
     ${ORBIT_ANDROID_DIR}/src/main/cpp/host/jshost.cpp
     ${ORBIT_ANDROID_DIR}/src/main/cpp/orbit_jsi.cpp
@@ -57,5 +66,5 @@ function(orbit_host_link target)
       IMPORTED_LOCATION ${ORBIT_HOST_LIB})
   endif()
   target_compile_options(${target} PRIVATE -fexceptions -frtti)
-  target_link_libraries(${target} orbit_host android log)
+  target_link_libraries(${target} orbit_host android log hermes-engine::hermesvm fbjni::fbjni jsi)
 endfunction()

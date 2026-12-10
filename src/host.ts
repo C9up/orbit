@@ -69,6 +69,24 @@ export interface OrbitHost {
 	motionBindScroll(scrollView: number, value: number): void;
 }
 
+const METHODS: ReadonlyArray<keyof OrbitHost> = [
+	"setViewport",
+	"commit",
+	"imageBytes",
+	"layout",
+	"scroll",
+	"setEventHandler",
+];
+
+/** Whether `value` is the host the native side installs on `globalThis.__orbitHost`. */
+export function isOrbitHost(value: unknown): value is OrbitHost {
+	return (
+		typeof value === "object" &&
+		value !== null &&
+		METHODS.every((name) => typeof Reflect.get(value, name) === "function")
+	);
+}
+
 /** The TurboModule name the native side registers. */
 export const NATIVE_MODULE_NAME = "NativeOrbit";
 
