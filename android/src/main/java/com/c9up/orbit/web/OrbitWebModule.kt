@@ -336,9 +336,18 @@ class OrbitWebModule(context: OrbitContext) : OrbitModule(context) {
           val pair = item as? List<*> ?: continue
           headers += (pair.getOrNull(0)?.toString() ?: continue) to (pair.getOrNull(1)?.toString() ?: "")
         }
+        val method = spec.getString("method") ?: "GET"
+        // OkHttp writes the method and header values as they are, so CR or
+        // LF in one would add lines to the request: JS checks them, and so
+        // does this, whatever JS sends. Neither is quoted (a token may be).
+        require(TOKEN.matches(method) && method.uppercase() !in FORBIDDEN_METHODS) { "Invalid HTTP method" }
+        for ((name, value) in headers) {
+          require(TOKEN.matches(name)) { "Invalid header name" }
+          require(value.none { it == '\r' || it == '\n' || it == '\u0000' }) { "Invalid value for header '$name'" }
+        }
         val type = headers.lastOrNull { it.first.equals("content-type", ignoreCase = true) }?.second?.toMediaTypeOrNull()
         return RequestSpec(
-          method = spec.getString("method") ?: "GET",
+          method = method,
           url = spec.getString("url") ?: "",
           headers = headers,
           body = spec.getMap("body")?.let { body(it, type, context) },
@@ -399,6 +408,12 @@ class OrbitWebModule(context: OrbitContext) : OrbitModule(context) {
 
   internal companion object {
     private val REDIRECTS = setOf(301, 302, 303, 307, 308)
+
+    /** An HTTP token: what a method and a header name must be. */
+    private val TOKEN = Regex("[!#$%&'*+.^_`|~0-9A-Za-z-]+")
+
+    /** Methods Fetch and XHR refuse. */
+    private val FORBIDDEN_METHODS = setOf("CONNECT", "TRACE", "TRACK")
 
     /** Methods OkHttp refuses without a body: they get an empty one. */
     private val NEEDS_BODY = setOf("POST", "PUT", "PATCH", "PROPPATCH", "REPORT")

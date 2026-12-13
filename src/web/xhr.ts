@@ -16,7 +16,7 @@ import {
 	StandardEventTarget,
 	StandardProgressEvent,
 } from "./events.js";
-import { receivedData } from "./fetch.js";
+import { FORBIDDEN_METHODS, METHOD, receivedData } from "./fetch.js";
 import { StandardHeaders } from "./headers.js";
 import { nativeWeb, release, track } from "./native.js";
 
@@ -158,6 +158,19 @@ export class StandardXMLHttpRequest extends StandardEventTarget {
 	}
 
 	open(method: string, url: string, async = true): void {
+		const verb = String(method);
+		if (!METHOD.test(verb)) {
+			throw domException(
+				`Failed to execute 'open' on 'XMLHttpRequest': '${verb}' is not a valid HTTP method.`,
+				"SyntaxError",
+			);
+		}
+		if (FORBIDDEN_METHODS.has(verb.toUpperCase())) {
+			throw domException(
+				`Failed to execute 'open' on 'XMLHttpRequest': '${verb}' HTTP method is unsupported.`,
+				"SecurityError",
+			);
+		}
 		if (async === false) {
 			throw domException(
 				"orbit's XMLHttpRequest is asynchronous only",
@@ -174,7 +187,7 @@ export class StandardXMLHttpRequest extends StandardEventTarget {
 			);
 		}
 		this.#cancel();
-		this.#method = String(method).toUpperCase();
+		this.#method = verb.toUpperCase();
 		this.#url = href;
 		this.#headers = new StandardHeaders();
 		this.#sent = false;

@@ -226,6 +226,22 @@ class OrbitWebModuleTest {
   }
 
   @Test
+  fun refusesAMethodOrAHeaderThatWouldAddLines() {
+    request(70, "$base/echo", "method" to "GET / HTTP/1.1\r\nHost: evil\r\nX: y")
+    assertEquals("Invalid HTTP method", until(70).of("httpError")["message"])
+    request(71, "$base/echo", "method" to "TRACE")
+    assertEquals("Invalid HTTP method", until(71).of("httpError")["message"])
+    request(72, "$base/echo", "headers" to listOf(listOf("X-A", "Bearer s3cret\r\nInjected: 1")))
+    val refused = until(72).of("httpError")["message"] as String
+    assertEquals("Invalid value for header 'X-A'", refused)
+    request(73, "$base/echo", "headers" to listOf(listOf("X-A", "a\u0000b")))
+    assertEquals("Invalid value for header 'X-A'", until(73).of("httpError")["message"])
+    request(74, "$base/echo", "headers" to listOf(listOf("X-A\r\nInjected", "1")))
+    assertEquals("Invalid header name", until(74).of("httpError")["message"])
+    assertEquals(0, server.requestCount)
+  }
+
+  @Test
   fun streamsTextAndCountsBytes() {
     request(15, "$base/text", "mode" to "text")
     val text = until(15)

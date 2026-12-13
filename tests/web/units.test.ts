@@ -32,6 +32,7 @@ import { StandardFormData } from "../../src/web/formData.js";
 import { StandardHeaders } from "../../src/web/headers.js";
 import { StandardURLSearchParams } from "../../src/web/searchParams.js";
 import { structuredClone } from "../../src/web/structuredClone.js";
+import { StandardXMLHttpRequest } from "../../src/web/xhr.js";
 
 /** What `run` throws, or undefined. */
 function thrown(run: () => void): unknown {
@@ -446,6 +447,24 @@ describe("AbortSignal", () => {
 		expect(
 			() => new (StandardAbortSignal as unknown as new () => unknown)(),
 		).toThrow(TypeError);
+	});
+});
+
+describe("XMLHttpRequest", () => {
+	it("refuses at open a method that is not a token, and those fetch refuses", () => {
+		const url = "https://app.example/";
+		const xhr = new StandardXMLHttpRequest();
+		expect(
+			thrown(() => xhr.open("GET / HTTP/1.1\r\nHost: evil\r\nX: y", url)),
+		).toMatchObject({ name: "SyntaxError" });
+		for (const method of ["CONNECT", "trace", "Track"]) {
+			expect(thrown(() => xhr.open(method, url))).toMatchObject({
+				name: "SecurityError",
+			});
+		}
+		expect(xhr.readyState).toBe(0);
+		xhr.open("propfind", url);
+		expect(xhr.readyState).toBe(1);
 	});
 });
 

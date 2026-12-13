@@ -23,7 +23,10 @@ import { nativeWeb, release, track } from "./native.js";
 
 type Source = Promise<Data | null> | Data | null;
 
-const FORBIDDEN_METHODS = new Set(["CONNECT", "TRACE", "TRACK"]);
+/** What a method must be: an HTTP token. */
+export const METHOD = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+/** Methods Fetch and XHR refuse, upper-cased. */
+export const FORBIDDEN_METHODS = new Set(["CONNECT", "TRACE", "TRACK"]);
 const NORMALIZED = new Set([
 	"DELETE",
 	"GET",
@@ -173,7 +176,7 @@ export class StandardRequest extends Body {
 			);
 		}
 		let method = String(init.method ?? from?.method ?? "GET");
-		if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(method)) {
+		if (!METHOD.test(method)) {
 			throw new TypeError(`'${method}' is not a valid HTTP method.`);
 		}
 		if (FORBIDDEN_METHODS.has(method.toUpperCase())) {
