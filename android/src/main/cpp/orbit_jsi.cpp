@@ -93,6 +93,55 @@ std::string takeString(OrbitBuf buf) {
   return s;
 }
 
+// A Java exception left by a call into OrbitHost (bug 036). The JS thread
+// never returns to Java, so a pending exception would stay pending into the
+// next JNI call (an abort under CheckJNI, undefined in release): it is
+// cleared at once and thrown into JS as an error.
+void throwIfJava(jsi::Runtime& rt, JNIEnv* env, const char* what) {
+  std::string error = orbit::jni::takeException(env);
+  if (!error.empty()) {
+    throw jsi::JSError(rt, std::string("[orbit] ") + what + ": " + error);
+  }
+}
+
+// What a text measure threw during the layout in progress. orbit-host calls
+// measureText from Rust, where no C++ exception may unwind: the measure
+// gives 0, and `commit` reports this once the host has returned.
+std::string gMeasureError;
+
+// `text` as a JSON string, quotes included.
+std::string jsonString(const std::string& text) {
+  std::string out = "\"";
+  for (char c : text) {
+    if (c == '"' || c == '\\') {
+      out += '\\';
+      out += c;
+    } else if (static_cast<unsigned char>(c) < 0x20) {
+      static const char* kHex = "0123456789abcdef";
+      out += "\\u00";
+      out += kHex[(c >> 4) & 0xf];
+      out += kHex[c & 0xf];
+    } else {
+      out += c;
+    }
+  }
+  return out + "\"";
+}
+
+// Adds `E_ORBIT_NATIVE: <what>: <error>` to the report's warnings: the host
+// has taken the commit, so it must not come back to JS as a refusal (JS would
+// send the whole batch again); it reaches `mount`'s onError instead.
+void warnNative(std::string& report, const char* what, const std::string& error) {
+  const std::string list = "\"warnings\":[";
+  size_t at = report.find(list);
+  if (at == std::string::npos) {
+    return;
+  }
+  at += list.size();
+  std::string warning = jsonString(std::string("E_ORBIT_NATIVE: ") + what + ": " + error);
+  report.insert(at, at < report.size() && report[at] == ']' ? warning : warning + ",");
+}
+
 // Called by orbit-host during layout, on the JS thread.
 uint64_t measureText(const uint8_t* spans, size_t len, float maxWidth) {
   if (gHostClass == nullptr) {
@@ -101,10 +150,20 @@ uint64_t measureText(const uint8_t* spans, size_t len, float maxWidth) {
   // In system traces: what the platform's text measuring takes out of a commit's layout.
   TraceSection section("orbit.measure");
   JNIEnv* env = orbit::jni::env();
+  jlong packed = 0;
   jbyteArray bytes = env->NewByteArray(static_cast<jsize>(len));
-  env->SetByteArrayRegion(bytes, 0, static_cast<jsize>(len), reinterpret_cast<const jbyte*>(spans));
-  jlong packed = env->CallStaticLongMethod(gHostClass, gMeasure, bytes, static_cast<jfloat>(maxWidth));
-  env->DeleteLocalRef(bytes);
+  if (bytes != nullptr) {
+    env->SetByteArrayRegion(bytes, 0, static_cast<jsize>(len), reinterpret_cast<const jbyte*>(spans));
+    packed = env->CallStaticLongMethod(gHostClass, gMeasure, bytes, static_cast<jfloat>(maxWidth));
+    env->DeleteLocalRef(bytes);
+  }
+  std::string error = orbit::jni::takeException(env);
+  if (!error.empty()) {
+    if (gMeasureError.empty()) {
+      gMeasureError = error;
+    }
+    return 0;
+  }
   return static_cast<uint64_t>(packed);
 }
 
@@ -154,16 +213,29 @@ jsi::Value commit(jsi::Runtime& rt, const jsi::Value* a, size_t n) {
   TraceSection section("orbit.commit");
   OrbitBuf mountOps{};
   OrbitBuf info{};
+  gMeasureError.clear();
   int32_t code = orbit_commit(reinterpret_cast<const uint8_t*>(ops.data()), ops.size(), &mountOps, &info);
+  std::string applyError;
   if (code == 0 && mountOps.len > 0 && gHostClass != nullptr) {
     JNIEnv* env = orbit::jni::env();
     jbyteArray bytes = env->NewByteArray(static_cast<jsize>(mountOps.len));
-    env->SetByteArrayRegion(bytes, 0, static_cast<jsize>(mountOps.len), reinterpret_cast<const jbyte*>(mountOps.ptr));
-    env->CallStaticVoidMethod(gHostClass, gApply, bytes);
-    env->DeleteLocalRef(bytes);
+    if (bytes != nullptr) {
+      env->SetByteArrayRegion(bytes, 0, static_cast<jsize>(mountOps.len), reinterpret_cast<const jbyte*>(mountOps.ptr));
+      env->CallStaticVoidMethod(gHostClass, gApply, bytes);
+      env->DeleteLocalRef(bytes);
+    }
+    applyError = orbit::jni::takeException(env);
   }
   orbit_buf_free(mountOps);
   std::string report = takeString(info);
+  if (!gMeasureError.empty()) {
+    // That text was laid out at a 0 size; the rest of the commit stands.
+    warnNative(report, "measuring a text", gMeasureError);
+    gMeasureError.clear();
+  }
+  if (!applyError.empty()) {
+    warnNative(report, "applying a commit", applyError);
+  }
   traceReportCounter(report, "parseUs", "orbit.parseUs");
   traceReportCounter(report, "layoutUs", "orbit.layoutUs");
   traceReportCounter(report, "diffUs", "orbit.diffUs");
@@ -212,10 +284,13 @@ jsi::Value imageBytes(jsi::Runtime& rt, const jsi::Value* a, size_t n) {
   }
   JNIEnv* env = orbit::jni::env();
   jbyteArray array = env->NewByteArray(static_cast<jsize>(length));
-  env->SetByteArrayRegion(
-      array, 0, static_cast<jsize>(length), reinterpret_cast<const jbyte*>(buffer->data(rt) + offset));
-  env->CallStaticVoidMethod(gHostClass, gImageBytes, static_cast<jint>(a[0].asNumber()), array);
-  env->DeleteLocalRef(array);
+  if (array != nullptr) {
+    env->SetByteArrayRegion(
+        array, 0, static_cast<jsize>(length), reinterpret_cast<const jbyte*>(buffer->data(rt) + offset));
+    env->CallStaticVoidMethod(gHostClass, gImageBytes, static_cast<jint>(a[0].asNumber()), array);
+    env->DeleteLocalRef(array);
+  }
+  throwIfJava(rt, env, "imageBytes");
   return jsi::Value::undefined();
 }
 
@@ -243,6 +318,7 @@ jsi::Value scroll(jsi::Runtime& rt, const jsi::Value* a, size_t n) {
     env->CallStaticVoidMethod(
         gHostClass, gScroll, static_cast<jint>(a[0].asNumber()), static_cast<jfloat>(a[1].asNumber()),
         static_cast<jboolean>(a[2].getBool()));
+    throwIfJava(rt, env, "scroll");
   }
   return jsi::Value::undefined();
 }

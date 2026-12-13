@@ -1,5 +1,6 @@
 import {
 	E_ORBIT_COMMIT_FAILED,
+	E_ORBIT_NATIVE,
 	E_ORBIT_SVG_VALUE,
 	E_ORBIT_TREE_TOO_DEEP,
 } from "./errors.js";
@@ -23,7 +24,7 @@ export interface OrbitReport {
 	measures: number;
 	nodes: number;
 	opsBytes: number;
-	/** What the host left out of the drawings of this commit, coded (`E_ORBIT_SVG_VALUE: …`). */
+	/** What the host left out of this commit, coded (`E_ORBIT_SVG_VALUE: …`, `E_ORBIT_NATIVE: …`). */
 	warnings?: string[];
 }
 
@@ -39,6 +40,7 @@ function isReport(value: unknown): value is OrbitReport {
 const HOST_CODES = {
 	E_ORBIT_TREE_TOO_DEEP,
 	E_ORBIT_SVG_VALUE,
+	E_ORBIT_NATIVE,
 } as const;
 
 /** A coded host message (`E_ORBIT_X: what happened`) as orbit's error for it. */

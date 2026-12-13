@@ -325,6 +325,34 @@ describe("a commit the host refuses", () => {
 		);
 	});
 
+	it("a Java exception during a commit reaches onError as E_ORBIT_NATIVE, the commit goes through", () => {
+		// What orbit_jsi.cpp adds to the report when OrbitHost threw (bug 036).
+		const host = new FakeHost();
+		const commit = host.commit.bind(host);
+		host.commit = (json) => {
+			const report: unknown = JSON.parse(commit(json));
+			return JSON.stringify({
+				...Object(report),
+				warnings: [
+					"E_ORBIT_NATIVE: measuring a text: java.lang.IllegalStateException: no font",
+				],
+			});
+		};
+		useHost(host);
+		const seen: Error[] = [];
+		mount(html`<p>hi</p>`, {
+			viewport,
+			onError: (error) => seen.push(error),
+		});
+		expect(host.root).not.toBeNull();
+		expect(seen.map((error) => Reflect.get(error, "code"))).toEqual([
+			"E_ORBIT_NATIVE",
+		]);
+		expect(seen[0]?.message).toBe(
+			"[orbit] measuring a text: java.lang.IllegalStateException: no font",
+		);
+	});
+
 	it("without onError, a development build logs the refusal and production says nothing", async () => {
 		const host = new RefusingHost();
 		useHost(host);

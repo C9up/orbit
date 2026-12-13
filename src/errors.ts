@@ -37,6 +37,17 @@ export const E_ORBIT_SVG_VALUE = createError<[string]>(
 	"E_ORBIT_SVG_VALUE",
 );
 
+/**
+ * The Android side of the host threw while it measured a text or applied a
+ * commit (bug 036): the exception is cleared on the JS thread and reported
+ * here, the rest of the commit stands. Reported to `mount`'s `onError`, never
+ * thrown.
+ */
+export const E_ORBIT_NATIVE = createError<[string]>(
+	"[orbit] %s",
+	"E_ORBIT_NATIVE",
+);
+
 /** An element with no native mapping yet (`<select>`, `<canvas>`, or `<text>` / a gradient inside an `<svg>`). */
 export const E_ORBIT_UNSUPPORTED_ELEMENT = createError<[string, string]>(
 	"[orbit] <%s> %s",
