@@ -176,24 +176,17 @@ interface Sent {
 /** The levels the host lays out (orbit-host's MAX_DEPTH), the root's included. */
 const MAX_DEPTH = 100;
 
-/** Text's children are runs of the text, not laid out: they add no level. */
-const TEXT_VIEWS = new Set([
-	"RCTText",
-	"RCTParagraph",
-	"RCTRawText",
-	"RCTVirtualText",
-]);
-
 /**
  * The children to send for `node` at `depth` (the root is 1). Below the
  * host's last level they are left out, and the commit goes through: sent,
  * the host would refuse this batch and every one after it, which carries it
- * again. A change below the cut walks it again, and reports it again.
+ * again. A text's spans count as levels too: the host reads them
+ * recursively, and stops at the same depth. A change below the cut walks it
+ * again, and reports it again.
  */
 function childrenAt(node: NativeNode, depth: number, sent: Sent): NativeNode[] {
 	const kids = node.flatChildren();
-	if (kids.length === 0 || TEXT_VIEWS.has(node.viewName) || depth < MAX_DEPTH)
-		return kids;
+	if (kids.length === 0 || depth < MAX_DEPTH) return kids;
 	sent.cut = true;
 	return [];
 }
@@ -205,7 +198,6 @@ function visit(
 	sent: Sent,
 	depth: number,
 ): void {
-	const below = TEXT_VIEWS.has(node.viewName) ? depth : depth + 1;
 	takeBytes(node, bytes);
 	if (!created.has(node)) {
 		ops.push(["c", node.tag, node.viewName, node.props]);
@@ -214,7 +206,7 @@ function visit(
 		sent.created.push(node);
 		node.pendingProps = null;
 		const kids = childrenAt(node, depth, sent);
-		for (const kid of kids) visit(kid, ops, bytes, sent, below);
+		for (const kid of kids) visit(kid, ops, bytes, sent, depth + 1);
 		const tags = kids.map((kid) => kid.tag);
 		if (tags.length > 0) ops.push(["k", node.tag, tags]);
 		lastChildren.set(node, tags);
@@ -229,7 +221,7 @@ function visit(
 	if (node.childrenDirty) {
 		sent.walked.push(node);
 		const kids = childrenAt(node, depth, sent);
-		for (const kid of kids) visit(kid, ops, bytes, sent, below);
+		for (const kid of kids) visit(kid, ops, bytes, sent, depth + 1);
 		const tags = kids.map((kid) => kid.tag);
 		if (!sameTags(lastChildren.get(node), tags)) {
 			ops.push(["k", node.tag, tags]);

@@ -209,6 +209,8 @@ fn num(v: &Value) -> Option<f32> {
         Value::String(s) => s.trim_end_matches("px").parse::<f32>().ok(),
         _ => None,
     }
+    // "inf", "NaN", or a number past f32 (1e39): not a size the views can take.
+    .filter(|f| f.is_finite())
 }
 
 fn color(v: &Value) -> Option<i32> {
@@ -551,8 +553,8 @@ fn encode_input_sample(props: &Map<String, Value>) -> Vec<u8> {
     let rows = props
         .get("rows")
         .and_then(num)
-        // max then min, not clamp: a NaN reads as one row.
-        .map(|r| r.max(1.0).min(MAX_INPUT_ROWS) as usize)
+        // `num` leaves NaN and inf out: the default single row.
+        .map(|r| r.clamp(1.0, MAX_INPUT_ROWS) as usize)
         .unwrap_or(1);
     // Sized by its content (CSS field-sizing): measured on what it holds,
     // wraps included, so it grows with its lines; empty, it keeps its rows.
@@ -663,7 +665,7 @@ impl Host {
             return Vec::new();
         };
         let base = text_style_of(&node.props);
-        self.collect_runs(&node.children, &base, &mut runs);
+        self.collect_runs(&node.children, &base, &mut runs, 0, &mut HashSet::new());
         let mut out = Vec::new();
         out.push(base.align.unwrap_or(0));
         put_f32(&mut out, base.line_height.unwrap_or(0.0));
@@ -679,13 +681,26 @@ impl Host {
         out
     }
 
+    /// A text's runs, nested spans flattened. `check_depth` walks only the
+    /// layout tree, which runs are not part of: past MAX_DEPTH levels what
+    /// lies deeper is left out, so the recursion cannot overflow the stack
+    /// (orbit's commit never sends it). A node a bad batch listed twice, or
+    /// round a cycle, is read once.
     fn collect_runs(
         &self,
         children: &[i32],
         inherited: &TextStyle,
         runs: &mut Vec<(TextStyle, String)>,
+        depth: usize,
+        seen: &mut HashSet<i32>,
     ) {
+        if depth >= MAX_DEPTH {
+            return;
+        }
         for child in children {
+            if !seen.insert(*child) {
+                continue;
+            }
             let Some(node) = self.nodes.get(child) else {
                 continue;
             };
@@ -693,7 +708,7 @@ impl Host {
                 Kind::RawText => runs.push((inherited.clone(), node.text.clone())),
                 Kind::VirtualText | Kind::Text => {
                     let style = text_style_of(&node.props).over(inherited);
-                    self.collect_runs(&node.children, &style, runs);
+                    self.collect_runs(&node.children, &style, runs, depth + 1, seen);
                 }
                 Kind::View | Kind::Scroll | Kind::TextInput | Kind::Image | Kind::Vector => {}
             }
@@ -1063,16 +1078,21 @@ impl Host {
         info.layout_us = t1.elapsed().as_micros();
 
         let t2 = Instant::now();
+        // Each node once: a node listed twice, or a cycle a bad batch made,
+        // would otherwise be walked again and again.
         let mut reachable: Vec<i32> = Vec::new();
+        let mut reachable_set: HashSet<i32> = HashSet::new();
         let mut stack = vec![root];
         while let Some(tag) = stack.pop() {
             let Some(node) = self.nodes.get(&tag) else {
                 continue;
             };
+            if !reachable_set.insert(tag) {
+                continue;
+            }
             reachable.push(tag);
             stack.extend(node.children.iter().rev());
         }
-        let reachable_set: HashSet<i32> = reachable.iter().copied().collect();
         let mut creates = Vec::new();
         let mut attrs = Vec::new();
         let mut kids = Vec::new();
@@ -1632,6 +1652,68 @@ mod tests {
     }
 
     #[test]
+    fn text_runs_past_the_depth_limit_or_round_a_cycle_are_left_out() {
+        // 3000 nested spans under one text, then a cycle of two spans.
+        let mut ops = vec![r#"["c",1,"RCTView",{}],["c",2,"RCTText",{}]"#.to_owned()];
+        for tag in 10..3010 {
+            ops.push(format!(r#"["c",{tag},"RCTVirtualText",{{}}]"#));
+        }
+        ops.push(r#"["c",9500,"RCTRawText",{"text":"deep"}]"#.to_owned());
+        ops.push(r#"["k",2,[10]]"#.to_owned());
+        for tag in 10..3009 {
+            ops.push(format!(r#"["k",{tag},[{}]]"#, tag + 1));
+        }
+        ops.push(r#"["k",3009,[9500]]"#.to_owned());
+        ops.push(
+            r#"["c",3,"RCTText",{}],["c",6,"RCTVirtualText",{}],["c",7,"RCTVirtualText",{}]"#
+                .to_owned(),
+        );
+        ops.push(r#"["k",3,[6]],["k",6,[7]],["k",7,[6]],["k",1,[2,3]],["r",1]"#.to_owned());
+        let json = format!("[{}]", ops.join(","));
+        // On a small stack: the recursion needed about 170 bytes a level, so
+        // 3000 levels overflowed it before.
+        let result = std::thread::Builder::new()
+            .stack_size(256 << 10)
+            .spawn(move || {
+                let mut host = Host::default();
+                host.set_viewport(300.0, 600.0);
+                commit(&mut host, &json);
+                host.spans[&2].windows(4).any(|w| w == b"deep")
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+        assert!(!result, "a run 3000 levels down is left out");
+    }
+
+    #[test]
+    fn a_node_listed_twice_is_walked_once() {
+        let mut host = Host::default();
+        host.set_viewport(300.0, 600.0);
+        // Each text lists the next one twice: 2^40 paths, 40 nodes.
+        let mut ops = vec![r#"["c",1,"RCTView",{}],["c",2,"RCTText",{}]"#.to_owned()];
+        for tag in 10..50 {
+            ops.push(format!(r#"["c",{tag},"RCTVirtualText",{{}}]"#));
+            ops.push(format!(r#"["k",{tag},[{0},{0}]]"#, tag + 1));
+        }
+        ops.push(
+            r#"["c",50,"RCTRawText",{"text":"x"}],["k",2,[10]],["k",1,[2]],["r",1]"#.to_owned(),
+        );
+        let started = Instant::now();
+        let mut out = Vec::new();
+        let _ = host.commit(format!("[{}]", ops.join(",")).as_bytes(), &mut out);
+        assert!(started.elapsed().as_secs() < 2);
+    }
+
+    #[test]
+    fn a_number_that_is_not_finite_is_not_a_value() {
+        assert_eq!(num(&serde_json::json!("inf")), None);
+        assert_eq!(num(&serde_json::json!("NaN")), None);
+        assert_eq!(num(&serde_json::json!(1e39)), None);
+        assert_eq!(num(&serde_json::json!("12px")), Some(12.0));
+    }
+
+    #[test]
     fn a_field_measures_at_most_a_thousand_rows() {
         let mut host = Host::default();
         host.set_viewport(300.0, 600.0);
@@ -1644,8 +1726,9 @@ mod tests {
                 ["c",4,"OrbitTextInput",{"multiline":true,"rows":1e9}],
                 ["k",1,[3,4]],["r",1]]"#,
         );
+        // 1e300 is past f32: not a number, so the default single row.
+        assert!(host.spans[&3].ends_with(b"Mg") && !host.spans[&3].contains(&b'\n'));
         let sample = "Mg\n".repeat(999) + "Mg";
-        assert!(host.spans[&3].ends_with(sample.as_bytes()));
         assert!(host.spans[&4].ends_with(sample.as_bytes()));
     }
 

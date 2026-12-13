@@ -139,14 +139,29 @@ impl Motion {
         self.scroll.insert(scroll_view, value);
     }
 
+    /// A value, through the interpolations it is made from. Walked without
+    /// recursion: a chain longer than there are nodes goes round a loop (a
+    /// value interpolating itself), and reads as 0.
     fn read(&self, tag: i32) -> f64 {
-        match self.nodes.get(&tag) {
-            Some(Node::Value(v)) => *v,
-            Some(Node::Interpolation { input, from, to }) => {
-                interpolate(self.read(*input), from, to)
+        let mut ranges = Vec::new();
+        let mut tag = tag;
+        let base = loop {
+            match self.nodes.get(&tag) {
+                Some(Node::Value(v)) => break *v,
+                Some(Node::Interpolation { input, from, to }) => {
+                    if ranges.len() >= self.nodes.len() {
+                        return 0.0;
+                    }
+                    ranges.push((from, to));
+                    tag = *input;
+                }
+                None => break 0.0,
             }
-            None => 0.0,
-        }
+        };
+        ranges
+            .iter()
+            .rev()
+            .fold(base, |value, (from, to)| interpolate(value, from, to))
     }
 
     /// Advance to `now_ns`; returns (view, prop, value) records for what changed.
@@ -260,6 +275,25 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    #[test]
+    fn a_value_interpolating_itself_reads_as_zero() {
+        let mut m = Motion::default();
+        m.interpolation(3, 3, vec![0.0, 1.0], vec![0.0, 1.0]);
+        m.interpolation(4, 5, vec![0.0, 1.0], vec![0.0, 1.0]);
+        m.interpolation(5, 4, vec![0.0, 1.0], vec![0.0, 1.0]);
+        m.bind(10, PROP_OPACITY, 3);
+        m.bind(11, PROP_OPACITY, 4);
+        assert_eq!(m.read(3), 0.0);
+        assert_eq!(m.read(4), 0.0);
+        let mut out = Vec::new();
+        m.tick(0, &[], &mut out);
+        // A chain still reads through its interpolations, innermost first.
+        m.value(1, 50.0);
+        m.interpolation(2, 1, vec![0.0, 100.0], vec![0.0, 1.0]);
+        m.interpolation(6, 2, vec![0.0, 1.0], vec![10.0, 20.0]);
+        assert!((m.read(6) - 15.0).abs() < 1e-9);
     }
 
     #[test]

@@ -244,6 +244,24 @@ describe("a commit the host refuses", () => {
 		expect(texts).toEqual(["b"]);
 	});
 
+	it("counts a text's nested spans as levels", () => {
+		const host = new FakeHost();
+		useHost(host);
+		const seen: unknown[] = [];
+		let spans = html`<span>deep</span>`;
+		for (let i = 0; i < 150; i++) spans = html`<span>${spans}</span>`;
+		mount(html`<p>${spans}</p>`, {
+			viewport,
+			onError: (error) => seen.push(error),
+		});
+		const depthOf = (tag: number | null): number => {
+			const node = tag === null ? undefined : host.nodes.get(tag);
+			return node ? 1 + Math.max(0, ...node.children.map(depthOf)) : 0;
+		};
+		expect(depthOf(host.root)).toBe(100);
+		expect(seen[0]).toBeInstanceOf(errors.E_ORBIT_TREE_TOO_DEEP);
+	});
+
 	it("a coded host refusal is thrown as its own error", () => {
 		const host = new RefusingHost();
 		host.refuse = 1;
