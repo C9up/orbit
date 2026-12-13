@@ -510,6 +510,24 @@ describe("structuredClone", () => {
 		expect(Object.keys(copy)).toEqual(["a", "__proto__"]);
 	});
 
+	it("keeps an array's own __proto__ key a key, as Node does", () => {
+		const input = [1];
+		Object.defineProperty(input, "__proto__", {
+			value: { isAdmin: true },
+			enumerable: true,
+			writable: true,
+			configurable: true,
+		});
+		for (const copy of [
+			structuredClone(input),
+			globalThis.structuredClone(input),
+		]) {
+			expect(Object.getPrototypeOf(copy)).toBe(Array.prototype);
+			expect(Reflect.get(copy, "isAdmin")).toBeUndefined();
+			expect(Object.keys(copy)).toEqual(["0", "__proto__"]);
+		}
+	});
+
 	it("clones an error named after an Object.prototype key as a plain Error", () => {
 		for (const name of ["constructor", "__proto__", "toString"]) {
 			const error = new Error("m");

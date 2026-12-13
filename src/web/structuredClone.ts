@@ -26,6 +26,19 @@ function uncloneable(value: unknown): Error {
 	);
 }
 
+/**
+ * A data property, as the standard's CreateDataProperty makes it, not an
+ * assignment: an own `__proto__` key stays a key, not the copy's prototype.
+ */
+function define(target: object, key: string, value: unknown): void {
+	Object.defineProperty(target, key, {
+		value,
+		writable: true,
+		enumerable: true,
+		configurable: true,
+	});
+}
+
 export function structuredClone<T>(
 	...args: [value: T, options?: { transfer?: unknown[] }]
 ): T {
@@ -102,7 +115,7 @@ export function structuredClone<T>(
 				const array: unknown[] = new Array(source.length);
 				seen.set(input, array);
 				for (const key of Object.keys(source)) {
-					Reflect.set(array, key, clone(Reflect.get(source, key)));
+					define(array, key, clone(Reflect.get(source, key)));
 				}
 				return array;
 			}
@@ -136,13 +149,7 @@ export function structuredClone<T>(
 		const object: Record<string, unknown> = {};
 		seen.set(input, object);
 		for (const key of Object.keys(input)) {
-			// A data property, not an assignment: an own `__proto__` key stays a key.
-			Object.defineProperty(object, key, {
-				value: clone(Reflect.get(input, key)),
-				writable: true,
-				enumerable: true,
-				configurable: true,
-			});
+			define(object, key, clone(Reflect.get(input, key)));
 		}
 		return object;
 	};
