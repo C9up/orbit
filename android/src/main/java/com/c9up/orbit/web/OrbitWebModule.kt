@@ -9,8 +9,6 @@ import com.c9up.orbit.modules.OrbitMethod
 import com.c9up.orbit.modules.OrbitModule
 import java.io.File
 import java.io.InputStream
-import java.net.CookieManager
-import java.net.CookiePolicy
 import java.net.URI
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
@@ -22,6 +20,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import okhttp3.Call
+import okhttp3.Cookie
 import okhttp3.Headers
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -65,7 +64,7 @@ class OrbitWebModule(context: OrbitContext) : OrbitModule(context) {
       .readTimeout(0, TimeUnit.MILLISECONDS)
       .writeTimeout(0, TimeUnit.MILLISECONDS)
       .build()
-  private val cookies = CookieManager(null, CookiePolicy.ACCEPT_ALL)
+  private val cookies = CookieJar()
   private val exchanges = ConcurrentHashMap<Int, Exchange>()
   private val sockets = ConcurrentHashMap<Int, WebSocket>()
   private val workers = Executors.newCachedThreadPool { r -> Thread(r, "orbit-web").apply { isDaemon = true } }
@@ -109,7 +108,7 @@ class OrbitWebModule(context: OrbitContext) : OrbitModule(context) {
     val builder = Request.Builder().url(target)
     val list = (0 until protocols.size()).mapNotNull { protocols.getString(it) }
     if (list.isNotEmpty()) builder.header("Sec-WebSocket-Protocol", list.joinToString(", "))
-    cookieHeader(target)?.let { builder.header("Cookie", it) }
+    target.toHttpUrlOrNull()?.let { cookies.header(it) }?.let { builder.header("Cookie", it) }
     val socket = client.newWebSocket(builder.build(), SocketListener(id))
     sockets[id] = socket
   }
@@ -164,7 +163,7 @@ class OrbitWebModule(context: OrbitContext) : OrbitModule(context) {
         if (name.equals("content-length", ignoreCase = true)) continue
         headers.addUnsafeNonAscii(name, value)
       }
-      if (spec.credentials) cookieHeader(url.toString())?.let { headers.set("Cookie", it) }
+      if (spec.credentials) cookies.header(url)?.let { headers.set("Cookie", it) }
       builder.headers(headers.build())
       val requestBody = body ?: if (method in NEEDS_BODY) ByteArray(0).toRequestBody(null) else null
       builder.method(method, requestBody)
@@ -176,7 +175,7 @@ class OrbitWebModule(context: OrbitContext) : OrbitModule(context) {
       }
       val response = call.execute()
       response.use {
-        if (spec.credentials) storeCookies(url.toString(), response)
+        if (spec.credentials) cookies.take(url, response.headers("Set-Cookie"))
         val location = response.header("Location")
         if (response.code in REDIRECTS && location != null && spec.redirect != "manual") {
           val next = url.resolve(location)
@@ -268,17 +267,38 @@ class OrbitWebModule(context: OrbitContext) : OrbitModule(context) {
     }
   }
 
-  private fun cookieHeader(url: String): String? {
-    val uri = runCatching { URI(url) }.getOrNull() ?: return null
-    val found = cookies.get(uri, emptyMap())["Cookie"].orEmpty().filter { it.isNotEmpty() }
-    return if (found.isEmpty()) null else found.joinToString("; ")
-  }
+  /**
+   * Cookies as RFC 6265 keeps them, parsed and matched by OkHttp's `Cookie`:
+   * a `Domain` must domain-match the host that set it and not be a public
+   * suffix, and a cookie without one goes back to that exact host only.
+   * java.net's `CookieManager` took any `Domain` and matched by raw suffix.
+   */
+  internal class CookieJar {
+    private val kept = mutableListOf<Cookie>()
 
-  private fun storeCookies(url: String, response: Response) {
-    val set = response.headers("Set-Cookie")
-    if (set.isEmpty()) return
-    val uri = runCatching { URI(url) }.getOrNull() ?: return
-    cookies.put(uri, mapOf("Set-Cookie" to set))
+    @Synchronized
+    fun take(url: HttpUrl, headers: List<String>) {
+      for (header in headers) {
+        val cookie = Cookie.parse(url, header) ?: continue
+        // A cookie with the same name, domain and path is replaced in place:
+        // it keeps its creation time, which orders cookies of equal paths.
+        val at = kept.indexOfFirst { it.name == cookie.name && it.domain == cookie.domain && it.path == cookie.path }
+        when {
+          cookie.expiresAt <= System.currentTimeMillis() -> if (at >= 0) kept.removeAt(at)
+          at >= 0 -> kept[at] = cookie
+          else -> kept += cookie
+        }
+      }
+    }
+
+    /** The `Cookie` header for `url`: longer paths first, as RFC 6265 asks; null when none matches. */
+    @Synchronized
+    fun header(url: HttpUrl): String? {
+      val now = System.currentTimeMillis()
+      kept.removeAll { it.expiresAt <= now }
+      val found = kept.filter { it.matches(url) }.sortedByDescending { it.path.length }
+      return if (found.isEmpty()) null else found.joinToString("; ") { "${it.name}=${it.value}" }
+    }
   }
 
   private inner class SocketListener(private val id: Int) : WebSocketListener() {
@@ -292,7 +312,7 @@ class OrbitWebModule(context: OrbitContext) : OrbitModule(context) {
     }
 
     override fun onOpen(webSocket: WebSocket, response: Response) {
-      storeCookies(response.request.url.toString(), response)
+      cookies.take(response.request.url, response.headers("Set-Cookie"))
       emit(
         "socketOpen",
         mapOf(

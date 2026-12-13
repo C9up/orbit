@@ -4,6 +4,7 @@ import android.content.ContextWrapper
 import com.c9up.orbit.modules.OrbitContext
 import com.c9up.orbit.modules.OrbitJson
 import com.c9up.orbit.modules.OrbitModules
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -12,6 +13,12 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import okio.Buffer
+import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.ProxySelector
+import java.net.SocketAddress
+import java.net.URI
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import org.junit.After
@@ -32,6 +39,7 @@ class OrbitWebModuleTest {
   /** Another origin: the same routes on another port. */
   private lateinit var other: MockWebServer
   private lateinit var otherBase: String
+  private val proxies: ProxySelector? = ProxySelector.getDefault()
   private val events = LinkedBlockingQueue<Pair<String, Map<String, Any?>>>()
   private var module = 0
   private val methods = mutableMapOf<String, Int>()
@@ -55,7 +63,13 @@ class OrbitWebModuleTest {
       events.put(event to (OrbitJson.decode(payload) as Map<String, Any?>))
     }
     OrbitModules.register("OrbitWeb") { OrbitWebModule(it) }
+    load()
+  }
+
+  /** A new OrbitWeb module, as a new JS runtime gets it. */
+  private fun load() {
     OrbitModules.reset()
+    methods.clear()
     @Suppress("UNCHECKED_CAST")
     val description = OrbitJson.decode(OrbitModules.describe("OrbitWeb")!!) as Map<String, Any?>
     module = (description["id"] as Number).toInt()
@@ -66,12 +80,15 @@ class OrbitWebModuleTest {
   @After
   fun tearDown() {
     OrbitModules.reset()
+    ProxySelector.setDefault(proxies)
     server.shutdown()
     other.shutdown()
   }
 
   private fun route(request: RecordedRequest): MockResponse {
-    val url = request.requestUrl!!
+    // Through a proxy the request line holds the whole URL.
+    val target = request.requestLine.split(' ')[1]
+    val url = if (target.startsWith("/")) request.requestUrl!! else target.toHttpUrl()
     val query = url.encodedQuery ?: ""
     return when (url.encodedPath) {
       "/echo" -> {
@@ -92,6 +109,8 @@ class OrbitWebModuleTest {
       "/redirect" -> MockResponse().setResponseCode(302).addHeader("Location", "/echo?from=redirect")
       "/away" -> MockResponse().setResponseCode(302).addHeader("Location", "$otherBase/back")
       "/back" -> MockResponse().setResponseCode(302).addHeader("Location", "$base/echo?from=back")
+      "/cookie" ->
+        MockResponse().setResponseCode(204).apply { url.queryParameterValues("set").filterNotNull().forEach { addHeader("Set-Cookie", it) } }
       "/see-other" -> MockResponse().setResponseCode(303).addHeader("Location", "$base/echo?from=303")
       "/keep" -> MockResponse().setResponseCode(307).addHeader("Location", "/echo?from=307")
       "/set-cookie" -> MockResponse().setResponseCode(204).addHeader("Set-Cookie", "orbit=1; Path=/")
@@ -258,6 +277,53 @@ class OrbitWebModuleTest {
     val kept = until(41).of("httpComplete")["text"] as String
     assertTrue(kept, kept.contains("Authorization: Bearer s3cret"))
     assertTrue(kept, kept.contains("X-XSRF-TOKEN: xsrf"))
+  }
+
+  /** Every request through `server` as an HTTP proxy, so hosts need no DNS. */
+  private fun throughProxy() {
+    val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress(server.hostName, server.port))
+    ProxySelector.setDefault(
+      object : ProxySelector() {
+        override fun select(uri: URI?): List<Proxy> = listOf(proxy)
+
+        override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: IOException?) {}
+      },
+    )
+    load()
+  }
+
+  private fun cookiesTo(id: Int, url: String): String? {
+    request(id, url)
+    val text = until(id).of("httpComplete")["text"] as String
+    return text.lines().firstOrNull { it.startsWith("Cookie: ") }?.removePrefix("Cookie: ")
+  }
+
+  @Test
+  fun keepsCookiesToTheHostsRfc6265Allows() {
+    throughProxy()
+    // A host sets cookies for another domain, and for a public suffix: refused.
+    request(50, "http://evil.example/cookie?set=session%3Dattacker%3B%20Domain%3Dgood.example&set=wide%3D1%3B%20Domain%3Dexample")
+    until(50)
+    assertNull(cookiesTo(51, "http://good.example/echo"))
+
+    // A host-only cookie goes back to its exact host only.
+    request(52, "http://good.example/cookie?set=session%3Ds3cret%3B%20HttpOnly")
+    until(52)
+    assertEquals("session=s3cret", cookiesTo(53, "http://good.example/echo"))
+    assertNull(cookiesTo(54, "http://notgood.example/echo"))
+    assertNull(cookiesTo(55, "http://sub.good.example/echo"))
+
+    // A Domain cookie goes to the domain and its subdomains, not to look-alikes.
+    request(56, "http://www.good.example/cookie?set=shared%3D1%3B%20Domain%3Dgood.example%3B%20Path%3D%2F")
+    until(56)
+    assertEquals("session=s3cret; shared=1", cookiesTo(57, "http://good.example/echo"))
+    assertEquals("shared=1", cookiesTo(58, "http://sub.good.example/echo"))
+    assertNull(cookiesTo(59, "http://notgood.example/echo"))
+
+    // Max-Age=0 removes it.
+    request(60, "http://good.example/cookie?set=session%3D%3B%20Max-Age%3D0")
+    until(60)
+    assertEquals("shared=1", cookiesTo(61, "http://good.example/echo"))
   }
 
   @Test
