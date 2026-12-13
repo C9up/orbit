@@ -268,9 +268,11 @@ const MAX_EVENT = 2 * MAX_TEXT;
  * connection.
  *
  * An event that outgrows `MAX_EVENT` characters before its end is dropped
- * by design: the connection is ended and reopened after `retry` ms from
- * the last event that ended, so memory stays bounded. A server that
- * replays it will send it, and see it dropped, again.
+ * by design, so memory stays bounded: the connection is ended and reopened
+ * after `retry` ms. When that event's `id:` was read, the stream resumes
+ * after it (the event is given up for good, so a replaying server must not
+ * send it again, or the stream would drop it on every connection);
+ * otherwise from the last event that ended.
  *
  * `Last-Event-ID` is the id of the last event that ended (a blank line), as
  * the standard's last event ID string is: an `id:` whose event the
@@ -416,6 +418,8 @@ export class ServerEventStream {
 				request.abort();
 				reconnect(0);
 			} else if (eventSize + buffer.length > MAX_EVENT) {
+				// Given up for good: resume after it when its id is known.
+				this.#lastEventId = id;
 				this.#request = null;
 				request.abort();
 				reconnect(this.#retry);

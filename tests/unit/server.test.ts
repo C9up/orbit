@@ -374,7 +374,7 @@ describe("ServerEventStream", () => {
 		stream.close();
 	});
 
-	it("drops an event that never ends, and reconnects from the last one that did", () => {
+	it("drops an event with no id that never ends, and reconnects from the last one that did", () => {
 		vi.useFakeTimers();
 		FakeXhr.all = [];
 		vi.stubGlobal("XMLHttpRequest", FakeXhr);
@@ -382,7 +382,7 @@ describe("ServerEventStream", () => {
 		const seen = record(stream, "error", "message");
 		const first = latest();
 		first.answer();
-		first.chunk("retry: 100\nid: 7\ndata: a\n\nid: 8\n");
+		first.chunk("retry: 100\nid: 7\ndata: a\n\n");
 		const line = `data: ${"x".repeat(1 << 16)}\n`;
 		while (!first.aborted) {
 			expect(first.responseText.length).toBeLessThan(
@@ -412,6 +412,41 @@ describe("ServerEventStream", () => {
 		}
 		vi.advanceTimersByTime(100);
 		expect(latest().headers["last-event-id"]).toBe("7");
+		stream.close();
+	});
+
+	it("resumes after a dropped oversized event whose id it read, so a replaying server moves on", () => {
+		vi.useFakeTimers();
+		FakeXhr.all = [];
+		vi.stubGlobal("XMLHttpRequest", FakeXhr);
+		const stream = new ServerEventStream(`${SERVER}/events`);
+		const seen = record(stream, "error", "message");
+		const line = `data: ${"x".repeat(1 << 16)}\n`;
+		// A replaying server: event 7, then event 8 of 3 MiB, then event 9.
+		const serve = (xhr: FakeXhr) => {
+			const after = xhr.headers["last-event-id"] ?? "";
+			xhr.answer();
+			if (after === "") xhr.chunk("retry: 100\nid: 7\ndata: a\n\n");
+			if (after === "" || after === "7") {
+				xhr.chunk("id: 8\n");
+				for (let i = 0; i < 48 && !xhr.aborted; i++) xhr.chunk(line);
+				if (xhr.aborted) return;
+				xhr.chunk("\n");
+			}
+			xhr.chunk("id: 9\ndata: c\n\n");
+		};
+		serve(latest());
+		expect(latest().aborted).toBe(true);
+		vi.advanceTimersByTime(100);
+		expect(FakeXhr.all).toHaveLength(2);
+		expect(latest().headers["last-event-id"]).toBe("8");
+		serve(latest());
+		expect(latest().aborted).toBe(false);
+		expect(seen).toEqual([
+			["message", "a"],
+			["error", undefined],
+			["message", "c"],
+		]);
 		stream.close();
 	});
 
