@@ -20,8 +20,26 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-/** A CSS box shadow, in px: offset, blur radius (CSS's, twice the Gaussian's sigma), spread, colour. */
-class Shadow(val dx: Float, val dy: Float, val blur: Float, val spread: Float, val color: Int)
+/**
+ * A CSS box shadow, in px: offset, blur radius (CSS's, twice the Gaussian's
+ * sigma), spread, colour. Its numbers can come from data: one that is not
+ * finite reads as 0, and the blur and spread are kept within
+ * [Shadow.MAX_PX], what a view can show, since the shadow's bitmap grows
+ * with their square (bug 034).
+ */
+class Shadow(dx: Float, dy: Float, blur: Float, spread: Float, val color: Int) {
+  val dx = finite(dx)
+  val dy = finite(dy)
+  val blur = finite(blur).coerceIn(0f, MAX_PX)
+  val spread = finite(spread).coerceIn(-MAX_PX, MAX_PX)
+
+  companion object {
+    /** The widest blur or spread drawn, in px: a few screens of fade at most. */
+    const val MAX_PX = 1000f
+
+    private fun finite(value: Float) = if (value.isFinite()) value else 0f
+  }
+}
 
 /**
  * What orbit's views draw beyond their box, on the hardware canvas:
@@ -229,7 +247,7 @@ object OrbitEffects {
       paint.maskFilter = null
       canvas.drawRoundRect(left, top, right, bottom, r, r, paint)
     } else if (!drawSprite(canvas, sprite(r, sigma), left, top, right, bottom)) {
-      // Too small for nine slices: blurred directly.
+      // Too small for nine slices, or a bitmap too large: blurred directly.
       paint.maskFilter = blurs.getOrPut(sigma) { BlurMaskFilter(skiaRadius(sigma), BlurMaskFilter.Blur.NORMAL) }
       canvas.drawRoundRect(left, top, right, bottom, r, r, paint)
       paint.maskFilter = null
@@ -257,7 +275,10 @@ object OrbitEffects {
   private val src = Rect()
   private val dst = RectF()
 
-  private fun sprite(radius: Float, sigma: Float): Sprite {
+  /** The widest sprite bitmap (4 MB of alpha); a larger shadow is blurred per draw. */
+  private const val MAX_SPRITE_SIDE = 2048
+
+  private fun sprite(radius: Float, sigma: Float): Sprite? {
     // A blurred shape needs little resolution: a few pixels of sigma.
     val scale = min(1f, max(0.25f, 4f / sigma))
     val key = "${(radius * scale).roundToInt()}:${(sigma * scale * 10f).roundToInt()}:$scale"
@@ -267,6 +288,7 @@ object OrbitEffects {
     val r = (radius * scale).roundToInt()
     val corner = 2 * reach + r
     val side = 2 * corner + 1
+    if (side > MAX_SPRITE_SIDE) return null
     val bitmap = Bitmap.createBitmap(side, side, Bitmap.Config.ALPHA_8)
     spritePaint.maskFilter = BlurMaskFilter(skiaRadius(sigmaPx), BlurMaskFilter.Blur.NORMAL)
     Canvas(bitmap).drawRoundRect(
@@ -276,8 +298,9 @@ object OrbitEffects {
     return Sprite(bitmap, scale, corner, reach).also { sprites[key] = it }
   }
 
-  /** Nine slices of `sprite` around the shape [left, top, right, bottom]; false when it is too small. */
-  private fun drawSprite(canvas: Canvas, sprite: Sprite, left: Float, top: Float, right: Float, bottom: Float): Boolean {
+  /** Nine slices of `sprite` around the shape [left, top, right, bottom]; false without one or when it is too small. */
+  private fun drawSprite(canvas: Canvas, sprite: Sprite?, left: Float, top: Float, right: Float, bottom: Float): Boolean {
+    if (sprite == null) return false
     val k = sprite.scale
     val reach = sprite.reach / k
     val corner = sprite.corner / k
