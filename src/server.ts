@@ -251,10 +251,16 @@ const MAX_TEXT = 1 << 20;
  * reconnect), as `EventSource` does.
  *
  * Unlike `EventSource`, a connection that has carried `MAX_TEXT` characters
- * is ended at the next event boundary (or, mid-event, at twice that) and
- * reopened at once with `Last-Event-ID`, dispatching `error` as a drop does:
- * the XHR keeps every character it received, so a stream open for hours
- * would otherwise grow without end.
+ * is ended at the next event boundary and reopened at once with
+ * `Last-Event-ID`, dispatching `error` as a drop does: the XHR keeps every
+ * character it received, so a stream open for hours would otherwise grow
+ * without end. It is never cut mid-event, so no event is lost to the cut,
+ * and an event larger than the bound is still delivered whole.
+ *
+ * `Last-Event-ID` is the id of the last event that ended (a blank line), as
+ * the standard's last event ID string is: an `id:` whose event the
+ * connection lost before its end is not sent, so a server that replays from
+ * it sends that event again.
  */
 export class ServerEventStream {
 	static readonly CONNECTING = 0;
@@ -314,10 +320,14 @@ export class ServerEventStream {
 		let buffer = "";
 		let type = "";
 		let data: string[] = [];
+		// The id of the event being read: the stream's own moves to it only
+		// when that event ends.
+		let id = this.#lastEventId;
 		let checked = false;
 
 		const line = (text: string): void => {
 			if (text === "") {
+				this.#lastEventId = id;
 				if (data.length > 0) {
 					this.#dispatch({
 						type: type === "" ? "message" : type,
@@ -336,8 +346,7 @@ export class ServerEventStream {
 			if (value.startsWith(" ")) value = value.slice(1);
 			if (field === "event") type = value;
 			else if (field === "data") data.push(value);
-			else if (field === "id" && !value.includes("\0"))
-				this.#lastEventId = value;
+			else if (field === "id" && !value.includes("\0")) id = value;
 			else if (field === "retry" && /^\d+$/.test(value))
 				this.#retry = Number(value);
 		};
@@ -376,8 +385,15 @@ export class ServerEventStream {
 			for (const part of parts) line(part);
 			// A listener may have closed the stream.
 			if (this.#request !== request || read < MAX_TEXT) return;
-			const between = buffer === "" && type === "" && data.length === 0;
-			if (!between && read < 2 * MAX_TEXT) return;
+			// Only between events: what is cut off mid-event is lost on a
+			// server that does not replay, and an event larger than the bound
+			// would be cut off again on every new connection.
+			const between =
+				buffer === "" &&
+				type === "" &&
+				data.length === 0 &&
+				id === this.#lastEventId;
+			if (!between) return;
 			this.#request = null;
 			request.abort();
 			reconnect(0);

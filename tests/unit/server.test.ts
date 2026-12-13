@@ -298,18 +298,57 @@ describe("ServerEventStream", () => {
 		stream.close();
 	});
 
-	it("ends a connection whose single event outgrows twice the bound", () => {
+	it("keeps a connection until its event ends, however large, and delivers it", () => {
 		vi.useFakeTimers();
 		FakeXhr.all = [];
 		vi.stubGlobal("XMLHttpRequest", FakeXhr);
 		const stream = new ServerEventStream(`${SERVER}/events`);
 		const seen = record(stream, "error", "message");
+		const first = latest();
+		first.answer();
+		first.chunk("id: 7\ndata: a\n\n");
+		// A comment brings the connection just under twice the bound, then
+		// event 8 starts and its data line crosses it, with no blank line yet.
+		const comment = `:${"x".repeat(2 * (1 << 20) - first.responseText.length - 40)}\n`;
+		first.chunk(`${comment}id: 8\ndata: par`);
+		expect(first.responseText.length).toBeLessThan(2 * (1 << 20));
+		first.chunk(`tial${"y".repeat(40)}\n`);
+		expect(first.responseText.length).toBeGreaterThan(2 * (1 << 20));
+		vi.advanceTimersByTime(0);
+		expect(first.aborted).toBe(false);
+		expect(FakeXhr.all).toHaveLength(1);
+		first.chunk("\n");
+		expect(seen).toEqual([
+			["message", "a"],
+			["message", `partial${"y".repeat(40)}`],
+			["error", undefined],
+		]);
+		expect(first.aborted).toBe(true);
+		vi.advanceTimersByTime(0);
+		expect(FakeXhr.all).toHaveLength(2);
+		expect(latest().headers["last-event-id"]).toBe("8");
+		stream.close();
+	});
+
+	it("sends the id of the last event that ended, not of one cut off", () => {
+		vi.useFakeTimers();
+		FakeXhr.all = [];
+		vi.stubGlobal("XMLHttpRequest", FakeXhr);
+		const stream = new ServerEventStream(`${SERVER}/events`);
+		const seen = record(stream, "message");
 		latest().answer();
-		latest().chunk(`data: ${"x".repeat(1 << 20)}\n`);
-		expect(latest().aborted).toBe(false);
-		latest().chunk(`data: ${"x".repeat(1 << 20)}\n`);
-		expect(latest().aborted).toBe(true);
-		expect(seen).toEqual([["error", undefined]]);
+		latest().chunk("retry: 0\nid: 7\ndata: a\n\nid: 8\ndata: b\n");
+		latest().end();
+		vi.advanceTimersByTime(0);
+		expect(FakeXhr.all).toHaveLength(2);
+		expect(latest().headers["last-event-id"]).toBe("7");
+		// An id with no data still moves the cursor once its event ends.
+		latest().answer();
+		latest().chunk("id: 9\n\n");
+		latest().end();
+		vi.advanceTimersByTime(0);
+		expect(latest().headers["last-event-id"]).toBe("9");
+		expect(seen).toEqual([["message", "a"]]);
 		stream.close();
 	});
 
