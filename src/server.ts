@@ -141,7 +141,11 @@ export function connectServer(
 			headers,
 			credentials: "include",
 		});
-		token = xsrfFrom(response) ?? token;
+		// A redirect may end on another origin: the token it sets is not the
+		// server's, and would go back to the server on the next mutation.
+		if (response.url === "" || new URL(response.url).origin === origin) {
+			token = xsrfFrom(response) ?? token;
+		}
 		return response;
 	};
 

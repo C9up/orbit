@@ -135,6 +135,28 @@ describe("connectServer", () => {
 		);
 	});
 
+	it("takes no XSRF token from an answer a redirect brought from another origin", async () => {
+		let from = `${SERVER}/`;
+		let set = "XSRF-TOKEN=own";
+		vi.stubGlobal(
+			"fetch",
+			vi.fn(async () => {
+				const response = new Response(null, {
+					headers: { "set-cookie": `${set}; Path=/` },
+				});
+				Object.defineProperty(response, "url", { value: from });
+				return response;
+			}),
+		);
+		const server = connectServer(SERVER);
+		await server.fetch("/");
+		expect(server.xsrf()).toBe("own");
+		from = "https://evil.example/landing";
+		set = "XSRF-TOKEN=attacker";
+		await server.fetch("/moved");
+		expect(server.xsrf()).toBe("own");
+	});
+
 	it("answers nothing for a 204, and throws on an empty failure", async () => {
 		let status = 204;
 		vi.stubGlobal(

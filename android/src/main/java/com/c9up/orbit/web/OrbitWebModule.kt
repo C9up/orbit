@@ -23,6 +23,7 @@ import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
 import okhttp3.Call
 import okhttp3.Headers
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -51,8 +52,9 @@ import okio.source
  *
  * Redirects are followed here rather than by OkHttp, as a browser does: a
  * 303, or a 301/302 answering a POST, goes on as a GET without a body, and
- * `redirect: "error" | "manual"` stops at the first one. One cookie jar, in
- * memory, serves every request that sends `credentials`.
+ * `redirect: "error" | "manual"` stops at the first one. A hop to another
+ * origin leaves the credentials JS set behind. One cookie jar, in memory,
+ * serves every request that sends `credentials`.
  */
 class OrbitWebModule(context: OrbitContext) : OrbitModule(context) {
   private val client: OkHttpClient =
@@ -152,10 +154,11 @@ class OrbitWebModule(context: OrbitContext) : OrbitModule(context) {
     var method = spec.method
     var body = spec.body
     var redirected = false
+    var sent = spec.headers
     for (hop in 0..20) {
       val builder = Request.Builder().url(url)
       val headers = Headers.Builder()
-      for ((name, value) in spec.headers) {
+      for ((name, value) in sent) {
         // OkHttp sets these from the body and the connection.
         if (body == null && name.equals("content-type", ignoreCase = true)) continue
         if (name.equals("content-length", ignoreCase = true)) continue
@@ -186,6 +189,9 @@ class OrbitWebModule(context: OrbitContext) : OrbitModule(context) {
             method = if (method == "HEAD") "HEAD" else "GET"
             body = null
           }
+          // Fetch drops Authorization when a redirect leaves the origin; the
+          // other credentials go too, and once gone they stay gone.
+          if (!sameOrigin(url, next)) sent = sent.filterNot { it.first.lowercase() in CREDENTIALS }
           url = next
           redirected = true
           return@use
@@ -414,6 +420,15 @@ class OrbitWebModule(context: OrbitContext) : OrbitModule(context) {
 
     /** Methods Fetch and XHR refuse. */
     private val FORBIDDEN_METHODS = setOf("CONNECT", "TRACE", "TRACK")
+
+    /**
+     * Headers a redirect to another origin drops: Fetch's Authorization, the
+     * cookies and proxy credentials an app can set where a page cannot, and
+     * the CSRF tokens AdonisJS's Shield reads.
+     */
+    private val CREDENTIALS = setOf("authorization", "proxy-authorization", "cookie", "x-xsrf-token", "x-csrf-token")
+
+    private fun sameOrigin(a: HttpUrl, b: HttpUrl): Boolean = a.scheme == b.scheme && a.host == b.host && a.port == b.port
 
     /** Methods OkHttp refuses without a body: they get an empty one. */
     private val NEEDS_BODY = setOf("POST", "PUT", "PATCH", "PROPPATCH", "REPORT")

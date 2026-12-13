@@ -29,6 +29,9 @@ import org.junit.Test
 class OrbitWebModuleTest {
   private lateinit var server: MockWebServer
   private lateinit var base: String
+  /** Another origin: the same routes on another port. */
+  private lateinit var other: MockWebServer
+  private lateinit var otherBase: String
   private val events = LinkedBlockingQueue<Pair<String, Map<String, Any?>>>()
   private var module = 0
   private val methods = mutableMapOf<String, Int>()
@@ -42,6 +45,10 @@ class OrbitWebModuleTest {
       }
     server.start()
     base = server.url("/").toString().trimEnd('/')
+    other = MockWebServer()
+    other.dispatcher = server.dispatcher
+    other.start()
+    otherBase = other.url("/").toString().trimEnd('/')
     OrbitModules.context = OrbitContext(ContextWrapper(null))
     OrbitModules.emitter = { _, event, payload ->
       @Suppress("UNCHECKED_CAST")
@@ -60,6 +67,7 @@ class OrbitWebModuleTest {
   fun tearDown() {
     OrbitModules.reset()
     server.shutdown()
+    other.shutdown()
   }
 
   private fun route(request: RecordedRequest): MockResponse {
@@ -82,6 +90,8 @@ class OrbitWebModuleTest {
           .setBody(Buffer().write(byteArrayOf('a'.code.toByte(), 0xc3.toByte(), 0xa9.toByte(), 'b'.code.toByte())))
           .throttleBody(2, 100, TimeUnit.MILLISECONDS)
       "/redirect" -> MockResponse().setResponseCode(302).addHeader("Location", "/echo?from=redirect")
+      "/away" -> MockResponse().setResponseCode(302).addHeader("Location", "$otherBase/back")
+      "/back" -> MockResponse().setResponseCode(302).addHeader("Location", "$base/echo?from=back")
       "/see-other" -> MockResponse().setResponseCode(303).addHeader("Location", "$base/echo?from=303")
       "/keep" -> MockResponse().setResponseCode(307).addHeader("Location", "/echo?from=307")
       "/set-cookie" -> MockResponse().setResponseCode(204).addHeader("Set-Cookie", "orbit=1; Path=/")
@@ -223,6 +233,31 @@ class OrbitWebModuleTest {
     assertTrue((until(13).of("httpComplete")["text"] as String).contains("Cookie: orbit=1"))
     request(14, "$base/echo", "credentials" to false)
     assertFalse((until(14).of("httpComplete")["text"] as String).contains("Cookie:"))
+  }
+
+  @Test
+  fun leavesCredentialsBehindOnARedirectToAnotherOrigin() {
+    val credentials =
+      listOf(
+        listOf("Authorization", "Bearer s3cret"),
+        listOf("Proxy-Authorization", "Basic cDpx"),
+        listOf("Cookie", "session=s3cret"),
+        listOf("X-XSRF-TOKEN", "xsrf"),
+        listOf("X-CSRF-TOKEN", "csrf"),
+      )
+    val headers = credentials + listOf(listOf("Accept", "text/plain"))
+    // Here, to the other origin, and back: once dropped, they stay dropped.
+    request(40, "$base/away", "headers" to headers, "credentials" to false)
+    val away = until(40)
+    assertEquals("$base/echo?from=back", away.of("httpResponse")["url"])
+    val sent = away.of("httpComplete")["text"] as String
+    for ((name) in credentials) assertFalse(sent, sent.contains("\n$name:", ignoreCase = true))
+    assertTrue(sent, sent.contains("Accept: text/plain"))
+
+    request(41, "$base/redirect", "headers" to headers, "credentials" to false)
+    val kept = until(41).of("httpComplete")["text"] as String
+    assertTrue(kept, kept.contains("Authorization: Bearer s3cret"))
+    assertTrue(kept, kept.contains("X-XSRF-TOKEN: xsrf"))
   }
 
   @Test
