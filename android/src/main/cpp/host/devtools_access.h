@@ -11,6 +11,7 @@
 
 #pragma once
 
+#include <optional>
 #include <string>
 
 namespace orbit::devtools {
@@ -22,23 +23,40 @@ inline std::string lowerAscii(std::string s) {
   return s;
 }
 
-// True when `host` (a Host header, port included or not) names this machine's
-// loopback: localhost, 127.0.0.1 or [::1]. An empty Host (a tool speaking
-// HTTP/1.0) is let through, as Node does: a browser always sends one.
-inline bool loopbackHost(const std::string& host) {
-  if (host.empty()) return true;
-  std::string name = lowerAscii(host);
-  if (name.front() == '[') {
-    size_t close = name.find(']');
-    if (close == std::string::npos) return false;
-    std::string rest = name.substr(close + 1);
-    if (!rest.empty() && rest.front() != ':') return false;
-    name = name.substr(0, close + 1);
+// The authority `host` (a Host header) names when it is this machine's
+// loopback: localhost, 127.0.0.1 or [::1], then nothing or `:` and a port of
+// 1 to 65535 in decimal digits (RFC 3986, section 3.2.3). It comes back
+// rebuilt from what was checked, lower case and the port without leading
+// zeros, so what a caller writes in a response is never the raw header.
+// An empty Host (a tool speaking HTTP/1.0) gives an empty authority, as Node
+// lets it through: a browser always sends one. Anything else gives nothing.
+inline std::optional<std::string> loopbackAuthority(const std::string& host) {
+  if (host.empty()) return std::string();
+  std::string text = lowerAscii(host);
+  std::string name;
+  size_t rest;
+  if (text.front() == '[') {
+    size_t close = text.find(']');
+    if (close == std::string::npos) return std::nullopt;
+    name = text.substr(0, close + 1);
+    rest = close + 1;
   } else {
-    size_t colon = name.find(':');
-    if (colon != std::string::npos) name = name.substr(0, colon);
+    rest = text.find(':');
+    if (rest == std::string::npos) rest = text.size();
+    name = text.substr(0, rest);
   }
-  return name == "localhost" || name == "127.0.0.1" || name == "[::1]";
+  if (name != "localhost" && name != "127.0.0.1" && name != "[::1]") return std::nullopt;
+  if (rest == text.size()) return name;
+  if (text[rest] != ':') return std::nullopt;
+  std::string digits = text.substr(rest + 1);
+  if (digits.empty() || digits.size() > 5) return std::nullopt;
+  long port = 0;
+  for (char c : digits) {
+    if (c < '0' || c > '9') return std::nullopt;
+    port = port * 10 + (c - '0');
+  }
+  if (port < 1 || port > 65535) return std::nullopt;
+  return name + ":" + std::to_string(port);
 }
 
 // True when `origin` (an Origin header) is DevTools' own or absent: a web

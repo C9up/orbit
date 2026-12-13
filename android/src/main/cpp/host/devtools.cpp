@@ -37,6 +37,7 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -257,8 +258,9 @@ void respond(Connection& c, const char* status, const std::string& body) {
           "Content-Length: " + std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
 }
 
-std::string targets(const std::string& host) {
-  std::string at = host.empty() ? "localhost:9229" : host;
+// `authority` is what loopbackAuthority() rebuilt from the Host header.
+std::string targets(const std::string& authority) {
+  std::string at = authority.empty() ? "localhost:9229" : authority;
   return "[{\"id\":\"orbit\",\"type\":\"node\",\"title\":\"" + gProcess +
          "\",\"description\":\"orbit (Hermes)\",\"url\":\"index.bundle\",\"faviconUrl\":\"\"," +
          "\"webSocketDebuggerUrl\":\"ws://" + at + "/orbit\"," +
@@ -338,8 +340,8 @@ void serve(int client) {
   path = path.substr(0, path.find('?'));
   // A web page in the developer's browser reaches the forwarded port too:
   // only DevTools' own origin, on a loopback name, gets in (bug 032).
-  std::string host = header(head, "host");
-  if (!orbit::devtools::loopbackHost(host) || !orbit::devtools::devtoolsOrigin(header(head, "origin"))) {
+  std::optional<std::string> authority = orbit::devtools::loopbackAuthority(header(head, "host"));
+  if (!authority || !orbit::devtools::devtoolsOrigin(header(head, "origin"))) {
     __android_log_print(ANDROID_LOG_WARN, kTag, "debugger refused a request from a web page");
     respond(*c, "403 Forbidden", "{}");
     return;
@@ -354,7 +356,7 @@ void serve(int client) {
     session(c);
     __android_log_print(ANDROID_LOG_INFO, kTag, "debugger detached");
   } else if (path == "/json" || path == "/json/list") {
-    respond(*c, "200 OK", targets(host));
+    respond(*c, "200 OK", targets(*authority));
   } else if (path == "/json/version") {
     respond(*c, "200 OK", "{\"Browser\":\"orbit/Hermes\",\"Protocol-Version\":\"1.3\"}");
   } else {
