@@ -279,7 +279,7 @@ class OrbitWebModule(context: OrbitContext) : OrbitModule(context) {
     @Synchronized
     fun take(url: HttpUrl, headers: List<String>) {
       for (header in headers) {
-        val cookie = Cookie.parse(url, header) ?: continue
+        val cookie = scoped(url, Cookie.parse(url, header) ?: continue)
         // A cookie with the same name, domain and path is replaced in place:
         // it keeps its creation time, which orders cookies of equal paths.
         val at = kept.indexOfFirst { it.name == cookie.name && it.domain == cookie.domain && it.path == cookie.path }
@@ -289,6 +289,27 @@ class OrbitWebModule(context: OrbitContext) : OrbitModule(context) {
           else -> kept += cookie
         }
       }
+    }
+
+    /**
+     * RFC 6265 5.3 step 5: a `Domain` that is a public suffix is refused,
+     * unless it is the very host that set it, and then the cookie is
+     * host-only. OkHttp refuses the first case but keeps the second as a
+     * Domain cookie, which `co.uk` would then send to every `*.co.uk`.
+     */
+    private fun scoped(url: HttpUrl, cookie: Cookie): Cookie {
+      if (cookie.hostOnly || cookie.domain != url.host || url.topPrivateDomain() != null) return cookie
+      return Cookie.Builder()
+        .name(cookie.name)
+        .value(cookie.value)
+        .hostOnlyDomain(cookie.domain)
+        .path(cookie.path)
+        .expiresAt(cookie.expiresAt)
+        .apply {
+          if (cookie.secure) secure()
+          if (cookie.httpOnly) httpOnly()
+        }
+        .build()
     }
 
     /** The `Cookie` header for `url`: longer paths first, as RFC 6265 asks; null when none matches. */

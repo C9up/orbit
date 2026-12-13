@@ -327,6 +327,17 @@ class OrbitWebModuleTest {
   }
 
   @Test
+  fun keepsAPublicSuffixCookieToTheHostThatSetIt() {
+    throughProxy()
+    // co.uk sets a cookie for Domain=co.uk, its own host and a public suffix:
+    // RFC 6265 5.3 step 5 makes it host-only, so no other *.co.uk gets it.
+    request(70, "http://co.uk/cookie?set=test%3Dmarker%3B%20Domain%3Dco.uk%3B%20Path%3D%2F")
+    until(70)
+    assertNull(cookiesTo(71, "http://merchant.co.uk/echo"))
+    assertEquals("test=marker", cookiesTo(72, "http://co.uk/echo"))
+  }
+
+  @Test
   fun refusesAMethodOrAHeaderThatWouldAddLines() {
     request(70, "$base/echo", "method" to "GET / HTTP/1.1\r\nHost: evil\r\nX: y")
     assertEquals("Invalid HTTP method", until(70).of("httpError")["message"])
