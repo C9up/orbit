@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -151,9 +152,8 @@ uint64_t measureText(const uint8_t* spans, size_t len, float maxWidth) {
   TraceSection section("orbit.measure");
   JNIEnv* env = orbit::jni::env();
   jlong packed = 0;
-  jbyteArray bytes = env->NewByteArray(static_cast<jsize>(len));
+  jbyteArray bytes = orbit::jni::bytes(env, spans, len);
   if (bytes != nullptr) {
-    env->SetByteArrayRegion(bytes, 0, static_cast<jsize>(len), reinterpret_cast<const jbyte*>(spans));
     packed = env->CallStaticLongMethod(gHostClass, gMeasure, bytes, static_cast<jfloat>(maxWidth));
     env->DeleteLocalRef(bytes);
   }
@@ -218,9 +218,8 @@ jsi::Value commit(jsi::Runtime& rt, const jsi::Value* a, size_t n) {
   std::string applyError;
   if (code == 0 && mountOps.len > 0 && gHostClass != nullptr) {
     JNIEnv* env = orbit::jni::env();
-    jbyteArray bytes = env->NewByteArray(static_cast<jsize>(mountOps.len));
+    jbyteArray bytes = orbit::jni::bytes(env, mountOps.ptr, mountOps.len);
     if (bytes != nullptr) {
-      env->SetByteArrayRegion(bytes, 0, static_cast<jsize>(mountOps.len), reinterpret_cast<const jbyte*>(mountOps.ptr));
       env->CallStaticVoidMethod(gHostClass, gApply, bytes);
       env->DeleteLocalRef(bytes);
     }
@@ -283,10 +282,8 @@ jsi::Value imageBytes(jsi::Runtime& rt, const jsi::Value* a, size_t n) {
     return jsi::Value::undefined();
   }
   JNIEnv* env = orbit::jni::env();
-  jbyteArray array = env->NewByteArray(static_cast<jsize>(length));
+  jbyteArray array = orbit::jni::bytes(env, buffer->data(rt) + offset, length);
   if (array != nullptr) {
-    env->SetByteArrayRegion(
-        array, 0, static_cast<jsize>(length), reinterpret_cast<const jbyte*>(buffer->data(rt) + offset));
     env->CallStaticVoidMethod(gHostClass, gImageBytes, static_cast<jint>(a[0].asNumber()), array);
     env->DeleteLocalRef(array);
   }
@@ -428,11 +425,9 @@ const Entry kMethods[] = {
     {"motionBindScroll", 2, motionBindScroll},
 };
 
+// UI thread: null with the exception pending, which Java throws on return.
 jbyteArray toBytes(JNIEnv* env, OrbitBuf buf) {
-  jbyteArray result = env->NewByteArray(static_cast<jsize>(buf.len));
-  if (buf.len > 0) {
-    env->SetByteArrayRegion(result, 0, static_cast<jsize>(buf.len), reinterpret_cast<const jbyte*>(buf.ptr));
-  }
+  jbyteArray result = orbit::jni::bytes(env, buf.ptr, buf.len);
   orbit_buf_free(buf);
   return result;
 }
@@ -478,44 +473,6 @@ JNIEnv* env() {
   return env;
 }
 
-std::string string(JNIEnv* env, jstring s) {
-  if (s == nullptr) {
-    return {};
-  }
-  // Java's own "modified UTF-8" (GetStringUTFChars) splits a character
-  // outside the BMP (an emoji) into two surrogates: read UTF-16 instead.
-  jsize length = env->GetStringLength(s);
-  const jchar* units = env->GetStringChars(s, nullptr);
-  std::string out;
-  out.reserve(static_cast<size_t>(length));
-  for (jsize i = 0; i < length; i++) {
-    uint32_t c = units[i];
-    if (c >= 0xD800 && c <= 0xDBFF && i + 1 < length && units[i + 1] >= 0xDC00 && units[i + 1] <= 0xDFFF) {
-      c = 0x10000 + ((c - 0xD800) << 10) + (units[i + 1] - 0xDC00);
-      i++;
-    } else if (c >= 0xD800 && c <= 0xDFFF) {
-      c = 0xFFFD;
-    }
-    if (c < 0x80) {
-      out.push_back(static_cast<char>(c));
-    } else if (c < 0x800) {
-      out.push_back(static_cast<char>(0xC0 | (c >> 6)));
-      out.push_back(static_cast<char>(0x80 | (c & 0x3F)));
-    } else if (c < 0x10000) {
-      out.push_back(static_cast<char>(0xE0 | (c >> 12)));
-      out.push_back(static_cast<char>(0x80 | ((c >> 6) & 0x3F)));
-      out.push_back(static_cast<char>(0x80 | (c & 0x3F)));
-    } else {
-      out.push_back(static_cast<char>(0xF0 | (c >> 18)));
-      out.push_back(static_cast<char>(0x80 | ((c >> 12) & 0x3F)));
-      out.push_back(static_cast<char>(0x80 | ((c >> 6) & 0x3F)));
-      out.push_back(static_cast<char>(0x80 | (c & 0x3F)));
-    }
-  }
-  env->ReleaseStringChars(s, units);
-  return out;
-}
-
 jstring make(JNIEnv* env, const std::string& utf8) {
   std::u16string units;
   units.reserve(utf8.size());
@@ -549,21 +506,6 @@ jstring make(JNIEnv* env, const std::string& utf8) {
     }
   }
   return env->NewString(reinterpret_cast<const jchar*>(units.data()), static_cast<jsize>(units.size()));
-}
-
-std::string takeException(JNIEnv* env) {
-  jthrowable error = env->ExceptionOccurred();
-  if (error == nullptr) {
-    return {};
-  }
-  env->ExceptionClear();
-  jclass object = env->FindClass("java/lang/Object");
-  jmethodID toString = env->GetMethodID(object, "toString", "()Ljava/lang/String;");
-  auto text = static_cast<jstring>(env->CallObjectMethod(error, toString));
-  std::string out = env->ExceptionCheck() ? (env->ExceptionClear(), std::string("a Java exception")) : string(env, text);
-  env->DeleteLocalRef(object);
-  env->DeleteLocalRef(error);
-  return out;
 }
 
 } // namespace jni
@@ -635,18 +577,19 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_c9up_orbit_OrbitHost_nativeTick
   jsize count = env->GetArrayLength(scrollTags);
   std::vector<int32_t> tags(count);
   std::vector<float> ys(count);
+  // A failed copy leaves its exception pending, which Java throws on return:
+  // no JNI call after it.
   if (count > 0) {
     env->GetIntArrayRegion(scrollTags, 0, count, reinterpret_cast<jint*>(tags.data()));
+    if (env->ExceptionCheck()) return nullptr;
     env->GetFloatArrayRegion(scrollY, 0, count, ys.data());
+    if (env->ExceptionCheck()) return nullptr;
   }
   OrbitBuf out{};
   int32_t active = orbit_motion_tick(nowNs, tags.data(), ys.data(), static_cast<size_t>(count), &out);
-  jbyteArray result = env->NewByteArray(static_cast<jsize>(out.len + 1));
-  jbyte flag = static_cast<jbyte>(active);
-  env->SetByteArrayRegion(result, 0, 1, &flag);
-  if (out.len > 0) {
-    env->SetByteArrayRegion(result, 1, static_cast<jsize>(out.len), reinterpret_cast<const jbyte*>(out.ptr));
-  }
+  std::vector<uint8_t> records(out.len + 1);
+  records[0] = static_cast<uint8_t>(active);
+  if (out.len > 0) std::memcpy(records.data() + 1, out.ptr, out.len);
   orbit_buf_free(out);
-  return result;
+  return orbit::jni::bytes(env, records.data(), records.size());
 }

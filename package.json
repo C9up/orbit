@@ -56,7 +56,7 @@
     "build": "tsc -p tsconfig.build.json",
     "test": "vitest run",
     "test:rust": "cargo test --manifest-path crates/orbit-host/Cargo.toml",
-    "test:cpp": "mkdir -p android/build && c++ -std=c++17 -Wall -Wextra -Werror -o android/build/devtools_access_test android/src/test/cpp/devtools_access_test.cpp && android/build/devtools_access_test",
+    "test:cpp": "mkdir -p android/build && c++ -std=c++17 -Wall -Wextra -Werror -o android/build/devtools_access_test android/src/test/cpp/devtools_access_test.cpp && android/build/devtools_access_test && c++ -std=c++17 -Wall -Wextra -Werror -I\"$JAVA_HOME/include\" -I\"$JAVA_HOME/include/linux\" -o android/build/orbit_jni_test android/src/test/cpp/orbit_jni_test.cpp && android/build/orbit_jni_test",
     "lint": "biome check src/ tests/",
     "test:coverage": "vitest run --coverage",
     "typecheck": "tsc --noEmit -p ."
