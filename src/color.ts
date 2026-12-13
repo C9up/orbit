@@ -27,8 +27,9 @@ function parse(css: string): number {
 	const value = css.trim().toLowerCase();
 	if (value === "transparent") return 0;
 	if (value.startsWith("#")) return fromHex(value.slice(1), css);
-	const fn = /^rgba?\(\s*([^)]+)\)$/.exec(value);
-	if (fn) return fromRgb(fn[1] ?? "", css);
+	// No `\s*` before the group: next to `[^)]+` it backtracks quadratically.
+	const fn = /^rgba?\(([^)]*)\)$/.exec(value);
+	if (fn) return fromRgb((fn[1] ?? "").trim(), css);
 	throw new E_ORBIT_INVALID_COLOR([css]);
 }
 

@@ -108,8 +108,12 @@ let relatedRules = new Map<string, Indexed[]>();
 let known = new Set<string>();
 let properties: StyleTable["properties"] = {};
 
-/** Classes an element asked for that the app's stylesheet does not have. */
+/**
+ * Classes an element asked for that the app's stylesheet does not have: the
+ * first ones met, up to `UNKNOWN_LIMIT` (class names can come from data).
+ */
 export const unknownClasses = new Set<string>();
+const UNKNOWN_LIMIT = 1024;
 
 /** The scheme `dark:` and the theme's dark values follow. */
 export const colorScheme: Signal<"light" | "dark"> = signal<"light" | "dark">(
@@ -281,7 +285,8 @@ function hits(el: StyledElement): Hit[] {
 	for (const cls of el.classes()) {
 		const list = selfRules.get(cls);
 		if (!list) {
-			if (!known.has(cls)) unknownClasses.add(cls);
+			if (!known.has(cls) && unknownClasses.size < UNKNOWN_LIMIT)
+				unknownClasses.add(cls);
 			continue;
 		}
 		for (const { rule, order } of list) {
@@ -1052,6 +1057,7 @@ function shapeOf(
 		for (const cond of rule.when ?? [])
 			if (structural(cond, attributes)) shareable = false;
 	const shape = { shareable, attributes: [...attributes] };
+	if (shapes.size >= CACHE_LIMIT) shapes.clear();
 	shapes.set(key, shape);
 	return shape;
 }
@@ -1069,7 +1075,8 @@ function cacheKey(el: StyledElement, inherited: Style): string | null {
 	let key = `${head}|${inherited.fontSize}|${inherited.color}|${inherited.fontWeight}|${varsId(el.parent?.vars)}`;
 	for (const name of shape.attributes) {
 		const value = el.attribute(name);
-		key += value === null ? "|\u0000" : `|=${value}`;
+		// Quoted: a value holding `|` cannot pose as the next attribute.
+		key += value === null ? "|-" : `|${JSON.stringify(value)}`;
 	}
 	return key;
 }

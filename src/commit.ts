@@ -234,13 +234,16 @@ function unsend(sent: Sent): void {
 	}
 }
 
+/** How many commit reports a root keeps: one per commit would grow for ever. */
+const REPORTS_KEPT = 64;
+
 export class Root {
 	readonly #host: OrbitHost;
 	readonly #tree: NativeNode;
 	#scheduled = false;
 	#rootSent = false;
 	#remount = false;
-	/** Every commit's report, newest last (development and benchmarks). */
+	/** The last commits' reports, newest last (development and benchmarks). */
 	readonly reports: OrbitReport[] = [];
 
 	constructor(host: OrbitHost, tree: NativeNode) {
@@ -324,6 +327,7 @@ export class Root {
 			report(hostError(warning) ?? new E_ORBIT_SVG_VALUE([warning]));
 		}
 		this.reports.push(answer);
+		if (this.reports.length > REPORTS_KEPT) this.reports.shift();
 		for (const hook of afterCommitHooks.splice(0)) hook();
 		for (const listener of [...commitListeners]) listener();
 		return answer;

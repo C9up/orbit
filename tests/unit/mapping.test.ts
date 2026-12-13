@@ -487,3 +487,58 @@ describe("colours", () => {
 		);
 	});
 });
+
+describe("styles and colours from data", () => {
+	it("reads a long rgb( colour in linear time", () => {
+		expect(colorToArgb("rgb(  1, 2, 3  )")).toBe(colorToArgb("rgb(1,2,3)"));
+		const start = performance.now();
+		expect(() => colorToArgb(`rgb(${" ".repeat(60000)}x`)).toThrow();
+		expect(performance.now() - start).toBeLessThan(50);
+	});
+
+	it("keeps apart elements whose attribute values could spell each other's key", () => {
+		useStyles({
+			version: 1,
+			properties: {},
+			inert: [],
+			rules: [
+				{ class: "box", specificity: 10, declarations: [["display", "flex"]] },
+				{
+					class: "box",
+					when: [{ attribute: "data-a", equals: "x|=y" }],
+					specificity: 20,
+					declarations: [["display", "none"]],
+				},
+				{
+					class: "box",
+					when: [{ attribute: "data-b", equals: "zzz" }],
+					specificity: 20,
+					declarations: [["opacity", "0.5"]],
+				},
+			],
+		} as never);
+		const host = setup();
+		mount(
+			html`<div><div class="box" data-a="x|=y"></div><div class="box" data-a="x" data-b=${"y|\u0000"}></div></div>`,
+			{ viewport },
+		);
+		const boxes = (host.batches[0] as unknown[][])
+			.filter((op) => op[0] === "c" && op[2] === "RCTView")
+			.map((op) => op[3] as { display?: string });
+		expect(boxes.at(-2)?.display).toBe("none");
+		expect(boxes.at(-1)?.display).not.toBe("none");
+	});
+
+	it("bounds what it keeps per commit and per unknown class", () => {
+		useStyles({ version: 1, properties: {}, inert: [], rules: [] } as never);
+		setup();
+		const cls = signal("a");
+		const root = mount(html`<div class=${() => cls()}></div>`, { viewport });
+		for (let i = 0; i < 3000; i++) {
+			cls(`u${i} v${i}`);
+			root.flush();
+		}
+		expect(unknownClasses.size).toBeLessThanOrEqual(1024);
+		expect(root.reports.length).toBeLessThanOrEqual(64);
+	});
+});

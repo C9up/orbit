@@ -113,7 +113,7 @@ What a touch screen never is (`hover:` sits behind `@media (hover:hover)`),
 what orbit does not see yet (`:has()`, `:first-child`, `::after`) and what it
 does not draw (transitions, transforms, gradients, `grid` — laid out as a
 column) leave the class known and inert. A class the stylesheet does not have
-lands in `unknownClasses`.
+lands in `unknownClasses` (the first 1024 met).
 
 Text gets its line height (`leading-*`, and a size's own): every line exactly
 that tall, the glyphs centred, as CSS's line box; weights are exact
