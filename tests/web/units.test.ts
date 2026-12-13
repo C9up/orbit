@@ -116,6 +116,18 @@ describe("URLSearchParams", () => {
 });
 
 describe("Headers", () => {
+	it("names a refused value without quoting it (it may be a token)", () => {
+		const headers = new StandardHeaders();
+		expect(() => headers.set("authorization", "Bearer s3cret\nx")).toThrow(
+			TypeError,
+		);
+		try {
+			headers.set("authorization", "Bearer s3cret\nx");
+		} catch (error) {
+			expect(String(error)).not.toContain("s3cret");
+		}
+	});
+
 	it("joins, lowercases and sorts as Node does", () => {
 		const init: [string, string][] = [
 			["X-B", "1"],
@@ -488,6 +500,24 @@ describe("structuredClone", () => {
 		const p = structuredClone(new Point());
 		expect(p).toEqual({ x: 1 });
 		expect(p).not.toBeInstanceOf(Point);
+	});
+
+	it("keeps an own __proto__ key a key, not the clone's prototype", () => {
+		const input = JSON.parse('{"a":1,"__proto__":{"isAdmin":true}}');
+		const copy = structuredClone(input) as Record<string, unknown>;
+		expect(Object.getPrototypeOf(copy)).toBe(Object.prototype);
+		expect(copy.isAdmin).toBeUndefined();
+		expect(Object.keys(copy)).toEqual(["a", "__proto__"]);
+	});
+
+	it("clones an error named after an Object.prototype key as a plain Error", () => {
+		for (const name of ["constructor", "__proto__", "toString"]) {
+			const error = new Error("m");
+			error.name = name;
+			const copy = structuredClone(error);
+			expect(copy).toBeInstanceOf(Error);
+			expect(copy.message).toBe("m");
+		}
 	});
 });
 

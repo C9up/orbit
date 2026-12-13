@@ -27,7 +27,8 @@ function value(raw: string): string {
 	const text = String(raw).replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, "");
 	if (/[\0\n\r]/.test(text)) {
 		throw new TypeError(
-			`Failed to execute on 'Headers': Invalid value '${text}'`,
+			// The value is left out: it may be a token, and the error reaches the log.
+			"Failed to execute on 'Headers': Invalid header value",
 		);
 	}
 	return text;

@@ -86,7 +86,10 @@ export function structuredClone<T>(
 			}
 			case "[object Error]": {
 				const error = input as Error;
-				const Type = ERRORS[error.name] ?? Error;
+				// Own names only: `constructor` or `__proto__` is no error type.
+				const Type = Object.hasOwn(ERRORS, error.name)
+					? (ERRORS[error.name] as ErrorConstructor)
+					: Error;
 				const copy = new Type(error.message);
 				seen.set(input, copy);
 				if (error.stack !== undefined) copy.stack = error.stack;
@@ -133,7 +136,13 @@ export function structuredClone<T>(
 		const object: Record<string, unknown> = {};
 		seen.set(input, object);
 		for (const key of Object.keys(input)) {
-			object[key] = clone(Reflect.get(input, key));
+			// A data property, not an assignment: an own `__proto__` key stays a key.
+			Object.defineProperty(object, key, {
+				value: clone(Reflect.get(input, key)),
+				writable: true,
+				enumerable: true,
+				configurable: true,
+			});
 		}
 		return object;
 	};
