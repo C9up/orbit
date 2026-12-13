@@ -541,6 +541,9 @@ fn put_f32(out: &mut Vec<u8>, v: f32) {
 }
 
 const DEFAULT_INPUT_WIDTH: f32 = 160.0;
+/// The most rows a field is measured on: one sample line per row is built,
+/// so a `rows` from data must not size an allocation.
+const MAX_INPUT_ROWS: f32 = 1000.0;
 
 /// What a text field is measured with: one sample line per row, in its font.
 fn encode_input_sample(props: &Map<String, Value>) -> Vec<u8> {
@@ -548,7 +551,8 @@ fn encode_input_sample(props: &Map<String, Value>) -> Vec<u8> {
     let rows = props
         .get("rows")
         .and_then(num)
-        .map(|r| r.max(1.0) as usize)
+        // max then min, not clamp: a NaN reads as one row.
+        .map(|r| r.max(1.0).min(MAX_INPUT_ROWS) as usize)
         .unwrap_or(1);
     // Sized by its content (CSS field-sizing): measured on what it holds,
     // wraps included, so it grows with its lines; empty, it keeps its rows.
@@ -1625,6 +1629,24 @@ mod tests {
         // The app clears the field: one INPUT op, nothing else.
         let (second, _) = commit(&mut host, r#"[["u",3,{"text":"","textVersion":1}]]"#);
         assert_eq!(codes(&second), vec![OP_INPUT]);
+    }
+
+    #[test]
+    fn a_field_measures_at_most_a_thousand_rows() {
+        let mut host = Host::default();
+        host.set_viewport(300.0, 600.0);
+        // 1e300 overflowed the sample's allocation (a panic, the commit
+        // failed); 1e9 aborted the process out of memory.
+        commit(
+            &mut host,
+            r#"[["c",1,"RCTView",{}],
+                ["c",3,"OrbitTextInput",{"multiline":true,"rows":1e300}],
+                ["c",4,"OrbitTextInput",{"multiline":true,"rows":1e9}],
+                ["k",1,[3,4]],["r",1]]"#,
+        );
+        let sample = "Mg\n".repeat(999) + "Mg";
+        assert!(host.spans[&3].ends_with(sample.as_bytes()));
+        assert!(host.spans[&4].ends_with(sample.as_bytes()));
     }
 
     #[test]

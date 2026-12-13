@@ -58,6 +58,17 @@ describe("text fields", () => {
 		expect(password?.props).toMatchObject({ secure: true, editable: false });
 	});
 
+	it("bounds rows from data, so the host never builds a huge sample", () => {
+		const host = setup();
+		mount(
+			html`<div>${["1e300", "1e9", "2.5", "-3"].map((rows) => html`<textarea rows=${rows}></textarea>`)}</div>`,
+			{ viewport },
+		);
+		expect(host.all("OrbitTextInput").map(([, n]) => n.props.rows)).toEqual([
+			1000, 1000, 2, 2,
+		]);
+	});
+
 	it("reports typing through @input, and @change on blur when the text changed", () => {
 		const host = setup();
 		const seen: string[] = [];

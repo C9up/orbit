@@ -17,6 +17,9 @@ import android.widget.EditText
 import org.json.JSONObject
 import kotlin.math.ceil
 
+/** The most rows a field shows, as the host measures it (orbit-host's MAX_INPUT_ROWS). */
+private const val MAX_ROWS = 1000
+
 /**
  * A text field orbit-host lays out. The field owns its text while the user
  * types: each change goes to JS (`topChange`), and JS's value comes back only
@@ -120,7 +123,7 @@ class OrbitInput(context: Context) : EditText(context), Framed {
     // After the type: a password type sets a monospace typeface, which HTML
     // does not.
     setTypeface(Typeface.DEFAULT, (if (bold) Typeface.BOLD else 0) or (if (italic) Typeface.ITALIC else 0))
-    val rows = p.optInt("rows", 1).coerceAtLeast(1)
+    val rows = p.optInt("rows", 1).coerceIn(1, MAX_ROWS)
     if (multiline) {
       minLines = rows
       gravity = Gravity.TOP or Gravity.START

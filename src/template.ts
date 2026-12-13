@@ -953,6 +953,9 @@ function readAttrs(el: TElement, values: readonly unknown[]): Attrs {
 	return attrs;
 }
 
+/** The most rows a text field asks for: the host measures one line per row. */
+const MAX_ROWS = 1000;
+
 // ─── Styles ──────────────────────────────────────────────────────
 
 /** Where an element is built: what it inherits, and who is around it. */
@@ -1297,8 +1300,13 @@ function inputElement(
 		...flatten(style),
 		placeholder: str(raw.get("placeholder")),
 		multiline,
+		// Bounded: the host measures the field on one sample line per row.
 		rows:
-			Number.isFinite(rowsAttr) && rowsAttr > 0 ? rowsAttr : multiline ? 2 : 1,
+			Number.isFinite(rowsAttr) && rowsAttr > 0
+				? Math.min(Math.floor(rowsAttr) || 1, MAX_ROWS)
+				: multiline
+					? 2
+					: 1,
 		secure: type === "password",
 		keyboard: KEYBOARDS[inputmode] ?? KEYBOARDS[type] ?? "text",
 		maxLength: Number.isFinite(maxLength) && maxLength > 0 ? maxLength : 0,
