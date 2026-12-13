@@ -11,11 +11,13 @@
 // The agent's work on the runtime goes through the JS thread's task queue
 // (jshost::post) or, while paused, through Hermes' own interrupts: never from
 // the socket's threads. Only adb (the shell user), root and the app itself
-// may connect.
+// may connect, and of what reaches the forwarded port only DevTools: a web
+// page's Origin or Host is refused (devtools_access.h).
 
 #ifdef ORBIT_DEVTOOLS
 
 #include "devtools.h"
+#include "devtools_access.h"
 #include "jshost.h"
 
 #include <android/log.h>
@@ -334,6 +336,14 @@ void serve(int client) {
   size_t second = head.find(' ', space + 1);
   std::string path = space == std::string::npos ? "" : head.substr(space + 1, second - space - 1);
   path = path.substr(0, path.find('?'));
+  // A web page in the developer's browser reaches the forwarded port too:
+  // only DevTools' own origin, on a loopback name, gets in (bug 032).
+  std::string host = header(head, "host");
+  if (!orbit::devtools::loopbackHost(host) || !orbit::devtools::devtoolsOrigin(header(head, "origin"))) {
+    __android_log_print(ANDROID_LOG_WARN, kTag, "debugger refused a request from a web page");
+    respond(*c, "403 Forbidden", "{}");
+    return;
+  }
   if (lower(header(head, "upgrade")) == "websocket") {
     std::string key = header(head, "sec-websocket-key");
     auto digest = sha1(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11");
@@ -344,7 +354,7 @@ void serve(int client) {
     session(c);
     __android_log_print(ANDROID_LOG_INFO, kTag, "debugger detached");
   } else if (path == "/json" || path == "/json/list") {
-    respond(*c, "200 OK", targets(header(head, "host")));
+    respond(*c, "200 OK", targets(host));
   } else if (path == "/json/version") {
     respond(*c, "200 OK", "{\"Browser\":\"orbit/Hermes\",\"Protocol-Version\":\"1.3\"}");
   } else {

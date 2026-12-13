@@ -68,6 +68,8 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - run: cargo test --locked --workspace
+      # The C++ that needs no phone: who may reach a debug build's debugger.
+      - run: npm run test:cpp
 
   # What an app links: orbit-host as a static library for the phone. Built
   # with the NDK the runner ships, through the package's own script, so a
