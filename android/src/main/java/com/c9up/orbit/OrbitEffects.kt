@@ -16,6 +16,7 @@ import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import java.util.WeakHashMap
 import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -39,6 +40,27 @@ class Shadow(dx: Float, dy: Float, blur: Float, spread: Float, val color: Int) {
 
     private fun finite(value: Float) = if (value.isFinite()) value else 0f
   }
+}
+
+/** The pixels of a shadow's sprite (OrbitEffects.sprite): its scale, blur reach, corner radius, corner slice and side. */
+internal class SpriteSize(val scale: Float, val reach: Int, val radius: Int, val corner: Int, val side: Int)
+
+/**
+ * The sprite of a shadow of corner `radius` and blur `sigma`, or null when
+ * its side would pass `maxSide` pixels (or the numbers are not ones): the
+ * shadow is blurred per draw then. Counted in Double, where a radius from a
+ * view's size cannot wrap round to a negative side as it did in Int.
+ */
+internal fun spriteSize(radius: Float, sigma: Float, maxSide: Int): SpriteSize? {
+  if (!radius.isFinite() || !sigma.isFinite() || radius < 0f || sigma <= 0f) return null
+  // A blurred shape needs little resolution: a few pixels of sigma.
+  val scale = min(1f, max(0.25f, 4f / sigma))
+  val reach = ceil(3f * (sigma * scale)).toDouble()
+  val r = floor((radius * scale).toDouble() + 0.5)
+  val corner = 2 * reach + r
+  val side = 2 * corner + 1
+  if (side > maxSide) return null
+  return SpriteSize(scale, reach.toInt(), r.toInt(), corner.toInt(), side.toInt())
 }
 
 /**
@@ -279,16 +301,15 @@ object OrbitEffects {
   private const val MAX_SPRITE_SIDE = 2048
 
   private fun sprite(radius: Float, sigma: Float): Sprite? {
-    // A blurred shape needs little resolution: a few pixels of sigma.
-    val scale = min(1f, max(0.25f, 4f / sigma))
-    val key = "${(radius * scale).roundToInt()}:${(sigma * scale * 10f).roundToInt()}:$scale"
+    val size = spriteSize(radius, sigma, MAX_SPRITE_SIDE) ?: return null
+    val scale = size.scale
+    val key = "${size.radius}:${(sigma * scale * 10f).roundToInt()}:$scale"
     sprites[key]?.let { return it }
     val sigmaPx = sigma * scale
-    val reach = ceil(3f * sigmaPx).toInt()
-    val r = (radius * scale).roundToInt()
-    val corner = 2 * reach + r
-    val side = 2 * corner + 1
-    if (side > MAX_SPRITE_SIDE) return null
+    val reach = size.reach
+    val r = size.radius
+    val corner = size.corner
+    val side = size.side
     val bitmap = Bitmap.createBitmap(side, side, Bitmap.Config.ALPHA_8)
     spritePaint.maskFilter = BlurMaskFilter(skiaRadius(sigmaPx), BlurMaskFilter.Blur.NORMAL)
     Canvas(bitmap).drawRoundRect(

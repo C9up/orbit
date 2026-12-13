@@ -220,15 +220,22 @@ fn num(v: &Value) -> Option<f32> {
     .filter(|f| f.is_finite())
 }
 
+/// The number of a percentage ("50%" is 50), finite as `num` keeps its
+/// numbers: "inf%", "NaN%" or "1e39%" is not one.
+fn percent(s: &str) -> Option<f32> {
+    s.trim_end_matches('%')
+        .parse::<f32>()
+        .ok()
+        .filter(|p| p.is_finite())
+}
+
 fn color(v: &Value) -> Option<i32> {
     v.as_i64().map(|n| n as i32)
 }
 
 fn dimension(v: &Value) -> Dimension {
     match v {
-        Value::String(s) if s.ends_with('%') => s
-            .trim_end_matches('%')
-            .parse::<f32>()
+        Value::String(s) if s.ends_with('%') => percent(s)
             .map(|p| Dimension::percent(p / 100.0))
             .unwrap_or(Dimension::auto()),
         Value::String(s) if s == "auto" => Dimension::auto(),
@@ -238,9 +245,7 @@ fn dimension(v: &Value) -> Dimension {
 
 fn length_percentage(v: &Value) -> LengthPercentage {
     match v {
-        Value::String(s) if s.ends_with('%') => s
-            .trim_end_matches('%')
-            .parse::<f32>()
+        Value::String(s) if s.ends_with('%') => percent(s)
             .map(|p| LengthPercentage::percent(p / 100.0))
             .unwrap_or(LengthPercentage::length(0.0)),
         _ => LengthPercentage::length(num(v).unwrap_or(0.0)),
@@ -250,9 +255,7 @@ fn length_percentage(v: &Value) -> LengthPercentage {
 fn length_percentage_auto(v: &Value) -> LengthPercentageAuto {
     match v {
         Value::String(s) if s == "auto" => LengthPercentageAuto::auto(),
-        Value::String(s) if s.ends_with('%') => s
-            .trim_end_matches('%')
-            .parse::<f32>()
+        Value::String(s) if s.ends_with('%') => percent(s)
             .map(|p| LengthPercentageAuto::percent(p / 100.0))
             .unwrap_or(LengthPercentageAuto::length(0.0)),
         _ => LengthPercentageAuto::length(num(v).unwrap_or(0.0)),
@@ -264,9 +267,7 @@ fn length_percentage_auto(v: &Value) -> LengthPercentageAuto {
 /// where unparseable means zero.
 fn size_bound(v: &Value) -> LengthPercentageAuto {
     match v {
-        Value::String(s) if s.ends_with('%') => s
-            .trim_end_matches('%')
-            .parse::<f32>()
+        Value::String(s) if s.ends_with('%') => percent(s)
             .map(|p| LengthPercentageAuto::percent(p / 100.0))
             .unwrap_or(LengthPercentageAuto::auto()),
         _ => num(v)
@@ -1786,6 +1787,25 @@ mod tests {
         assert_eq!(num(&serde_json::json!("NaN")), None);
         assert_eq!(num(&serde_json::json!(1e39)), None);
         assert_eq!(num(&serde_json::json!("12px")), Some(12.0));
+    }
+
+    #[test]
+    fn a_percentage_that_is_not_finite_is_the_default() {
+        for p in ["inf%", "-inf%", "NaN%", "1e39%"] {
+            let v = serde_json::json!(p);
+            assert_eq!(dimension(&v), Dimension::auto(), "{p}");
+            assert_eq!(length_percentage(&v), LengthPercentage::length(0.0), "{p}");
+            assert_eq!(
+                length_percentage_auto(&v),
+                LengthPercentageAuto::length(0.0),
+                "{p}"
+            );
+            assert_eq!(size_bound(&v), LengthPercentageAuto::auto(), "{p}");
+        }
+        let half = serde_json::json!("50%");
+        assert_eq!(dimension(&half), Dimension::percent(0.5));
+        assert_eq!(length_percentage(&half), LengthPercentage::percent(0.5));
+        assert_eq!(size_bound(&half), LengthPercentageAuto::percent(0.5));
     }
 
     #[test]
