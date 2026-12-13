@@ -216,6 +216,34 @@ describe("a commit the host refuses", () => {
 		expect(texts()).toEqual(["row 1"]);
 	});
 
+	it("leaves out views below the host's last level, and keeps committing", async () => {
+		const host = new FakeHost();
+		useHost(host);
+		const seen: unknown[] = [];
+		const label = signal("a");
+		const depthOf = (tag: number | null): number => {
+			const node = tag === null ? undefined : host.nodes.get(tag);
+			if (!node || node.viewName === "RCTText") return 0;
+			return 1 + Math.max(0, ...node.children.map(depthOf));
+		};
+		// The 120th view holds text; the views beyond the 100th never reach the host.
+		let deep = html`<p>${() => label()}</p>`;
+		for (let i = 0; i < 120; i++) deep = html`<div>${deep}</div>`;
+		mount(html`<div><p>${() => label()}</p>${deep}</div>`, {
+			viewport,
+			onError: (error) => seen.push(error),
+		});
+		expect(depthOf(host.root)).toBe(100);
+		expect(seen).toHaveLength(1);
+		expect(seen[0]).toBeInstanceOf(errors.E_ORBIT_TREE_TOO_DEEP);
+		// The rest of the screen still commits: the cut is not sent again.
+		label("b");
+		await Promise.resolve();
+		await Promise.resolve();
+		const texts = host.all("RCTRawText").map(([, n]) => n.props.text);
+		expect(texts).toEqual(["b"]);
+	});
+
 	it("a coded host refusal is thrown as its own error", () => {
 		const host = new RefusingHost();
 		host.refuse = 1;
