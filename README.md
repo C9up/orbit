@@ -207,7 +207,9 @@ page imports from `@c9up/aurora` and `@c9up/photon/client/core`).
 - A stale version (the server was deployed again) starts over from the page
   asked for, as a browser's full load does.
 - Requests carry the session cookie (`credentials: 'include'`) and echo the
-  `XSRF-TOKEN` the server set; a link off the server goes to `open`.
+  `XSRF-TOKEN` the server set; a link off the server goes to `open` when it is
+  `https:`, `http:`, `mailto:`, `tel:` or `sms:` (any other is reported to
+  `onError`, as is a link that does not parse).
 - `server` must be https; plain http only reaches this machine (`localhost`,
   through `adb reverse`) or the emulator's host (`10.0.2.2`).
 - An `<a href>` in a view is a touch target of its own; one inside a sentence

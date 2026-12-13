@@ -79,6 +79,12 @@ export const E_ORBIT_IMAGE_SOURCE = createError<[string, string]>(
 	"E_ORBIT_IMAGE_SOURCE",
 );
 
+/** A server page's link leaves the server for a scheme that is not a web, mail or phone link. */
+export const E_ORBIT_LINK_SCHEME = createError<[string]>(
+	'[orbit] <a href="%s">: a link leaves the app for https, http, mailto, tel or sms only',
+	"E_ORBIT_LINK_SCHEME",
+);
+
 /** Two elements of an `each` list share a key: a key names one row. */
 export const E_ORBIT_DUPLICATE_KEY = createError<[string]>(
 	"[orbit] each(): two elements share the key %s — a key names one row",

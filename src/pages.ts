@@ -27,7 +27,11 @@ import {
 	type PhotonHost,
 	router,
 } from "@c9up/photon/client/core";
-import { E_ORBIT_INTERNAL, E_ORBIT_UNKNOWN_PAGE } from "./errors.js";
+import {
+	E_ORBIT_INTERNAL,
+	E_ORBIT_LINK_SCHEME,
+	E_ORBIT_UNKNOWN_PAGE,
+} from "./errors.js";
 import { connectServer, type ServerConnection } from "./server.js";
 import { createStack, type Stack, type StackOptions } from "./stack.js";
 import { setLinkHandler } from "./template.js";
@@ -39,6 +43,9 @@ import { setLinkHandler } from "./template.js";
 type PageFunction = {
 	page(props: Record<string, unknown>): TemplateResult;
 }["page"];
+
+/** The schemes a link that leaves the server may hand to `open`. */
+const OPENABLE = new Set(["https:", "http:", "mailto:", "tel:", "sms:"]);
 
 export interface ServerPagesOptions {
 	/**
@@ -198,8 +205,12 @@ export function serverPages(options: ServerPagesOptions): Stack {
 		if (new URL(url).origin === origin) {
 			const target = new URL(url);
 			void router.visit(target.pathname + target.search + target.hash);
-		} else {
+		} else if (OPENABLE.has(new URL(url).protocol)) {
 			options.open?.(url);
+		} else {
+			// `intent:`, `file:`, `content:`, `javascript:` from a page: the
+			// template reports it and the press does nothing.
+			throw new E_ORBIT_LINK_SCHEME([url]);
 		}
 	});
 	start(first);

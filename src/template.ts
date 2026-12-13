@@ -48,6 +48,7 @@ import {
 	E_ORBIT_DUPLICATE_KEY,
 	E_ORBIT_IMAGE_SOURCE,
 	E_ORBIT_INSECURE_IMAGE_URL,
+	E_ORBIT_INVALID_COLOR,
 	E_ORBIT_INVALID_SCROLL_BINDING,
 	E_ORBIT_UNSUPPORTED_ELEMENT,
 } from "./errors.js";
@@ -939,7 +940,14 @@ function readAttrs(el: TElement, values: readonly unknown[]): Attrs {
 		attrs.gestures.set("@click", () => {
 			const value = attrValue(target, values);
 			const url = str(isGetter(value) ? value() : value);
-			if (url !== "") follow(url);
+			if (url === "") return;
+			// A link from data that does not parse, or that its handler refuses,
+			// is reported: thrown here, it would leave through the native event.
+			try {
+				follow(url);
+			} catch (error) {
+				report(error instanceof Error ? error : new Error(String(error)));
+			}
 		});
 	}
 	return attrs;
@@ -1547,8 +1555,20 @@ function svgTree(el: TElement, values: readonly unknown[]): SvgNode {
 		const value = isGetter(raw) ? raw() : raw;
 		if (value === null || value === undefined || value === false) continue;
 		const text = str(value);
-		a[attr.name] =
-			attr.name === "fill" || attr.name === "stroke" ? svgPaint(text) : text;
+		if (attr.name !== "fill" && attr.name !== "stroke") {
+			a[attr.name] = text;
+			continue;
+		}
+		// A paint written in the template is the developer's: a colour orbit
+		// cannot read throws. One from data is reported and left to its
+		// default, as an image from data that cannot load.
+		const fromData = attr.parts.some((part) => typeof part === "number");
+		try {
+			a[attr.name] = svgPaint(text);
+		} catch (error) {
+			if (!fromData || !(error instanceof E_ORBIT_INVALID_COLOR)) throw error;
+			report(error);
+		}
 	}
 	return { t: el.tag, a, c: svgChildren(el.children, values) };
 }

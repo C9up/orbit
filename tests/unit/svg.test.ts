@@ -106,4 +106,35 @@ describe("svg", () => {
 			),
 		).toThrowError(errors.E_ORBIT_INVALID_COLOR);
 	});
+
+	it("reports a paint from data it cannot read and draws the rest", () => {
+		const host = setup();
+		const seen: { code?: string }[] = [];
+		const fill = signal("red");
+		mount(
+			html`<svg viewBox="0 0 24 24"><path d="M0 0L1 1" fill=${() => fill()} stroke=${"#ff0000"} /></svg>`,
+			{ viewport, onError: (error) => seen.push(error as { code?: string }) },
+		);
+		const path = (
+			vectorOf(host)[1].props.vector as {
+				root: { c: { a: Record<string, unknown> }[] };
+			}
+		).root.c[0];
+		expect(path?.a.fill).toBeUndefined();
+		expect(path?.a.stroke).toBe(colorToArgb("#ff0000"));
+		expect(() => fill("hsl(0, 0%, 0%)")).not.toThrow();
+		expect(seen.map((e) => e.code)).toEqual([
+			"E_ORBIT_INVALID_COLOR",
+			"E_ORBIT_INVALID_COLOR",
+		]);
+	});
+
+	it("still throws on a paint written in the template", () => {
+		setup();
+		expect(() =>
+			mount(html`<svg viewBox="0 0 1 1"><path d="M0 0" fill="red" /></svg>`, {
+				viewport,
+			}),
+		).toThrow();
+	});
 });

@@ -170,6 +170,47 @@ describe("server-driven pages", () => {
 		expect(stack.back()).toBe(false);
 	});
 
+	it("hands only web, mail and phone links to open, and reports the others", async () => {
+		const Links = (props: Record<string, unknown>): TemplateResult =>
+			html`<div>
+				<a href=${props.intent}>intent</a>
+				<a href=${props.bad}>broken</a>
+				<a href=${props.mail}>mail</a>
+			</div>`;
+		server({
+			"/": () =>
+				json(
+					page("Links", "/", {
+						intent: "intent://scan#Intent;package=x;end",
+						bad: "https://",
+						mail: "mailto:a@example.com",
+					}),
+				),
+		});
+		const { orbit, pages, host } = await load();
+		const opened: string[] = [];
+		const errors: unknown[] = [];
+		const stack = pages.serverPages({
+			server: SERVER,
+			pages: { Links },
+			stack: { transition: "none" },
+			open: (url) => opened.push(url),
+		});
+		const root = orbit.mount(html`${stack}`, {
+			viewport,
+			onError: (error) => errors.push(error),
+		});
+		await settle(root);
+		press(host, "intent");
+		press(host, "broken");
+		press(host, "mail");
+		expect(opened).toEqual(["mailto:a@example.com"]);
+		// The second is the platform's URL refusal (Node's here, orbit's on Hermes).
+		expect((errors[0] as { code?: string }).code).toBe("E_ORBIT_LINK_SCHEME");
+		expect(errors[1]).toBeInstanceOf(TypeError);
+		expect(errors).toHaveLength(2);
+	});
+
 	it("reloads a page in place, and starts again from the server on a stale version", async () => {
 		let version = "v1";
 		const requests = server({
