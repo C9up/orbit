@@ -273,7 +273,7 @@ describe("ServerEventStream", () => {
 		expect(FakeXhr.all).toHaveLength(2);
 	});
 
-	it("starts a new connection at an event boundary once one has carried a MiB", () => {
+	it("starts a new connection once a chunk past a MiB crosses an event boundary", () => {
 		vi.useFakeTimers();
 		FakeXhr.all = [];
 		vi.stubGlobal("XMLHttpRequest", FakeXhr);
@@ -282,14 +282,12 @@ describe("ServerEventStream", () => {
 		const first = latest();
 		first.answer();
 		const comment = `:${"x".repeat(1 << 20)}\n`;
-		first.chunk(`id: 7\ndata: a\n\n${comment}data: b`);
-		// Mid-event: the connection is kept until the event ends.
-		expect(first.aborted).toBe(false);
-		first.chunk("\n\n");
+		// The chunk completes event 7 and the comment, then starts another:
+		// 7 is dispatched, the unfinished tail is given up.
+		first.chunk(`id: 7\ndata: a\n\n${comment}id: 8\ndata: b`);
 		expect(first.aborted).toBe(true);
 		expect(seen).toEqual([
 			["message", "a"],
-			["message", "b"],
 			["error", undefined],
 		]);
 		vi.advanceTimersByTime(0);
@@ -298,7 +296,7 @@ describe("ServerEventStream", () => {
 		stream.close();
 	});
 
-	it("keeps a connection until its event ends, however large, and delivers it", () => {
+	it("gives up the event a cut interrupts, so a replaying server sends it again", () => {
 		vi.useFakeTimers();
 		FakeXhr.all = [];
 		vi.stubGlobal("XMLHttpRequest", FakeXhr);
@@ -307,26 +305,113 @@ describe("ServerEventStream", () => {
 		const first = latest();
 		first.answer();
 		first.chunk("id: 7\ndata: a\n\n");
-		// A comment brings the connection just under twice the bound, then
-		// event 8 starts and its data line crosses it, with no blank line yet.
+		// A comment brings the connection just under twice the bound along
+		// with event 8's first line, then its data line crosses it.
 		const comment = `:${"x".repeat(2 * (1 << 20) - first.responseText.length - 40)}\n`;
 		first.chunk(`${comment}id: 8\ndata: par`);
-		expect(first.responseText.length).toBeLessThan(2 * (1 << 20));
-		first.chunk(`tial${"y".repeat(40)}\n`);
-		expect(first.responseText.length).toBeGreaterThan(2 * (1 << 20));
-		vi.advanceTimersByTime(0);
-		expect(first.aborted).toBe(false);
-		expect(FakeXhr.all).toHaveLength(1);
-		first.chunk("\n");
-		expect(seen).toEqual([
-			["message", "a"],
-			["message", `partial${"y".repeat(40)}`],
-			["error", undefined],
-		]);
 		expect(first.aborted).toBe(true);
 		vi.advanceTimersByTime(0);
 		expect(FakeXhr.all).toHaveLength(2);
-		expect(latest().headers["last-event-id"]).toBe("8");
+		expect(latest().headers["last-event-id"]).toBe("7");
+		latest().answer();
+		latest().chunk("id: 8\ndata: partial\n\n");
+		expect(seen).toEqual([
+			["message", "a"],
+			["error", undefined],
+			["message", "partial"],
+		]);
+		stream.close();
+	});
+
+	it("delivers an event larger than a MiB whole when nothing precedes it", () => {
+		vi.useFakeTimers();
+		FakeXhr.all = [];
+		vi.stubGlobal("XMLHttpRequest", FakeXhr);
+		const stream = new ServerEventStream(`${SERVER}/events`);
+		const seen = record(stream, "error", "message");
+		const first = latest();
+		first.answer();
+		const line = "x".repeat(1 << 19);
+		for (let i = 0; i < 3; i++) first.chunk(`data: ${line}\n`);
+		expect(first.aborted).toBe(false);
+		first.chunk("\n");
+		expect(seen).toEqual([
+			["message", [line, line, line].join("\n")],
+			["error", undefined],
+		]);
+		expect(first.aborted).toBe(true);
+		stream.close();
+	});
+
+	it("keeps a continuous stream bounded, losing and repeating no event, when chunks end mid-line", () => {
+		vi.useFakeTimers();
+		FakeXhr.all = [];
+		vi.stubGlobal("XMLHttpRequest", FakeXhr);
+		const stream = new ServerEventStream(`${SERVER}/events`);
+		const ids: Array<string | undefined> = [];
+		stream.addEventListener("message", (event) => ids.push(event.lastEventId));
+		const total = 2500;
+		const half = "x".repeat(500);
+		let connections = 0;
+		// A server that replays from Last-Event-ID, every chunk ending in the
+		// middle of an event's data line.
+		while (ids.length < total) {
+			const xhr = latest();
+			connections++;
+			let next = Number(xhr.headers["last-event-id"] ?? "0") + 1;
+			xhr.answer();
+			xhr.chunk(`id: ${next}\ndata: ${half}`);
+			while (!xhr.aborted && next <= total) {
+				expect(xhr.responseText.length).toBeLessThan((1 << 20) + 2048);
+				const more = next < total ? `id: ${next + 1}\ndata: ${half}` : "";
+				xhr.chunk(`${half}\n\n${more}`);
+				next++;
+			}
+			vi.advanceTimersByTime(0);
+		}
+		expect(ids).toEqual(Array.from({ length: total }, (_, i) => String(i + 1)));
+		expect(connections).toBeGreaterThanOrEqual(3);
+		stream.close();
+	});
+
+	it("drops an event that never ends, and reconnects from the last one that did", () => {
+		vi.useFakeTimers();
+		FakeXhr.all = [];
+		vi.stubGlobal("XMLHttpRequest", FakeXhr);
+		const stream = new ServerEventStream(`${SERVER}/events`);
+		const seen = record(stream, "error", "message");
+		const first = latest();
+		first.answer();
+		first.chunk("retry: 100\nid: 7\ndata: a\n\nid: 8\n");
+		const line = `data: ${"x".repeat(1 << 16)}\n`;
+		while (!first.aborted) {
+			expect(first.responseText.length).toBeLessThan(
+				2 * (1 << 20) + 2 * line.length,
+			);
+			first.chunk(line);
+		}
+		expect(seen).toEqual([
+			["message", "a"],
+			["error", undefined],
+		]);
+		vi.advanceTimersByTime(99);
+		expect(FakeXhr.all).toHaveLength(1);
+		vi.advanceTimersByTime(1);
+		expect(FakeXhr.all).toHaveLength(2);
+		const second = latest();
+		expect(second.headers["last-event-id"]).toBe("7");
+
+		// One endless line, never a line break, is dropped as well.
+		second.answer();
+		second.chunk("data: ");
+		while (!second.aborted) {
+			expect(second.responseText.length).toBeLessThan(
+				2 * (1 << 20) + 2 * line.length,
+			);
+			second.chunk("x".repeat(1 << 16));
+		}
+		vi.advanceTimersByTime(100);
+		expect(latest().headers["last-event-id"]).toBe("7");
 		stream.close();
 	});
 

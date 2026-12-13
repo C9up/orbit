@@ -242,6 +242,13 @@ const DEFAULT_RETRY = 3000;
 const MAX_TEXT = 1 << 20;
 
 /**
+ * The most text one event may take, unfinished lines included: past it the
+ * connection is ended, so a server that never ends an event cannot make the
+ * stream grow without end.
+ */
+const MAX_EVENT = 2 * MAX_TEXT;
+
+/**
  * Server-sent events over XHR — what `EventSource` does, where there is
  * none (React Native): the stream is read as it arrives, parsed as the
  * HTML standard says (`event:`, `data:`, `id:`, `retry:`, comments), each
@@ -251,11 +258,19 @@ const MAX_TEXT = 1 << 20;
  * reconnect), as `EventSource` does.
  *
  * Unlike `EventSource`, a connection that has carried `MAX_TEXT` characters
- * is ended at the next event boundary and reopened at once with
- * `Last-Event-ID`, dispatching `error` as a drop does: the XHR keeps every
- * character it received, so a stream open for hours would otherwise grow
- * without end. It is never cut mid-event, so no event is lost to the cut,
- * and an event larger than the bound is still delivered whole.
+ * is ended once a chunk of it crosses an event boundary, and reopened at
+ * once with `Last-Event-ID`, dispatching `error` as a drop does: the XHR
+ * keeps every character it received, so a stream open for hours would
+ * otherwise grow without end. Every event the chunk completes is dispatched
+ * first; only the unfinished tail after the chunk's last boundary is given
+ * up. A server that replays from `Last-Event-ID` sends it again; on one
+ * that does not, it is lost, as what is in flight is on any dropped
+ * connection.
+ *
+ * An event that outgrows `MAX_EVENT` characters before its end is dropped
+ * by design: the connection is ended and reopened after `retry` ms from
+ * the last event that ended, so memory stays bounded. A server that
+ * replays it will send it, and see it dropped, again.
  *
  * `Last-Event-ID` is the id of the last event that ended (a blank line), as
  * the standard's last event ID string is: an `id:` whose event the
@@ -323,6 +338,8 @@ export class ServerEventStream {
 		// The id of the event being read: the stream's own moves to it only
 		// when that event ends.
 		let id = this.#lastEventId;
+		// Characters of the lines the event being read has taken so far.
+		let eventSize = 0;
 		let checked = false;
 
 		const line = (text: string): void => {
@@ -382,21 +399,27 @@ export class ServerEventStream {
 			if (held !== "") pending = pending.slice(0, -1);
 			const parts = pending.split(/\r\n|\r|\n/);
 			buffer = (parts.pop() ?? "") + held;
-			for (const part of parts) line(part);
-			// A listener may have closed the stream.
-			if (this.#request !== request || read < MAX_TEXT) return;
-			// Only between events: what is cut off mid-event is lost on a
-			// server that does not replay, and an event larger than the bound
-			// would be cut off again on every new connection.
-			const between =
-				buffer === "" &&
-				type === "" &&
-				data.length === 0 &&
-				id === this.#lastEventId;
-			if (!between) return;
-			this.#request = null;
-			request.abort();
-			reconnect(0);
+			let crossed = false;
+			for (const part of parts) {
+				line(part);
+				// A listener may have closed the stream.
+				if (this.#request !== request) return;
+				if (type === "" && data.length === 0 && id === this.#lastEventId) {
+					crossed = true;
+					eventSize = 0;
+				} else {
+					eventSize += part.length + 1;
+				}
+			}
+			if (read >= MAX_TEXT && crossed) {
+				this.#request = null;
+				request.abort();
+				reconnect(0);
+			} else if (eventSize + buffer.length > MAX_EVENT) {
+				this.#request = null;
+				request.abort();
+				reconnect(this.#retry);
+			}
 		};
 
 		const reconnect = (delay: number): void => {
