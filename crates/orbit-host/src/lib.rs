@@ -94,6 +94,13 @@ impl Kind {
     }
 }
 
+/// Where `collect_runs` has been: the spans it read (`done`) and those it is
+/// inside of (`path`), from the Text down.
+struct RunWalk {
+    done: HashSet<i32>,
+    path: HashSet<i32>,
+}
+
 #[derive(Clone, Default, PartialEq, Debug)]
 struct TextStyle {
     color: Option<i32>,
@@ -654,18 +661,24 @@ impl Host {
     }
 
     /// The attributed text of a Text node: its runs with inherited styles.
-    fn encode_text(&self, tag: i32) -> Vec<u8> {
+    /// Refused (`E_ORBIT_TREE_TOO_DEEP`) when its runs nest past MAX_DEPTH
+    /// or go round a cycle, as `check_depth` refuses such views.
+    fn encode_text(&self, tag: i32) -> Result<Vec<u8>, String> {
         if let Some(node) = self.nodes.get(&tag) {
             if node.kind == Kind::TextInput {
-                return encode_input_sample(&node.props);
+                return Ok(encode_input_sample(&node.props));
             }
         }
         let mut runs: Vec<(TextStyle, String)> = Vec::new();
         let Some(node) = self.nodes.get(&tag) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let base = text_style_of(&node.props);
-        self.collect_runs(&node.children, &base, &mut runs, 0, &mut HashSet::new());
+        let mut walk = RunWalk {
+            done: HashSet::new(),
+            path: HashSet::from([tag]),
+        };
+        self.collect_runs(&node.children, &base, &mut runs, 0, &mut walk)?;
         let mut out = Vec::new();
         out.push(base.align.unwrap_or(0));
         put_f32(&mut out, base.line_height.unwrap_or(0.0));
@@ -678,55 +691,93 @@ impl Host {
             put_i32(&mut out, text.len() as i32);
             out.extend_from_slice(text.as_bytes());
         }
-        out
+        Ok(out)
     }
 
     /// A text's runs, nested spans flattened. `check_depth` walks only the
-    /// layout tree, which runs are not part of: past MAX_DEPTH levels what
-    /// lies deeper is left out, so the recursion cannot overflow the stack
-    /// (orbit's commit never sends it). A node a bad batch listed twice, or
-    /// round a cycle, is read once.
+    /// layout tree, which runs are not part of, so the depth is bounded here:
+    /// the recursion stops at MAX_DEPTH levels and the commit is refused,
+    /// before the stack could overflow (orbit's JS cuts its trees above that
+    /// and never sends one). A span that lists one of the spans it lies in
+    /// goes round a cycle and is refused too; a node a bad batch listed under
+    /// two spans is read once.
     fn collect_runs(
         &self,
         children: &[i32],
         inherited: &TextStyle,
         runs: &mut Vec<(TextStyle, String)>,
         depth: usize,
-        seen: &mut HashSet<i32>,
-    ) {
+        walk: &mut RunWalk,
+    ) -> Result<(), String> {
         if depth >= MAX_DEPTH {
-            return;
+            return Err(format!(
+                "E_ORBIT_TREE_TOO_DEEP: a text's spans nest more than {MAX_DEPTH} levels deep, \
+                 more than the host lays out"
+            ));
         }
-        for child in children {
-            if !seen.insert(*child) {
+        for &child in children {
+            if walk.path.contains(&child) {
+                return Err("E_ORBIT_TREE_TOO_DEEP: a text's spans go round a cycle".to_owned());
+            }
+            if !walk.done.insert(child) {
                 continue;
             }
-            let Some(node) = self.nodes.get(child) else {
+            let Some(node) = self.nodes.get(&child) else {
                 continue;
             };
             match node.kind {
                 Kind::RawText => runs.push((inherited.clone(), node.text.clone())),
                 Kind::VirtualText | Kind::Text => {
                     let style = text_style_of(&node.props).over(inherited);
-                    self.collect_runs(&node.children, &style, runs, depth + 1, seen);
+                    walk.path.insert(child);
+                    self.collect_runs(&node.children, &style, runs, depth + 1, walk)?;
+                    walk.path.remove(&child);
                 }
                 Kind::View | Kind::Scroll | Kind::TextInput | Kind::Image | Kind::Vector => {}
             }
         }
+        Ok(())
     }
 
-    /// The Text node a text-bearing node belongs to (itself for a Text).
-    /// A path to the root is never longer than the tree is large: a longer
-    /// walk is going round a cycle a bad batch made.
-    fn owning_text(&self, mut tag: i32) -> Option<i32> {
-        for _ in 0..=self.nodes.len() {
-            let node = self.nodes.get(&tag)?;
-            if matches!(node.kind, Kind::Text | Kind::TextInput) {
-                return Some(tag);
+    /// The Text nodes the touched nodes belong to (a Text its own). Each
+    /// node's owner is found once, whatever number of touched nodes lie
+    /// below it, so a long chain of spans costs its length, not its square.
+    /// A walk longer than the tree is large is going round a cycle a bad
+    /// batch made: those nodes belong to no text.
+    fn owning_texts(&self, touched: &[i32]) -> HashSet<i32> {
+        let mut owner: HashMap<i32, Option<i32>> = HashMap::new();
+        let mut texts = HashSet::new();
+        let mut path = Vec::new();
+        for &tag in touched {
+            let mut at = tag;
+            path.clear();
+            let found = loop {
+                if let Some(&known) = owner.get(&at) {
+                    break known;
+                }
+                let Some(node) = self.nodes.get(&at) else {
+                    break None;
+                };
+                if matches!(node.kind, Kind::Text | Kind::TextInput) {
+                    break Some(at);
+                }
+                if path.len() > self.nodes.len() {
+                    break None;
+                }
+                path.push(at);
+                match self.parent.get(&at) {
+                    Some(&parent) => at = parent,
+                    None => break None,
+                }
+            };
+            for &node in &path {
+                owner.insert(node, found);
             }
-            tag = *self.parent.get(&tag)?;
+            if let Some(text) = found {
+                texts.insert(text);
+            }
         }
-        None
+        texts
     }
 
     /// Where nodes were laid out: `[x, y, width, height]` in the root's
@@ -741,7 +792,7 @@ impl Host {
                 let mut at = tag;
                 let mut steps = 0;
                 while let Some(&parent) = self.parent.get(&at) {
-                    // A cycle a bad batch made (see `owning_text`).
+                    // A cycle a bad batch made (see `owning_texts`).
                     steps += 1;
                     if steps > self.nodes.len() {
                         return None;
@@ -946,13 +997,9 @@ impl Host {
                 _ => {}
             }
         }
-        for tag in touched {
-            if let Some(text) = self.owning_text(tag) {
-                text_dirty.insert(text);
-            }
-        }
+        text_dirty.extend(self.owning_texts(&touched));
         for text in text_dirty {
-            let encoded = self.encode_text(text);
+            let encoded = self.encode_text(text)?;
             if self.spans.get(&text) != Some(&encoded) {
                 self.spans.insert(text, encoded);
                 if let Some(id) = self.nodes.get(&text).and_then(|n| n.taffy) {
@@ -1651,39 +1698,67 @@ mod tests {
         assert_eq!(codes(&second), vec![OP_INPUT]);
     }
 
-    #[test]
-    fn text_runs_past_the_depth_limit_or_round_a_cycle_are_left_out() {
-        // 3000 nested spans under one text, then a cycle of two spans.
+    /// A view, a text, `spans` spans each inside the last, and a raw text
+    /// "deep" in the innermost one.
+    fn nested_spans(spans: i32) -> String {
         let mut ops = vec![r#"["c",1,"RCTView",{}],["c",2,"RCTText",{}]"#.to_owned()];
-        for tag in 10..3010 {
+        for tag in 10..10 + spans {
             ops.push(format!(r#"["c",{tag},"RCTVirtualText",{{}}]"#));
         }
-        ops.push(r#"["c",9500,"RCTRawText",{"text":"deep"}]"#.to_owned());
+        ops.push(r#"["c",5,"RCTRawText",{"text":"deep"}]"#.to_owned());
         ops.push(r#"["k",2,[10]]"#.to_owned());
-        for tag in 10..3009 {
+        for tag in 10..9 + spans {
             ops.push(format!(r#"["k",{tag},[{}]]"#, tag + 1));
         }
-        ops.push(r#"["k",3009,[9500]]"#.to_owned());
-        ops.push(
-            r#"["c",3,"RCTText",{}],["c",6,"RCTVirtualText",{}],["c",7,"RCTVirtualText",{}]"#
-                .to_owned(),
-        );
-        ops.push(r#"["k",3,[6]],["k",6,[7]],["k",7,[6]],["k",1,[2,3]],["r",1]"#.to_owned());
-        let json = format!("[{}]", ops.join(","));
-        // On a small stack: the recursion needed about 170 bytes a level, so
-        // 3000 levels overflowed it before.
-        let result = std::thread::Builder::new()
+        ops.push(format!(r#"["k",{},[5]],["k",1,[2]],["r",1]"#, 9 + spans));
+        format!("[{}]", ops.join(","))
+    }
+
+    #[test]
+    fn text_spans_nested_past_the_depth_limit_are_refused() {
+        let below = MAX_DEPTH as i32 - 1;
+        let mut host = Host::default();
+        host.set_viewport(300.0, 600.0);
+        commit(&mut host, &nested_spans(below));
+        assert!(host.spans[&2].windows(4).any(|w| w == b"deep"));
+        let error = Host::default()
+            .commit(nested_spans(below + 1).as_bytes(), &mut Vec::new())
+            .unwrap_err();
+        assert!(error.starts_with("E_ORBIT_TREE_TOO_DEEP: "), "{error}");
+        // On a small stack, and in time linear in the spans: 3000 levels
+        // overflowed it before, and finding each span's text walked up the
+        // whole chain once per span.
+        let json = nested_spans(30_000);
+        let (error, took) = std::thread::Builder::new()
             .stack_size(256 << 10)
             .spawn(move || {
-                let mut host = Host::default();
-                host.set_viewport(300.0, 600.0);
-                commit(&mut host, &json);
-                host.spans[&2].windows(4).any(|w| w == b"deep")
+                let start = Instant::now();
+                let error = Host::default()
+                    .commit(json.as_bytes(), &mut Vec::new())
+                    .unwrap_err();
+                (error, start.elapsed())
             })
             .unwrap()
             .join()
             .unwrap();
-        assert!(!result, "a run 3000 levels down is left out");
+        assert!(error.starts_with("E_ORBIT_TREE_TOO_DEEP: "), "{error}");
+        assert!(took.as_secs_f64() < 5.0, "30000 spans took {took:?}");
+    }
+
+    #[test]
+    fn text_spans_round_a_cycle_are_refused() {
+        // A text, 6 inside it, 7 inside 6, and 7 lists 6 again.
+        let ops = r#"[["c",1,"RCTView",{}],["c",3,"RCTText",{}],["c",6,"RCTVirtualText",{}],["c",7,"RCTVirtualText",{}],["k",3,[6]],["k",6,[7]],["k",7,[6]],["k",1,[3]],["r",1]]"#;
+        let error = Host::default()
+            .commit(ops.as_bytes(), &mut Vec::new())
+            .unwrap_err();
+        assert!(error.starts_with("E_ORBIT_TREE_TOO_DEEP: "), "{error}");
+        // A span listing its own text.
+        let ops = r#"[["c",1,"RCTView",{}],["c",3,"RCTText",{}],["c",6,"RCTVirtualText",{}],["k",3,[6]],["k",6,[3]],["k",1,[3]],["r",1]]"#;
+        let error = Host::default()
+            .commit(ops.as_bytes(), &mut Vec::new())
+            .unwrap_err();
+        assert!(error.starts_with("E_ORBIT_TREE_TOO_DEEP: "), "{error}");
     }
 
     #[test]
