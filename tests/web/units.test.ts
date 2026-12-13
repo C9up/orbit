@@ -33,6 +33,16 @@ import { StandardHeaders } from "../../src/web/headers.js";
 import { StandardURLSearchParams } from "../../src/web/searchParams.js";
 import { structuredClone } from "../../src/web/structuredClone.js";
 
+/** What `run` throws, or undefined. */
+function thrown(run: () => void): unknown {
+	try {
+		run();
+	} catch (error) {
+		return error;
+	}
+	return undefined;
+}
+
 const QUERIES = [
 	"",
 	"?a=1&b=2",
@@ -116,16 +126,15 @@ describe("URLSearchParams", () => {
 });
 
 describe("Headers", () => {
-	it("names a refused value without quoting it (it may be a token)", () => {
+	it("names the header of a refused value, not the value (it may be a token)", () => {
 		const headers = new StandardHeaders();
-		expect(() => headers.set("authorization", "Bearer s3cret\nx")).toThrow(
-			TypeError,
-		);
-		try {
-			headers.set("authorization", "Bearer s3cret\nx");
-		} catch (error) {
-			expect(String(error)).not.toContain("s3cret");
-		}
+		const set = thrown(() => headers.set("Authorization", "Bearer s3cret\nx"));
+		expect(set).toBeInstanceOf(TypeError);
+		expect(String(set)).toContain("'authorization'");
+		expect(String(set)).not.toContain("s3cret");
+		const appended = thrown(() => headers.append("Cookie", "id=s3cret\0"));
+		expect(String(appended)).toContain("'cookie'");
+		expect(String(appended)).not.toContain("s3cret");
 	});
 
 	it("joins, lowercases and sorts as Node does", () => {

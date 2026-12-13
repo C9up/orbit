@@ -23,12 +23,13 @@ function name(value: string): string {
 	return text.toLowerCase();
 }
 
-function value(raw: string): string {
+/** `raw` trimmed, for the header `key` (already checked, so safe to name). */
+function value(key: string, raw: string): string {
 	const text = String(raw).replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, "");
 	if (/[\0\n\r]/.test(text)) {
 		throw new TypeError(
 			// The value is left out: it may be a token, and the error reaches the log.
-			"Failed to execute on 'Headers': Invalid header value",
+			`Failed to execute on 'Headers': Invalid value for header '${key}'`,
 		);
 	}
 	return text;
@@ -65,12 +66,13 @@ export class StandardHeaders {
 	append(key: string, raw: string): void {
 		const k = name(key);
 		const list = this.#map.get(k) ?? [];
-		list.push(value(raw));
+		list.push(value(k, raw));
 		this.#map.set(k, list);
 	}
 
 	set(key: string, raw: string): void {
-		this.#map.set(name(key), [value(raw)]);
+		const k = name(key);
+		this.#map.set(k, [value(k, raw)]);
 	}
 
 	delete(key: string): void {
