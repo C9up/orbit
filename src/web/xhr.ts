@@ -3,7 +3,9 @@
  * text response grows in `responseText` as it arrives, with a
  * `readystatechange` and a `progress` for each chunk (orbit's server-sent
  * events read it so); an `arraybuffer` or `blob` one reports `progress` and
- * is whole at `load` (robledo's downloads).
+ * is whole at `load` (robledo's downloads). The cookie jar takes part only
+ * with `withCredentials`: an app has no origin, so every request is
+ * cross-origin, where a browser leaves cookies out without it.
  */
 
 import { StandardBlob } from "./blob.js";
@@ -277,7 +279,7 @@ export class StandardXMLHttpRequest extends StandardEventTarget {
 			...withBody(extracted),
 			mode: text ? "text" : "bytes",
 			timeout: Math.max(0, Number(this.timeout) || 0),
-			credentials: true,
+			credentials: this.withCredentials,
 			redirect: "follow",
 		});
 	}

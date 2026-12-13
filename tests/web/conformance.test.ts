@@ -56,6 +56,29 @@ afterAll(async () => {
 	await server.close();
 });
 
+/** A GET through orbit's XMLHttpRequest, `withCredentials` as given; its text. */
+function xhrText(url: string, withCredentials: boolean): Promise<string> {
+	return new Promise((resolve, reject) => {
+		const request = new XMLHttpRequest();
+		request.onload = () => resolve(request.responseText);
+		request.onerror = () => reject(new Error(`GET ${url} failed`));
+		request.open("GET", url);
+		request.withCredentials = withCredentials;
+		request.send();
+	});
+}
+
+// An app has no origin: every request is cross-origin, where a browser
+// sends cookies with an XMLHttpRequest only when `withCredentials` is set.
+describe("orbit's XMLHttpRequest", () => {
+	it("takes the cookie jar along only with withCredentials", async () => {
+		const base = `http://127.0.0.1:${server.port}`;
+		await fetch(`${base}/set-cookie`, { credentials: "include" });
+		expect(await xhrText(`${base}/cookie`, true)).toBe("orbit=1");
+		expect(await xhrText(`${base}/cookie`, false)).toBe("");
+	});
+});
+
 describe("orbit's web APIs pass the conformance suite", () => {
 	for (const [name] of tests("")) {
 		it(name, async () => {

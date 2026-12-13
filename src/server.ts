@@ -232,6 +232,12 @@ function createRequest(): StreamingRequest {
 const DEFAULT_RETRY = 3000;
 
 /**
+ * The most text one connection reads before the stream starts a new one: the
+ * XHR it reads through keeps its whole body in `responseText`.
+ */
+const MAX_TEXT = 1 << 20;
+
+/**
  * Server-sent events over XHR — what `EventSource` does, where there is
  * none (React Native): the stream is read as it arrives, parsed as the
  * HTML standard says (`event:`, `data:`, `id:`, `retry:`, comments), each
@@ -239,6 +245,12 @@ const DEFAULT_RETRY = 3000;
  * and reconnects after `retry` ms with `Last-Event-ID`. An answer that is
  * not a 200 `text/event-stream` fails the stream for good (`error`, no
  * reconnect), as `EventSource` does.
+ *
+ * Unlike `EventSource`, a connection that has carried `MAX_TEXT` characters
+ * is ended at the next event boundary (or, mid-event, at twice that) and
+ * reopened at once with `Last-Event-ID`, dispatching `error` as a drop does:
+ * the XHR keeps every character it received, so a stream open for hours
+ * would otherwise grow without end.
  */
 export class ServerEventStream {
 	static readonly CONNECTING = 0;
@@ -358,12 +370,16 @@ export class ServerEventStream {
 			const parts = pending.split(/\r\n|\r|\n/);
 			buffer = (parts.pop() ?? "") + held;
 			for (const part of parts) line(part);
+			// A listener may have closed the stream.
+			if (this.#request !== request || read < MAX_TEXT) return;
+			const between = buffer === "" && type === "" && data.length === 0;
+			if (!between && read < 2 * MAX_TEXT) return;
+			this.#request = null;
+			request.abort();
+			reconnect(0);
 		};
 
-		const ended = (): void => {
-			if (this.#request !== request) return;
-			progress();
-			if (this.readyState === ServerEventStream.CLOSED) return;
+		const reconnect = (delay: number): void => {
 			this.#request = null;
 			this.readyState = ServerEventStream.CONNECTING;
 			this.#dispatch({ type: "error" });
@@ -371,7 +387,15 @@ export class ServerEventStream {
 			this.#timer = setTimeout(() => {
 				this.#timer = null;
 				if (this.readyState === ServerEventStream.CONNECTING) this.#connect();
-			}, this.#retry);
+			}, delay);
+		};
+
+		const ended = (): void => {
+			if (this.#request !== request) return;
+			progress();
+			// Closed, failed or started anew while reading the rest.
+			if (this.#request !== request) return;
+			reconnect(this.#retry);
 		};
 
 		request.onreadystatechange = () => {

@@ -251,6 +251,46 @@ describe("ServerEventStream", () => {
 		expect(FakeXhr.all).toHaveLength(2);
 	});
 
+	it("starts a new connection at an event boundary once one has carried a MiB", () => {
+		vi.useFakeTimers();
+		FakeXhr.all = [];
+		vi.stubGlobal("XMLHttpRequest", FakeXhr);
+		const stream = new ServerEventStream(`${SERVER}/events`);
+		const seen = record(stream, "error", "message");
+		const first = latest();
+		first.answer();
+		const comment = `:${"x".repeat(1 << 20)}\n`;
+		first.chunk(`id: 7\ndata: a\n\n${comment}data: b`);
+		// Mid-event: the connection is kept until the event ends.
+		expect(first.aborted).toBe(false);
+		first.chunk("\n\n");
+		expect(first.aborted).toBe(true);
+		expect(seen).toEqual([
+			["message", "a"],
+			["message", "b"],
+			["error", undefined],
+		]);
+		vi.advanceTimersByTime(0);
+		expect(FakeXhr.all).toHaveLength(2);
+		expect(latest().headers["last-event-id"]).toBe("7");
+		stream.close();
+	});
+
+	it("ends a connection whose single event outgrows twice the bound", () => {
+		vi.useFakeTimers();
+		FakeXhr.all = [];
+		vi.stubGlobal("XMLHttpRequest", FakeXhr);
+		const stream = new ServerEventStream(`${SERVER}/events`);
+		const seen = record(stream, "error", "message");
+		latest().answer();
+		latest().chunk(`data: ${"x".repeat(1 << 20)}\n`);
+		expect(latest().aborted).toBe(false);
+		latest().chunk(`data: ${"x".repeat(1 << 20)}\n`);
+		expect(latest().aborted).toBe(true);
+		expect(seen).toEqual([["error", undefined]]);
+		stream.close();
+	});
+
 	it("fails for good on an answer that is not an event stream", () => {
 		vi.useFakeTimers();
 		FakeXhr.all = [];
