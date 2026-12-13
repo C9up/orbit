@@ -42,16 +42,39 @@ class OrbitAppModule(context: OrbitContext) : OrbitModule(context) {
     }
 
     internal fun launchOf(id: Int, intent: Intent?): Map<String, Any?> {
-      val extras = sortedMapOf<String, String>()
-      val bundle = intent?.extras
-      if (bundle != null) {
-        for (key in bundle.keySet()) {
-          @Suppress("DEPRECATION")
-          val value = bundle.get(key)
-          if (value is String) extras[key] = value
-        }
+      val bundle = try {
+        intent?.extras
+      } catch (_: RuntimeException) {
+        null
       }
+      val extras = stringsOf({ bundle?.keySet().orEmpty() }, { bundle?.getString(it) })
       return mapOf("id" to id, "url" to intent?.dataString, "extras" to extras)
+    }
+
+    /**
+     * The string values of a bundle another app may have filled: the
+     * launcher is exported, so any app can send it extras of a Parcelable
+     * class this one lacks. Unparcelling throws then (BadParcelableException,
+     * all at once before Android 13, per key since): those keys are left out,
+     * or every key when the bundle cannot be opened at all, instead of
+     * killing the activity in `onCreate` (bug 033).
+     */
+    internal fun stringsOf(keys: () -> Set<String>, read: (String) -> String?): Map<String, String> {
+      val out = sortedMapOf<String, String>()
+      val names = try {
+        keys().toList()
+      } catch (_: RuntimeException) {
+        return out
+      }
+      for (key in names) {
+        val value = try {
+          read(key)
+        } catch (_: RuntimeException) {
+          null
+        }
+        if (value != null) out[key] = value
+      }
+      return out
     }
   }
 
