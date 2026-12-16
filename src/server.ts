@@ -27,6 +27,7 @@ import {
 	E_ORBIT_NO_XHR,
 	E_ORBIT_SERVER_REQUEST_FAILED,
 } from "./errors.js";
+import { reportError } from "./web/events.js";
 
 export interface ServerConnection {
 	/** The server's origin (`https://app.example`). */
@@ -324,9 +325,14 @@ export class ServerEventStream {
 		request?.abort();
 	}
 
+	/** A listener's exception is reported, as a browser does: the other listeners and the parser go on. */
 	#dispatch(event: ServerEvent): void {
 		for (const listener of [...(this.#listeners.get(event.type) ?? [])]) {
-			listener(event);
+			try {
+				listener(event);
+			} catch (error) {
+				reportError(error);
+			}
 		}
 	}
 
@@ -348,16 +354,19 @@ export class ServerEventStream {
 
 		const line = (text: string): void => {
 			if (text === "") {
+				// The event is taken out of the parser before any listener runs.
 				this.#lastEventId = id;
-				if (data.length > 0) {
-					this.#dispatch({
-						type: type === "" ? "message" : type,
-						data: data.join("\n"),
-						lastEventId: this.#lastEventId,
-					});
-				}
+				const event: ServerEvent | null =
+					data.length > 0
+						? {
+								type: type === "" ? "message" : type,
+								data: data.join("\n"),
+								lastEventId: this.#lastEventId,
+							}
+						: null;
 				type = "";
 				data = [];
+				if (event !== null) this.#dispatch(event);
 				return;
 			}
 			if (text.startsWith(":")) return;

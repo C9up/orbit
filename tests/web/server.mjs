@@ -102,6 +102,15 @@ async function route(req, res, url) {
 		);
 		return;
 	}
+	if (path === "/sse-listeners") {
+		res.setHeader("content-type", "text/event-stream");
+		res.setHeader("cache-control", "no-cache");
+		// Two events in one chunk, then a third in the next.
+		res.write("retry: 10000\ndata: first\n\ndata: second\n\n");
+		await sleep(150);
+		res.end("data: third\n\n");
+		return;
+	}
 	if (path === "/upload") {
 		const raw = await body(req);
 		const type = req.headers["content-type"] ?? "";

@@ -107,8 +107,13 @@ function xhr(
 }
 
 /** The data and last event id of the first `count` messages of an event stream, closed after. */
-function messages(url: string, count: number): Promise<string[][]> {
+function messages(
+	url: string,
+	count: number,
+	setup?: (source: EventSource) => void,
+): Promise<string[][]> {
 	const source = new EventSource(url);
+	setup?.(source);
 	const seen: string[][] = [];
 	return withTimeout(
 		new Promise<string[][]>((resolve) => {
@@ -536,6 +541,21 @@ export function tests(base: string): Test[] {
 				eq(await messages(`${base}/sse`, 2), [
 					["complete", "42"],
 					["after 42", "42"],
+				]);
+			},
+			"EventSource",
+		],
+		[
+			"EventSource: a listener's exception stops neither the other listeners nor the stream",
+			async () => {
+				const thrown = (source: EventSource) =>
+					source.addEventListener("message", (event) => {
+						if (event.data === "first") throw new Error("expected failure");
+					});
+				eq(await messages(`${base}/sse-listeners`, 3, thrown), [
+					["first", ""],
+					["second", ""],
+					["third", ""],
 				]);
 			},
 			"EventSource",

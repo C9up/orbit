@@ -289,6 +289,31 @@ describe("ServerEventStream", () => {
 		stream.close();
 	});
 
+	it("reports a listener's exception, and goes on with the other listeners and the next events", () => {
+		FakeXhr.all = [];
+		vi.stubGlobal("XMLHttpRequest", FakeXhr);
+		const reported: unknown[] = [];
+		vi.stubGlobal("reportError", (error: unknown) => reported.push(error));
+		const stream = new ServerEventStream(`${SERVER}/events`);
+		const failure = new Error("listener failed");
+		stream.addEventListener("message", (event) => {
+			if (event.data === "first") throw failure;
+		});
+		const seen = record(stream, "message");
+		latest().answer();
+		expect(() =>
+			latest().chunk("data: first\n\ndata: second\n\n"),
+		).not.toThrow();
+		latest().chunk("data: third\n\n");
+		expect(reported).toEqual([failure]);
+		expect(seen).toEqual([
+			["message", "first"],
+			["message", "second"],
+			["message", "third"],
+		]);
+		stream.close();
+	});
+
 	it("reconnects after a dropped connection, with Last-Event-ID and the server's retry", () => {
 		vi.useFakeTimers();
 		FakeXhr.all = [];
