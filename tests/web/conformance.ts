@@ -106,6 +106,22 @@ function xhr(
 	});
 }
 
+/** The data and last event id of the first `count` messages of an event stream, closed after. */
+function messages(url: string, count: number): Promise<string[][]> {
+	const source = new EventSource(url);
+	const seen: string[][] = [];
+	return withTimeout(
+		new Promise<string[][]>((resolve) => {
+			source.addEventListener("message", (event) => {
+				seen.push([event.data, event.lastEventId]);
+				if (seen.length === count) resolve(seen);
+			});
+		}),
+		5000,
+		"event stream",
+	).finally(() => source.close());
+}
+
 function socket(url: string, protocols?: string[]): Promise<WebSocket> {
 	return withTimeout(
 		new Promise((resolve, reject) => {
@@ -513,6 +529,16 @@ export function tests(base: string): Test[] {
 				ok(states.includes(3), "LOADING seen");
 				eq(x.getResponseHeader("Content-Type"), "text/event-stream");
 			},
+		],
+		[
+			"EventSource: a lone CR ends a line, the last one before the end too",
+			async () => {
+				eq(await messages(`${base}/sse`, 2), [
+					["complete", "42"],
+					["after 42", "42"],
+				]);
+			},
+			"EventSource",
 		],
 		[
 			"XMLHttpRequest: arraybuffer, json, POST body",

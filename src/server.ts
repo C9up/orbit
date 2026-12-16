@@ -335,6 +335,8 @@ export class ServerEventStream {
 		this.#request = request;
 		let read = 0;
 		let buffer = "";
+		// The text read so far ends with a `\r`.
+		let afterCr = false;
 		let type = "";
 		let data: string[] = [];
 		// The id of the event being read: the stream's own moves to it only
@@ -393,14 +395,16 @@ export class ServerEventStream {
 			if (this.#request !== request || fail()) return;
 			const text = request.responseText;
 			if (text.length <= read) return;
-			let pending = buffer + text.slice(read);
+			let fresh = text.slice(read);
 			read = text.length;
-			// A trailing `\r` may be the first half of a `\r\n` split across
-			// chunks: hold it back, or the `\n` would end a second, empty line.
-			const held = pending.endsWith("\r") ? "\r" : "";
-			if (held !== "") pending = pending.slice(0, -1);
+			// A `\r` ends its line at once, as the standard's parser does; when
+			// it was the first half of a `\r\n` split across chunks, the `\n`
+			// that starts this chunk belongs to it and ends no second line.
+			if (afterCr && fresh.startsWith("\n")) fresh = fresh.slice(1);
+			const pending = buffer + fresh;
+			afterCr = pending.endsWith("\r");
 			const parts = pending.split(/\r\n|\r|\n/);
-			buffer = (parts.pop() ?? "") + held;
+			buffer = parts.pop() ?? "";
 			let crossed = false;
 			for (const part of parts) {
 				line(part);

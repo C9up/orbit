@@ -246,6 +246,49 @@ describe("ServerEventStream", () => {
 		]);
 	});
 
+	it("ends a line at a lone CR at once, even the last one before the connection ends", () => {
+		vi.useFakeTimers();
+		FakeXhr.all = [];
+		vi.stubGlobal("XMLHttpRequest", FakeXhr);
+		const stream = new ServerEventStream(`${SERVER}/events`);
+		const seen: Array<[string | undefined, string | undefined]> = [];
+		stream.addEventListener("message", (event) =>
+			seen.push([event.data, event.lastEventId]),
+		);
+		const first = latest();
+		first.answer();
+		// The event is whole on its last CR: no later text is waited for.
+		first.chunk("retry: 0\rid: 42\rdata: complete\r\r");
+		expect(seen).toEqual([["complete", "42"]]);
+		// A CR, then a LF at the start of the next chunk: one line end.
+		first.chunk("data: a\r");
+		first.chunk("\ndata: b\r");
+		first.chunk("\n\r");
+		expect(seen).toEqual([
+			["complete", "42"],
+			["a\nb", "42"],
+		]);
+		// An event with no blank line before the end stays unfinished.
+		first.chunk("id: 43\rdata: cut\r");
+		first.end();
+		vi.advanceTimersByTime(0);
+		expect(FakeXhr.all).toHaveLength(2);
+		expect(latest().headers["last-event-id"]).toBe("42");
+
+		// The last CR before the end of a response ends the event as well.
+		latest().answer();
+		latest().chunk("id: 44\rdata: last\r\r");
+		latest().end();
+		vi.advanceTimersByTime(0);
+		expect(latest().headers["last-event-id"]).toBe("44");
+		expect(seen).toEqual([
+			["complete", "42"],
+			["a\nb", "42"],
+			["last", "44"],
+		]);
+		stream.close();
+	});
+
 	it("reconnects after a dropped connection, with Last-Event-ID and the server's retry", () => {
 		vi.useFakeTimers();
 		FakeXhr.all = [];

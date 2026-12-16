@@ -3,6 +3,7 @@ import {
 	type FakeModules,
 	installFakeModules,
 } from "../../src/modulesTesting.js";
+import { ServerEventStream } from "../../src/server.js";
 import { standardCrypto } from "../../src/web/crypto.js";
 import {
 	cancelAnimationFrame,
@@ -37,6 +38,9 @@ beforeAll(async () => {
 		put(name, value);
 	}
 	put("crypto", { ...standardCrypto });
+	// orbit installs no EventSource global: its stand-in is the server's
+	// event stream, which the suite checks against the browser's EventSource.
+	put("EventSource", ServerEventStream);
 	put("__jshostRequestFrame", () =>
 		setTimeout(
 			() => Reflect.get(globalThis, "__jshostFrame")(performance.now()),

@@ -89,6 +89,19 @@ async function route(req, res, url) {
 		res.end();
 		return;
 	}
+	if (path === "/sse") {
+		res.setHeader("content-type", "text/event-stream");
+		res.setHeader("cache-control", "no-cache");
+		const after = req.headers["last-event-id"];
+		// Every line ends with a lone CR, the last one just before the end of
+		// the response; the reconnection learns which id it resumes after.
+		res.end(
+			after === undefined
+				? "retry: 50\rid: 42\rdata: complete\r\r"
+				: `data: after ${after}\n\n`,
+		);
+		return;
+	}
 	if (path === "/upload") {
 		const raw = await body(req);
 		const type = req.headers["content-type"] ?? "";
