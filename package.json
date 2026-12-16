@@ -74,6 +74,7 @@
     "@c9up/aurora": "^0.1.53",
     "@c9up/photon": "^0.1.25",
     "@tailwindcss/cli": "^4.3.3",
+    "@types/node": "^22.20.1",
     "@vitest/coverage-v8": "4.1.12",
     "tailwindcss": "^4.3.3",
     "typescript": "^6.0.3",
