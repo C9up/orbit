@@ -107,10 +107,16 @@ Variants are conditions on orbit's own tree, followed when they change:
 - `dark:` and the theme's dark values, through `colorScheme("dark")`;
 - an ancestor (`group-data-[…]:`), a previous sibling (`peer-checked:`), the
   element's children and descendants (`*:`, `space-y-*`, `[&_svg]:size-4`);
+- what the element contains (`has-[>svg]:`, `has-data-[slot=footer]:`,
+  `has-checked:`, `group-has-[…]:`, `peer-has-[…]:`): a child (`>`) or a
+  descendant matching a tag, classes, attributes, `:checked`, `:disabled` or
+  `:is(…)` of those; followed as children come, go and change. A deeper
+  selector (`a b`, `+`, `~`) or a state orbit does not see (`:focus-visible`)
+  never matches;
 - the viewport's width (`sm:`, `md:`).
 
 What a touch screen never is (`hover:` sits behind `@media (hover:hover)`),
-what orbit does not see yet (`:has()`, `:first-child`, `::after`) and what it
+what orbit does not see yet (`:first-child`, `::after`) and what it
 does not draw (transitions, transforms, radial and conic gradients, `grid` —
 laid out as a column) leave the class known and inert. A class the stylesheet
 does not have lands in `unknownClasses` (the first 1024 met).

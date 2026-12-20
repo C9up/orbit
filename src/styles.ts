@@ -82,6 +82,11 @@ export interface StyledElement {
 	readonly parent: StyledElement | null;
 	/** The element sibling just before this one, if any. */
 	readonly previous: StyledElement | null;
+	/**
+	 * Its element children (reactive), kept when the table has `has-*` rules
+	 * (`followsChildren`); absent, `has-*` never holds.
+	 */
+	children?(): readonly StyledElement[];
 	/** Custom properties this element passes down (resolved), set once computed. */
 	vars?: ReadonlyMap<string, string>;
 }
@@ -109,6 +114,13 @@ let elementRules = new Map<string, Indexed[]>();
 let relatedRules = new Map<string, Indexed[]>();
 let known = new Set<string>();
 let properties: StyleTable["properties"] = {};
+/** The table has `has-*` rules: elements keep their children for them. */
+let hasRules = false;
+
+/** Whether elements must keep their children, for the table's `has-*` rules. */
+export function followsChildren(): boolean {
+	return hasRules;
+}
 
 /**
  * Classes an element asked for that the app's stylesheet does not have: the
@@ -164,6 +176,8 @@ export function useStyles(table: unknown): void {
 	computedCache.clear();
 	known = new Set(table.inert);
 	properties = table.properties;
+	hasRules = table.rules.some((rule) => (rule.when ?? []).some(usesHas));
+	hasSelectors.clear();
 	table.rules.forEach((rule, order) => {
 		if (rule.class === undefined) {
 			const tag = rule.element ?? "*";
@@ -242,8 +256,154 @@ function holds(cond: StyleCondition, el: StyledElement): boolean {
 	if ("previousAdjacent" in cond)
 		return el.previous !== null && matches(el.previous, cond.previousAdjacent);
 	if ("dir" in cond) return cond.dir === "ltr";
-	// A touch screen is never hovered; orbit does not see :has() or positions yet.
+	if ("has" in cond) return contains(el, cond.has);
+	// A touch screen is never hovered; orbit does not see positions yet.
 	return false;
+}
+
+function usesHas(cond: StyleCondition): boolean {
+	if ("has" in cond) return true;
+	if ("not" in cond) return cond.not.some(usesHas);
+	if ("any" in cond) return cond.any.some(usesHas);
+	if ("all" in cond) return cond.all.some(usesHas);
+	if ("ancestor" in cond) return cond.ancestor.when.some(usesHas);
+	if ("parent" in cond) return cond.parent.when.some(usesHas);
+	if ("previous" in cond) return cond.previous.when.some(usesHas);
+	if ("previousAdjacent" in cond)
+		return cond.previousAdjacent.when.some(usesHas);
+	return false;
+}
+
+// ─── :has() ──────────────────────────────────────────────────────────
+
+/** One compound selector of a `:has()`: a tag (or any) and its conditions. */
+interface Compound {
+	tag: string | null;
+	when: StyleCondition[];
+}
+
+/** A `:has()` argument: its children only (`>`) or all descendants; any of `of`. */
+interface HasSelector {
+	child: boolean;
+	of: Compound[];
+}
+
+/** Parsed `:has()` arguments, null when orbit cannot read one (it then never holds). */
+const hasSelectors = new Map<string, HasSelector | null>();
+
+/** Pseudo-classes as the stylesheet's own variants read them (`disabled:` is the attribute). */
+const PSEUDO: { [name: string]: StyleCondition } = {
+	checked: { attribute: "checked", equals: null },
+	disabled: { attribute: "disabled", equals: null },
+	enabled: { not: [{ attribute: "disabled", equals: null }] },
+};
+
+const ATTRIBUTE =
+	/^\[\s*([\w-]+)\s*(?:([*^$~|]?)=\s*(?:"([^"]*)"|'([^']*)'|([^\]\s"']+))\s*)?\]/;
+
+/** `svg`, `[data-slot="x"]`, `.a:checked`: one compound, or null past what orbit reads. */
+function compound(text: string): Compound | null {
+	let rest = text;
+	let tag: string | null = null;
+	const head = /^(\*|[a-zA-Z][\w-]*)/.exec(rest);
+	if (head) {
+		tag = head[1] === "*" ? null : (head[1] as string).toLowerCase();
+		rest = rest.slice(head[0].length);
+	}
+	const when: StyleCondition[] = [];
+	while (rest !== "") {
+		const attr = ATTRIBUTE.exec(rest);
+		if (attr) {
+			const [all, name, op, dq, sq, bare] = attr as unknown as string[];
+			const value = dq ?? sq ?? bare;
+			if (value === undefined)
+				when.push({ attribute: name as string, equals: null });
+			else if (op === "" || op === undefined)
+				when.push({ attribute: name as string, equals: value });
+			else
+				when.push({
+					attribute: name as string,
+					operator: op as "*" | "^" | "$" | "~" | "|",
+					value,
+				});
+			rest = rest.slice((all as string).length);
+			continue;
+		}
+		const other = /^([.:])([\w-]+)/.exec(rest);
+		if (!other) return null;
+		const [all, kind, name] = other as unknown as [string, string, string];
+		if (kind === ".") when.push({ class: name });
+		// A state orbit does not follow (`:focus-visible`) never holds, as in `hits`.
+		else when.push(PSEUDO[name] ?? { state: name });
+		rest = rest.slice(all.length);
+	}
+	return tag === null && when.length === 0 && !head ? null : { tag, when };
+}
+
+/** `> svg`, `:is([data-slot=x], img)`: what `has-*` compiles to. */
+function parseHas(selector: string): HasSelector | null {
+	let text = selector.trim();
+	const child = text.startsWith(">");
+	if (child) text = text.slice(1).trim();
+	const list =
+		text.startsWith(":is(") && text.endsWith(")")
+			? splitTop(text.slice(4, -1))
+			: [text];
+	const of: Compound[] = [];
+	for (const item of list) {
+		const c = compound(item.trim());
+		// A descendant chain or a combinator inside is past what orbit reads.
+		if (!c) return null;
+		of.push(c);
+	}
+	return of.length > 0 ? { child, of } : null;
+}
+
+/** `a, b` split at its top-level commas. */
+function splitTop(text: string): string[] {
+	const out: string[] = [];
+	let depth = 0;
+	let start = 0;
+	for (let i = 0; i < text.length; i++) {
+		const ch = text[i];
+		if (ch === "(" || ch === "[") depth++;
+		else if (ch === ")" || ch === "]") depth--;
+		else if (ch === "," && depth === 0) {
+			out.push(text.slice(start, i));
+			start = i + 1;
+		}
+	}
+	out.push(text.slice(start));
+	return out;
+}
+
+function selectorOf(text: string): HasSelector | null {
+	if (hasSelectors.has(text)) return hasSelectors.get(text) ?? null;
+	const parsed = parseHas(text);
+	if (hasSelectors.size >= CACHE_LIMIT) hasSelectors.clear();
+	hasSelectors.set(text, parsed);
+	return parsed;
+}
+
+/** `:has(<selector>)` on `el`: a child (`>`) or a descendant matches. */
+function contains(el: StyledElement, selector: string): boolean {
+	const sel = selectorOf(selector);
+	if (!sel) return false;
+	const visit = (parent: StyledElement): boolean => {
+		for (const kid of parent.children?.() ?? []) {
+			if (sel.of.some((c) => matchesCompound(kid, c))) return true;
+			if (!sel.child && visit(kid)) return true;
+		}
+		return false;
+	};
+	return visit(el);
+}
+
+function matchesCompound(el: StyledElement, c: Compound): boolean {
+	return (
+		(c.tag === null || el.tag === c.tag) &&
+		c.when.every((cond) => holds(cond, el))
+	);
 }
 
 function mediaHolds(media: StyleRule["media"]): boolean {
@@ -1055,7 +1215,8 @@ function structural(cond: StyleCondition, attributes: Set<string>): boolean {
 		"ancestor" in cond ||
 		"parent" in cond ||
 		"previous" in cond ||
-		"previousAdjacent" in cond
+		"previousAdjacent" in cond ||
+		"has" in cond
 	);
 }
 

@@ -73,6 +73,7 @@ import { Stack } from "./stack.js";
 import {
 	type Computed,
 	computeStyle,
+	followsChildren,
 	type StyledElement,
 	viewportSize,
 } from "./styles.js";
@@ -1021,9 +1022,44 @@ function styled(tag: string, attrs: Attrs, ctx: Ctx, root = false): Styled {
 		},
 	};
 	ctx.siblings.last = el;
+	if (followsChildren()) followChildren(el, ctx.parent);
 	const computed = memo(() => computeStyle(el, ctx.text()));
 	holder.computed = computed;
 	return { el, computed };
+}
+
+/** An element's children, for `has-*`: a list, and a version bumped when it changes. */
+interface Kids {
+	list: StyledElement[];
+	version: Signal<number> | null;
+}
+
+const kidsOf = new WeakMap<StyledElement, Kids>();
+
+/**
+ * Give `el` its reactive children, and add it to its parent's: `has-*` reads
+ * them. The version signal exists once a style has read the list, so a tree
+ * no `has-*` rule looks at pays an array push per element and nothing more.
+ */
+function followChildren(el: StyledElement, parent: StyledElement | null): void {
+	const kids: Kids = { list: [], version: null };
+	kidsOf.set(el, kids);
+	el.children = () => {
+		kids.version ??= signal(0);
+		kids.version();
+		return kids.list;
+	};
+	const above = parent ? kidsOf.get(parent) : undefined;
+	if (!above) return;
+	above.list.push(el);
+	above.version?.((v) => v + 1);
+	// Taken away with the region that built it (a list row, a branch).
+	collecting?.push(() => {
+		const at = above.list.indexOf(el);
+		if (at < 0) return;
+		above.list.splice(at, 1);
+		above.version?.((v) => v + 1);
+	});
 }
 
 // Computed styles are shared between elements alike (styles.ts); what is

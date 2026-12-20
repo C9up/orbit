@@ -255,6 +255,49 @@ describe("the app's style table", () => {
 		expect(propsOf(wide, "RCTView", (p) => p.height === 36).width).toBe(48);
 	});
 
+	it("matches what an element contains (has-*): children, descendants, and as they change", async () => {
+		const host = setup();
+		const footer = signal(false);
+		const state = signal("closed");
+		mount(
+			html`<div><div class="h-11 has-[>svg]:gap-5"><svg viewBox="0 0 1 1"><path d="M0 0h1" /></svg></div><div class="h-12 has-[>svg]:gap-5"><div><svg viewBox="0 0 1 1"><path d="M0 0h1" /></svg></div></div><div class="h-13 pb-4 has-data-[slot=footer]:pb-0"><div>${() => (footer() ? html`<div data-slot="footer"></div>` : null)}</div></div><div class="h-14 has-data-[state=open]:w-10 has-[:focus-visible]:w-12"><div data-state="${state}"></div></div></div>`,
+			{ viewport },
+		);
+		const box = (h: number) => propsOf(host, "RCTView", (p) => p.height === h);
+		// `>`: a child, not a grandchild.
+		expect(box(44).gap).toBe(20);
+		expect(box(48).gap).toBeUndefined();
+		// Any descendant, followed as it comes and goes.
+		expect(box(52).paddingBottom).toBe(16);
+		const before = host.batches.length;
+		footer(true);
+		await Promise.resolve();
+		// The footer and the parent's new padding go to the host together.
+		expect(host.batches.length).toBe(before + 1);
+		// pb-0: back to the default, sent as null.
+		expect(box(52).paddingBottom ?? 0).toBe(0);
+		footer(false);
+		await Promise.resolve();
+		expect(box(52).paddingBottom).toBe(16);
+		// A child's attribute, followed; a state orbit does not see never holds.
+		expect(box(56).width).toBeUndefined();
+		state("open");
+		await Promise.resolve();
+		expect(box(56).width).toBe(40);
+	});
+
+	it("matches a group or a peer by what it contains (group-has-*, peer-has-*)", () => {
+		const host = setup();
+		mount(
+			html`<div><div class="group/field"><div data-slot="icon"></div><div class="h-11 group-has-[[data-slot=icon]]/field:w-10"></div></div><div class="group/field"><div class="h-12 group-has-[[data-slot=icon]]/field:w-10"></div></div><div class="peer"><div class="on"></div></div><div class="h-13 peer-has-[.on]:w-12"></div></div>`,
+			{ viewport },
+		);
+		const box = (h: number) => propsOf(host, "RCTView", (p) => p.height === h);
+		expect(box(44).width).toBe(40);
+		expect(box(48).width).toBeUndefined();
+		expect(box(52).width).toBe(48);
+	});
+
 	it("composes the variables classes share: leading over text size, shrink in a flex row", () => {
 		const host = setup();
 		mount(
