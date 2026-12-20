@@ -1969,6 +1969,73 @@ mod tests {
         assert_eq!(at(&host, 3), (260.0, 0.0, 40.0, 10.0));
         assert_eq!(at(&host, 4), (200.0, 10.0, 100.0, 10.0));
 
+        // `repeat(auto-fit, minmax(100px, 1fr))`: three tracks fit, the
+        // empty one collapses and the two items share the width; with
+        // `auto-fill` it stays.
+        for (count, width) in [("auto-fit", 150.0), ("auto-fill", 100.0)] {
+            let mut host = Host::default();
+            host.set_viewport(300.0, 600.0);
+            commit(
+                &mut host,
+                &format!(
+                    r#"[["c",1,"RCTView",{{}}],["c",5,"RCTView",{{"display":"grid","gridTemplateColumns":"[{{\"repeat\":\"{count}\",\"tracks\":[{{\"min\":100,\"max\":\"1fr\"}}]}}]"}}],
+                    ["c",2,"RCTView",{{"height":10}}],["c",3,"RCTView",{{"height":10}}],
+                    ["k",5,[2,3]],["k",1,[5]],["r",1]]"#
+                ),
+            );
+            assert_eq!(at(&host, 3), (width, 0.0, width, 10.0), "{count}");
+        }
+
+        // `grid-flow-row-dense`: the third item fills the hole the second
+        // (two columns wide) left at the end of the first row.
+        for (flow, third) in [("row dense", (200.0, 0.0)), ("row", (200.0, 10.0))] {
+            let mut host = Host::default();
+            host.set_viewport(300.0, 600.0);
+            commit(
+                &mut host,
+                &format!(
+                    r#"[["c",1,"RCTView",{{}}],["c",5,"RCTView",{{"display":"grid","gridAutoFlow":"{flow}","gridTemplateColumns":"[{{\"repeat\":3,\"tracks\":[{{\"min\":0,\"max\":\"1fr\"}}]}}]"}}],
+                    ["c",2,"RCTView",{{"height":10,"gridColumnStart":"span 2","gridColumnEnd":"span 2"}}],
+                    ["c",3,"RCTView",{{"height":10,"gridColumnStart":"span 2","gridColumnEnd":"span 2"}}],
+                    ["c",4,"RCTView",{{"height":10}}],
+                    ["k",5,[2,3,4]],["k",1,[5]],["r",1]]"#
+                ),
+            );
+            let (x, y, _, _) = at(&host, 4);
+            assert_eq!((x, y), third, "{flow}");
+        }
+
+        // `fit-content(50px)`, `fit-content(100px)`, `max-content` and
+        // `min-content` tracks around a wrapping row of two 40 px boxes
+        // (min-content 40, max-content 80): the first clamps it to 50, the
+        // second keeps its 80, which a fixed 100 px track would not.
+        let mut host = Host::default();
+        host.set_viewport(300.0, 600.0);
+        let wrap = |tag: i32| {
+            format!(
+                r#"["c",{tag},"RCTView",{{"flexDirection":"row","flexWrap":"wrap"}}],["c",{a},"RCTView",{{"width":40,"height":10}}],["c",{b},"RCTView",{{"width":40,"height":10}}],["k",{tag},[{a},{b}]]"#,
+                a = tag * 10,
+                b = tag * 10 + 1
+            )
+        };
+        commit(
+            &mut host,
+            &format!(
+                r#"[["c",1,"RCTView",{{}}],["c",5,"RCTView",{{"display":"grid","gridTemplateColumns":"[{{\"fit\":50}},{{\"fit\":100}},\"max-content\",\"min-content\",\"1fr\"]"}}],
+                {},{},{},{},["c",4,"RCTView",{{"height":10}}],
+                ["k",5,[2,7,3,6,4]],["k",1,[5]],["r",1]]"#,
+                wrap(2),
+                wrap(7),
+                wrap(3),
+                wrap(6)
+            ),
+        );
+        assert_eq!(at(&host, 2).2, 50.0);
+        assert_eq!(at(&host, 7).2, 80.0);
+        assert_eq!(at(&host, 3).2, 80.0);
+        assert_eq!(at(&host, 6).2, 40.0);
+        assert_eq!(at(&host, 4), (250.0, 0.0, 50.0, 10.0));
+
         // A list the host cannot read leaves an implicit grid: one column.
         let mut host = Host::default();
         host.set_viewport(300.0, 600.0);
