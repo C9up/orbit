@@ -709,6 +709,87 @@ function length(v: string, fontSize: number): number | string | undefined {
 	}
 }
 
+/**
+ * A grid track as the host reads it: a length (px), a percentage (`"12%"`),
+ * `"auto"`, `"min-content"`, `"max-content"`, a flexible length (`"1fr"`),
+ * `{ min, max }` for `minmax()` and `{ fit }` for `fit-content()`.
+ */
+export type Track =
+	| number
+	| string
+	| { min: Track; max: Track }
+	| { fit: number | string };
+
+/** A template's entry: a track, or `repeat()` of tracks. */
+export type TemplateTrack =
+	| Track
+	| { repeat: number | "auto-fill" | "auto-fit"; tracks: Track[] };
+
+/** One track (`1fr`, `minmax(0, 1fr)`, `12rem` once resolved), or undefined. */
+function track(v: string, fontSize: number): Track | undefined {
+	if (v === "auto" || v === "min-content" || v === "max-content") return v;
+	if (/^\d*\.?\d+fr$/.test(v)) return v;
+	const fn = /^(minmax|fit-content)\((.*)\)$/.exec(v);
+	if (fn) {
+		const args = split(fn[2] ?? "", ",");
+		if (fn[1] === "fit-content") {
+			const fit =
+				args.length === 1 ? length(args[0] ?? "", fontSize) : undefined;
+			return fit === undefined || fit === "auto" ? undefined : { fit };
+		}
+		const [lo, hi] = args.map((a) => track(a, fontSize));
+		// A flexible minimum is invalid in CSS (`minmax(1fr, 2fr)`).
+		if (args.length !== 2 || lo === undefined || hi === undefined)
+			return undefined;
+		if (typeof lo === "string" && lo.endsWith("fr")) return undefined;
+		return { min: lo, max: hi };
+	}
+	const n = length(v, fontSize);
+	return n === "auto" ? "auto" : n;
+}
+
+/**
+ * `grid-template-*` / `grid-auto-*`: the tracks, or undefined for `none`
+ * and what the host does not read (named lines, `subgrid`, `masonry`).
+ */
+function trackList(
+	v: string,
+	fontSize: number,
+	template: boolean,
+): TemplateTrack[] | undefined {
+	if (v === "none" || v.includes("[")) return undefined;
+	const out: TemplateTrack[] = [];
+	for (const part of split(v, " ")) {
+		const rep = /^repeat\((.*)\)$/.exec(part);
+		if (rep && template) {
+			const [count = "", ...rest] = split(rep[1] ?? "", ",");
+			const tracks = split(rest.join(","), " ").map((t) => track(t, fontSize));
+			if (!tracks.length || tracks.some((t) => t === undefined))
+				return undefined;
+			const n = Number(count);
+			if (count === "auto-fill" || count === "auto-fit")
+				out.push({ repeat: count, tracks: tracks as Track[] });
+			else if (Number.isInteger(n) && n > 0)
+				out.push({ repeat: n, tracks: tracks as Track[] });
+			else return undefined;
+			continue;
+		}
+		const t = track(part, fontSize);
+		if (t === undefined) return undefined;
+		out.push(t);
+	}
+	return out.length ? out : undefined;
+}
+
+/** A grid line: a line number (`2`, `-1`), `"span n"`, or `"auto"`. */
+function gridLine(v: string): number | string | undefined {
+	if (v === "auto") return "auto";
+	const span = /^span\s+(\d+)$/.exec(v);
+	if (span) return Number(span[1]) > 0 ? `span ${span[1]}` : undefined;
+	const n = Number(v);
+	return Number.isInteger(n) && n !== 0 ? n : undefined;
+}
+
 const ALIGN: { [v: string]: string } = {
 	start: "flex-start",
 	"flex-start": "flex-start",
@@ -773,11 +854,66 @@ function apply(
 	};
 	switch (prop) {
 		case "display":
-			// The host lays every box out as flex; only `none` is sent.
-			if (v === "none") out.display = "none";
+			// The host lays a box out as flex unless told `none` or `grid`.
+			if (v === "none" || v === "grid") out.display = v;
+			else if (v === "inline-grid") out.display = "grid";
 			else delete out.display;
 			state.flex = v === "flex" || v === "inline-flex";
 			return;
+		case "grid-template-columns":
+		case "grid-template-rows":
+		case "grid-auto-columns":
+		case "grid-auto-rows": {
+			const key = prop.replace(/-(\w)/g, (_, c: string) => c.toUpperCase());
+			const list = trackList(v, state.fontSize, prop.includes("template"));
+			// Sent as JSON text: a style value is a string or a number, and an
+			// unchanged list then compares equal.
+			if (list) out[key] = JSON.stringify(list);
+			else delete out[key];
+			return;
+		}
+		case "grid-auto-flow":
+			if (/^(row|column)?\s*(dense)?$/.test(v))
+				out.gridAutoFlow = `${/column/.test(v) ? "column" : "row"}${/dense/.test(v) ? " dense" : ""}`;
+			return;
+		case "grid-column":
+		case "grid-row": {
+			const [a = "auto", b] = v.split("/").map((x) => x.trim());
+			const base = prop === "grid-column" ? "gridColumn" : "gridRow";
+			// `grid-column: 2` alone ends `auto`: one track after its start.
+			set(`${base}Start`, gridLine(a));
+			set(`${base}End`, gridLine(b ?? "auto"));
+			return;
+		}
+		case "grid-column-start":
+		case "grid-column-end":
+		case "grid-row-start":
+		case "grid-row-end":
+			set(
+				prop.replace(/-(\w)/g, (_, c: string) => c.toUpperCase()),
+				gridLine(v),
+			);
+			return;
+		case "justify-items":
+		case "justify-self": {
+			const key = prop === "justify-items" ? "justifyItems" : "justifySelf";
+			set(key, ALIGN[v.replace(/^(safe|unsafe|legacy) /, "")]);
+			return;
+		}
+		case "place-items":
+		case "place-self":
+		case "place-content": {
+			const [a = "", b = a] = split(v, " ");
+			const [alignKey, justifyKey] =
+				prop === "place-items"
+					? ["alignItems", "justifyItems"]
+					: prop === "place-self"
+						? ["alignSelf", "justifySelf"]
+						: ["alignContent", "justifyContent"];
+			set(alignKey, ALIGN[a]);
+			set(justifyKey, ALIGN[b]);
+			return;
+		}
 		case "width":
 		case "height":
 		case "min-width":

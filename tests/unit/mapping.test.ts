@@ -298,6 +298,86 @@ describe("the app's style table", () => {
 		expect(box(52).width).toBe(48);
 	});
 
+	it("reads the grid: tracks, placement and alignment (grid-*, col-*, row-*, place-*)", () => {
+		const host = setup();
+		mount(
+			html`<div>
+				<div class="h-11 grid grid-cols-[auto_1fr] gap-x-2 justify-items-center">
+					<div class="h-1 row-span-2 justify-self-end"></div>
+					<div class="h-2 col-start-2"></div>
+				</div>
+				<div class="h-12 inline-grid grid-cols-3 grid-rows-[auto_minmax(4rem,1fr)] auto-rows-min grid-flow-col-dense place-items-center">
+					<div class="h-3 col-span-2 -col-end-1"></div>
+					<div class="h-4 col-[1/-1] row-start-1 place-self-start"></div>
+				</div>
+				<div class="h-13 grid grid-cols-[repeat(auto-fill,minmax(8rem,1fr))] grid-rows-[fit-content(10rem)_12%] place-content-between"></div>
+				<div class="h-14 grid grid-cols-[[full-start]_1fr] grid-rows-none"></div>
+			</div>`,
+			{ viewport },
+		);
+		const view = (h: number) => propsOf(host, "RCTView", (p) => p.height === h);
+		const tracks = (v: unknown) => JSON.parse(String(v));
+		const alert = view(44);
+		expect(alert).toMatchObject({
+			display: "grid",
+			columnGap: 8,
+			justifyItems: "center",
+		});
+		expect(tracks(alert.gridTemplateColumns)).toEqual(["auto", "1fr"]);
+		expect(alert.flexDirection).toBeUndefined();
+		expect(view(4)).toMatchObject({
+			gridRowStart: "span 2",
+			gridRowEnd: "span 2",
+			justifySelf: "flex-end",
+		});
+		// A grid item does not shrink as a flex item does.
+		expect(view(4).flexShrink).toBeUndefined();
+		expect(view(8)).toMatchObject({ gridColumnStart: 2 });
+		expect(view(8).gridColumnEnd).toBeUndefined();
+
+		const three = view(48);
+		expect(three).toMatchObject({
+			display: "grid",
+			gridAutoFlow: "column dense",
+			alignItems: "center",
+			justifyItems: "center",
+		});
+		expect(tracks(three.gridTemplateColumns)).toEqual([
+			{ repeat: 3, tracks: [{ min: 0, max: "1fr" }] },
+		]);
+		expect(tracks(three.gridTemplateRows)).toEqual([
+			"auto",
+			{ min: 64, max: "1fr" },
+		]);
+		expect(tracks(three.gridAutoRows)).toEqual(["min-content"]);
+		expect(view(12)).toMatchObject({
+			gridColumnStart: "span 2",
+			gridColumnEnd: -1,
+		});
+		expect(view(16)).toMatchObject({
+			gridColumnStart: 1,
+			gridColumnEnd: -1,
+			gridRowStart: 1,
+			alignSelf: "flex-start",
+			justifySelf: "flex-start",
+		});
+
+		const fill = view(52);
+		expect(tracks(fill.gridTemplateColumns)).toEqual([
+			{ repeat: "auto-fill", tracks: [{ min: 128, max: "1fr" }] },
+		]);
+		expect(tracks(fill.gridTemplateRows)).toEqual([{ fit: 160 }, "12%"]);
+		expect(fill).toMatchObject({
+			alignContent: "space-between",
+			justifyContent: "space-between",
+		});
+		// Named lines are not read: the box stays a grid, with implicit tracks.
+		const named = view(56);
+		expect(named.display).toBe("grid");
+		expect(named.gridTemplateColumns).toBeUndefined();
+		expect(named.gridTemplateRows).toBeUndefined();
+	});
+
 	it("composes the variables classes share: leading over text size, shrink in a flex row", () => {
 		const host = setup();
 		mount(

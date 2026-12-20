@@ -1220,8 +1220,11 @@ function scrollElement(
 	const split = (c: Computed) => {
 		const outer: Style = {};
 		const content: Style = {};
+		// A scrolling grid lays its content container out as the grid.
 		for (const [key, value] of Object.entries(boxOf(c, ctx)))
-			(CONTENT_KEYS.has(key) ? content : outer)[key] = value;
+			(CONTENT_KEYS.has(key) || (key === "display" && value === "grid")
+				? content
+				: outer)[key] = value;
 		if (c.flex && content.flexDirection === undefined)
 			content.flexDirection = "row";
 		return { outer, content };
@@ -1263,6 +1266,13 @@ const CONTENT_KEYS = new Set([
 	"flexWrap",
 	"alignItems",
 	"justifyContent",
+	"alignContent",
+	"justifyItems",
+	"gridTemplateColumns",
+	"gridTemplateRows",
+	"gridAutoColumns",
+	"gridAutoRows",
+	"gridAutoFlow",
 ]);
 
 // ─── Text fields ─────────────────────────────────────────────────

@@ -25,7 +25,9 @@ pub mod motion;
 pub mod vector;
 
 use serde_json::{Map, Value};
+use taffy::geometry::MinMax;
 use taffy::prelude::*;
+use taffy::style::GridTemplateRepetition;
 
 /// Measures encoded text (see `encode_text`) under a maximum width, in dp.
 /// Returns the width and height as the high and low 32 bits of f32 bit patterns.
@@ -335,7 +337,142 @@ fn justify(v: &Value) -> Option<JustifyContent> {
         "space-between" => Some(JustifyContent::SPACE_BETWEEN),
         "space-around" => Some(JustifyContent::SPACE_AROUND),
         "space-evenly" => Some(JustifyContent::SPACE_EVENLY),
+        "stretch" => Some(JustifyContent::STRETCH),
         _ => None,
+    }
+}
+
+/// A track's minimum: a length, a percentage, `auto`, `min-content` or
+/// `max-content` (a flexible minimum is invalid, as in CSS).
+fn min_track(v: &Value) -> Option<MinTrackSizingFunction> {
+    match v {
+        Value::String(s) if s.ends_with('%') => {
+            percent(s).map(|p| MinTrackSizingFunction::percent(p / 100.0))
+        }
+        Value::String(s) => match s.as_str() {
+            "auto" => Some(MinTrackSizingFunction::auto()),
+            "min-content" => Some(MinTrackSizingFunction::min_content()),
+            "max-content" => Some(MinTrackSizingFunction::max_content()),
+            _ => None,
+        },
+        _ => num(v).map(MinTrackSizingFunction::length),
+    }
+}
+
+/// A track's maximum: what a minimum takes, a flexible length (`1fr`) and
+/// `fit-content()` (`{"fit": 120}`).
+fn max_track(v: &Value) -> Option<MaxTrackSizingFunction> {
+    match v {
+        Value::String(s) if s.ends_with("fr") => s[..s.len() - 2]
+            .parse::<f32>()
+            .ok()
+            .filter(|f| *f >= 0.0)
+            .map(MaxTrackSizingFunction::fr),
+        Value::String(s) if s.ends_with('%') => {
+            percent(s).map(|p| MaxTrackSizingFunction::percent(p / 100.0))
+        }
+        Value::String(s) => match s.as_str() {
+            "auto" => Some(MaxTrackSizingFunction::auto()),
+            "min-content" => Some(MaxTrackSizingFunction::min_content()),
+            "max-content" => Some(MaxTrackSizingFunction::max_content()),
+            _ => None,
+        },
+        Value::Object(o) => match o.get("fit")? {
+            Value::String(s) if s.ends_with('%') => {
+                percent(s).map(|p| MaxTrackSizingFunction::fit_content_percent(p / 100.0))
+            }
+            f => num(f).map(MaxTrackSizingFunction::fit_content_px),
+        },
+        _ => num(v).map(MaxTrackSizingFunction::length),
+    }
+}
+
+/// One track, as CSS reads it: `1fr` is `minmax(auto, 1fr)`,
+/// `fit-content(x)` is `minmax(auto, fit-content(x))`, `{"min", "max"}` is
+/// `minmax()`, anything else is both its minimum and its maximum.
+fn track(v: &Value) -> Option<TrackSizingFunction> {
+    if let Value::Object(o) = v {
+        if let (Some(lo), Some(hi)) = (o.get("min"), o.get("max")) {
+            return Some(MinMax {
+                min: min_track(lo)?,
+                max: max_track(hi)?,
+            });
+        }
+    }
+    let max = max_track(v)?;
+    let min = min_track(v).unwrap_or(MinTrackSizingFunction::auto());
+    Some(MinMax { min, max })
+}
+
+/// The tracks orbit's JS sends as JSON text (`gridTemplateColumns`), or
+/// none when the text does not read: the box keeps an implicit grid.
+fn track_list(props: &Map<String, Value>, key: &str) -> Option<Vec<Value>> {
+    let text = props.get(key)?.as_str()?;
+    match serde_json::from_str::<Value>(text).ok()? {
+        Value::Array(list) => Some(list),
+        _ => None,
+    }
+}
+
+fn template(props: &Map<String, Value>, key: &str) -> Vec<GridTemplateComponent<String>> {
+    let Some(list) = track_list(props, key) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(list.len());
+    for entry in &list {
+        if let Some(rep) = entry.get("repeat") {
+            let count = match rep {
+                Value::String(s) if s == "auto-fill" => RepetitionCount::AutoFill,
+                Value::String(s) if s == "auto-fit" => RepetitionCount::AutoFit,
+                n => match num(n) {
+                    Some(n) if n >= 1.0 => RepetitionCount::Count(n as u16),
+                    _ => return Vec::new(),
+                },
+            };
+            let Some(tracks) = entry
+                .get("tracks")
+                .and_then(Value::as_array)
+                .and_then(|t| t.iter().map(track).collect::<Option<Vec<_>>>())
+            else {
+                return Vec::new();
+            };
+            out.push(GridTemplateComponent::Repeat(GridTemplateRepetition {
+                count,
+                tracks,
+                line_names: Vec::new(),
+            }));
+        } else {
+            match track(entry) {
+                Some(t) => out.push(GridTemplateComponent::Single(t)),
+                None => return Vec::new(),
+            }
+        }
+    }
+    out
+}
+
+fn auto_tracks(props: &Map<String, Value>, key: &str) -> Vec<TrackSizingFunction> {
+    track_list(props, key)
+        .and_then(|list| list.iter().map(track).collect::<Option<Vec<_>>>())
+        .unwrap_or_default()
+}
+
+/// A grid line: a line number (`2`, `-1`), `"span n"` or `"auto"`.
+fn placement(v: Option<&Value>) -> GridPlacement<String> {
+    match v {
+        Some(Value::String(s)) => s
+            .strip_prefix("span ")
+            .and_then(|n| n.trim().parse::<u16>().ok())
+            .filter(|n| *n > 0)
+            .map(GridPlacement::Span)
+            .unwrap_or(GridPlacement::Auto),
+        Some(v) => match num(v) {
+            Some(n) if n != 0.0 && n.fract() == 0.0 && n.abs() <= i16::MAX as f32 => {
+                GridPlacement::Line((n as i16).into())
+            }
+            _ => GridPlacement::Auto,
+        },
+        None => GridPlacement::Auto,
     }
 }
 
@@ -433,6 +570,10 @@ fn style_of(props: &Map<String, Value>) -> Style {
         .get("justifyContent")
         .and_then(justify)
         .unwrap_or(JustifyContent::NORMAL);
+    s.align_content = props
+        .get("alignContent")
+        .and_then(justify)
+        .unwrap_or(AlignContent::NORMAL);
     for (key, slot) in [("width", &mut s.size.width), ("height", &mut s.size.height)] {
         if let Some(v) = props.get(key) {
             *slot = dimension(v);
@@ -496,9 +637,37 @@ fn style_of(props: &Map<String, Value>) -> Style {
             .unwrap_or(LengthPercentageAuto::auto()),
     };
     s.aspect_ratio = props.get("aspectRatio").and_then(num);
-    if props.get("display").and_then(Value::as_str) == Some("none") {
-        s.display = Display::None;
+    match props.get("display").and_then(Value::as_str) {
+        Some("none") => s.display = Display::None,
+        Some("grid") => {
+            s.display = Display::Grid;
+            s.grid_template_columns = template(props, "gridTemplateColumns");
+            s.grid_template_rows = template(props, "gridTemplateRows");
+            s.grid_auto_columns = auto_tracks(props, "gridAutoColumns");
+            s.grid_auto_rows = auto_tracks(props, "gridAutoRows");
+            s.grid_auto_flow = match props.get("gridAutoFlow").and_then(Value::as_str) {
+                Some("column") => GridAutoFlow::Column,
+                Some("row dense") => GridAutoFlow::RowDense,
+                Some("column dense") => GridAutoFlow::ColumnDense,
+                _ => GridAutoFlow::Row,
+            };
+            s.justify_items = props
+                .get("justifyItems")
+                .and_then(align)
+                .unwrap_or(AlignItems::NORMAL);
+        }
+        _ => {}
     }
+    // An item's place in its grid parent; a flex parent ignores it.
+    s.grid_column = Line {
+        start: placement(props.get("gridColumnStart")),
+        end: placement(props.get("gridColumnEnd")),
+    };
+    s.grid_row = Line {
+        start: placement(props.get("gridRowStart")),
+        end: placement(props.get("gridRowEnd")),
+    };
+    s.justify_self = props.get("justifySelf").and_then(align);
     s
 }
 
@@ -1757,6 +1926,59 @@ mod tests {
         // The app clears the field: one INPUT op, nothing else.
         let (second, _) = commit(&mut host, r#"[["u",3,{"text":"","textVersion":1}]]"#);
         assert_eq!(codes(&second), vec![OP_INPUT]);
+    }
+
+    #[test]
+    fn grid_lays_out_as_css() {
+        let mut host = Host::default();
+        host.set_viewport(300.0, 600.0);
+        // Each grid sits under the root, which fills the viewport: the grid
+        // takes its content's height, as a block does.
+        // nebula's Alert with an icon: `grid-cols-[auto_1fr] gap-x-2
+        // gap-y-0.5`, the icon `row-span-2`, the title `col-start-2`, the
+        // description placed by the grid.
+        commit(
+            &mut host,
+            r#"[["c",1,"RCTView",{}],["c",5,"RCTView",{"display":"grid","gridTemplateColumns":"[\"auto\",\"1fr\"]","columnGap":8,"rowGap":2}],
+                ["c",2,"RCTView",{"width":16,"height":16,"gridRowStart":"span 2","gridRowEnd":"span 2"}],
+                ["c",3,"RCTView",{"height":20,"gridColumnStart":2,"gridColumnEnd":"auto"}],
+                ["c",4,"RCTView",{"height":40}],
+                ["k",5,[2,3,4]],["k",1,[5]],["r",1]]"#,
+        );
+        let at = |host: &Host, tag: i32| {
+            let l = host.tree.layout(host.nodes[&tag].taffy.unwrap()).unwrap();
+            (l.location.x, l.location.y, l.size.width, l.size.height)
+        };
+        assert_eq!(at(&host, 2), (0.0, 0.0, 16.0, 16.0));
+        assert_eq!(at(&host, 3), (24.0, 0.0, 276.0, 20.0));
+        assert_eq!(at(&host, 4), (24.0, 22.0, 276.0, 40.0));
+        assert_eq!(at(&host, 5).3, 62.0);
+
+        // `grid-cols-3`, an item `col-span-2`, `justify-self-end` on a sized one.
+        let mut host = Host::default();
+        host.set_viewport(300.0, 600.0);
+        commit(
+            &mut host,
+            r#"[["c",1,"RCTView",{}],["c",5,"RCTView",{"display":"grid","gridTemplateColumns":"[{\"repeat\":3,\"tracks\":[{\"min\":0,\"max\":\"1fr\"}]}]"}],
+                ["c",2,"RCTView",{"height":10,"gridColumnStart":"span 2","gridColumnEnd":"span 2"}],
+                ["c",3,"RCTView",{"height":10,"width":40,"justifySelf":"end"}],
+                ["c",4,"RCTView",{"height":10,"gridColumnStart":-2,"gridColumnEnd":-1}],
+                ["k",5,[2,3,4]],["k",1,[5]],["r",1]]"#,
+        );
+        assert_eq!(at(&host, 2), (0.0, 0.0, 200.0, 10.0));
+        assert_eq!(at(&host, 3), (260.0, 0.0, 40.0, 10.0));
+        assert_eq!(at(&host, 4), (200.0, 10.0, 100.0, 10.0));
+
+        // A list the host cannot read leaves an implicit grid: one column.
+        let mut host = Host::default();
+        host.set_viewport(300.0, 600.0);
+        commit(
+            &mut host,
+            r#"[["c",1,"RCTView",{}],["c",5,"RCTView",{"display":"grid","gridTemplateColumns":"not json","gridAutoRows":"[\"min-content\"]"}],
+                ["c",2,"RCTView",{"height":10}],["c",3,"RCTView",{"height":10}],
+                ["k",5,[2,3]],["k",1,[5]],["r",1]]"#,
+        );
+        assert_eq!(at(&host, 3), (0.0, 10.0, 300.0, 10.0));
     }
 
     /// A view, a text, `spans` spans each inside the last, and a raw text

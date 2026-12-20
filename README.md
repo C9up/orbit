@@ -117,9 +117,18 @@ Variants are conditions on orbit's own tree, followed when they change:
 
 What a touch screen never is (`hover:` sits behind `@media (hover:hover)`),
 what orbit does not see yet (`:first-child`, `::after`) and what it
-does not draw (transitions, transforms, radial and conic gradients, `grid` —
-laid out as a column) leave the class known and inert. A class the stylesheet
-does not have lands in `unknownClasses` (the first 1024 met).
+does not draw (transitions, transforms, radial and conic gradients) leave the
+class known and inert. A class the stylesheet does not have lands in
+`unknownClasses` (the first 1024 met).
+
+Grids are laid out by the host as CSS lays them out (taffy's grid): `grid`,
+`inline-grid`, `grid-cols-*` and `grid-rows-*` with lengths, percentages,
+`fr`, `auto`, `min-content`, `max-content`, `minmax()`, `fit-content()` and
+`repeat()` (a count, `auto-fill`, `auto-fit`); `auto-rows-*`, `auto-cols-*`,
+`grid-flow-*` (with `dense`); `col-*` and `row-*` (`span n`, line numbers,
+negative ones); `justify-items-*`, `justify-self-*` and `place-*`. Named lines,
+`grid-template-areas` and `subgrid` are not read: the box stays a grid whose
+tracks are implicit.
 
 Linear gradients are drawn as CSS draws them: `bg-linear-to-*` (sides and
 corners), `bg-linear-<angle>` and `-bg-linear-<angle>`, `from-*`, `via-*`,
