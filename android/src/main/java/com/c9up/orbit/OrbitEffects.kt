@@ -99,6 +99,14 @@ object OrbitEffects {
   fun radiusOf(view: View): Float = radii[view] ?: 0f
 
   private val fills = WeakHashMap<View, Int>()
+  private val gradients = WeakHashMap<View, OrbitGradient>()
+
+  /** Kept until the look that comes right after it (`View.applyLook`) draws it. */
+  fun setGradient(view: View, gradient: OrbitGradient?) {
+    if (gradient == null) gradients.remove(view) else gradients[view] = gradient
+  }
+
+  fun gradientOf(view: View): OrbitGradient? = gradients[view]
 
   fun setFill(view: View, fill: Int) {
     fills[view] = fill

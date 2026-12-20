@@ -96,6 +96,52 @@ describe("the app's style table", () => {
 		);
 	});
 
+	it("draws Tailwind's linear gradients, over the background colour", () => {
+		const host = setup();
+		mount(
+			html`<div><div class="h-6 bg-white bg-linear-to-b from-red-500 to-blue-500"></div><div class="h-7 bg-linear-to-br from-white via-red-500 via-40% to-black"></div><div class="h-8 -bg-linear-45 from-red-500 from-10% to-blue-500"></div><div class="h-9 bg-linear-to-r from-red-500 bg-none"></div></div>`,
+			{ viewport },
+		);
+		const gradient = (height: number) =>
+			propsOf(host, "RCTView", (p) => p.height === height).backgroundGradient as
+				| string
+				| undefined;
+		const down = propsOf(host, "RCTView", (p) => p.height === 24);
+		expect(down.backgroundColor).toBe(colorToArgb("#ffffff"));
+		const red = colorToArgb("#fb2c36") >>> 0;
+		const blue = colorToArgb("#2b7fff") >>> 0;
+		// `in oklab`: eight steps between the two stops.
+		const stops = (gradient(24) ?? "").split(" ");
+		expect(stops.slice(0, 5)).toEqual(["180", "0", "0", `${red}`, "0"]);
+		expect(stops.slice(-2)).toEqual([`${blue}`, "1"]);
+		expect(stops).toHaveLength(3 + 2 * 9);
+		const corner = (gradient(28) ?? "").split(" ");
+		expect(corner.slice(1, 3)).toEqual(["1", "1"]);
+		expect(corner).toContain(`${colorToArgb("#fb2c36") >>> 0}`);
+		expect(corner[corner.indexOf(`${red}`) + 1]).toBe("0.4");
+		// calc(45deg * -1), and the from position.
+		const tilted = (gradient(32) ?? "").split(" ");
+		expect(tilted.slice(0, 5)).toEqual(["-45", "0", "0", `${red}`, "0.1"]);
+		expect(gradient(36)).toBeUndefined();
+	});
+
+	it("redraws a gradient when a variant changes its stops", async () => {
+		const host = setup();
+		mount(
+			html`<div><div class="h-10 bg-linear-to-b from-red-500 dark:from-black to-blue-500"></div></div>`,
+			{ viewport },
+		);
+		const first = () =>
+			String(
+				propsOf(host, "RCTView", (p) => p.height === 40).backgroundGradient,
+			).split(" ")[3];
+		expect(first()).toBe(`${colorToArgb("#fb2c36") >>> 0}`);
+		colorScheme("dark");
+		await Promise.resolve();
+		expect(first()).toBe(`${colorToArgb("#000000") >>> 0}`);
+		colorScheme("light");
+	});
+
 	it("collects the classes the stylesheet does not have", () => {
 		setup();
 		mount(html`<div class="p-2 bg-nope-500 not-a-class"></div>`, { viewport });

@@ -111,9 +111,19 @@ Variants are conditions on orbit's own tree, followed when they change:
 
 What a touch screen never is (`hover:` sits behind `@media (hover:hover)`),
 what orbit does not see yet (`:has()`, `:first-child`, `::after`) and what it
-does not draw (transitions, transforms, gradients, `grid` — laid out as a
-column) leave the class known and inert. A class the stylesheet does not have
-lands in `unknownClasses` (the first 1024 met).
+does not draw (transitions, transforms, radial and conic gradients, `grid` —
+laid out as a column) leave the class known and inert. A class the stylesheet
+does not have lands in `unknownClasses` (the first 1024 met).
+
+Linear gradients are drawn as CSS draws them: `bg-linear-to-*` (sides and
+corners), `bg-linear-<angle>` and `-bg-linear-<angle>`, `from-*`, `via-*`,
+`to-*` and their positions (`from-10%`), over the background colour, inside the
+border, and redrawn when a variant changes a stop (`dark:from-black`). The
+colours are mixed in the gradient's own space (Tailwind's `oklab`, or `/srgb`,
+`/oklch`), premultiplied, as the browser does. Not drawn: stops placed in
+lengths (`10px`), interpolation hints, more than 32 stops. Two colours outside
+sRGB (`teal-600`) mix from the sRGB values of the stylesheet, where a browser
+mixes the original ones: the colours near such a stop can differ slightly.
 
 Text gets its line height (`leading-*`, and a size's own): every line exactly
 that tall, the glyphs centred, as CSS's line box; weights are exact

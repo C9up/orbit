@@ -1,5 +1,7 @@
 import { type Signal, signal } from "@c9up/aurora/core";
+import { colorToArgb } from "./color.js";
 import { E_ORBIT_STYLE_TABLE } from "./errors.js";
+import { linearGradient } from "./gradient.js";
 import type { Style } from "./node.js";
 
 /**
@@ -392,7 +394,9 @@ function evaluateCalc(value: string): string {
 }
 
 function arithmetic(expr: string): string | null {
-	const tokens = expr.match(/-?\d*\.?\d+(?:e-?\d+)?(?:px|%)?|[-+*/()]/g);
+	const tokens = expr.match(
+		/-?\d*\.?\d+(?:e-?\d+)?(?:px|%|deg|grad|rad|turn)?|[-+*/()]/g,
+	);
 	if (!tokens) return null;
 	let pos = 0;
 	type Q = { n: number; unit: string };
@@ -404,7 +408,7 @@ function arithmetic(expr: string): string | null {
 			pos++;
 			return q;
 		}
-		const m = /^(-?\d*\.?\d+(?:e-?\d+)?)(px|%)?$/.exec(t);
+		const m = /^(-?\d*\.?\d+(?:e-?\d+)?)(px|%|deg|grad|rad|turn)?$/.exec(t);
 		return m ? { n: Number(m[1]), unit: m[2] ?? "" } : null;
 	};
 	const product = (): Q | null => {
@@ -814,6 +818,22 @@ function apply(
 		case "background-color":
 			set("backgroundColor", cssColor(v, state.color));
 			return;
+		case "background-image": {
+			const gradient = linearGradient(v, (token) => {
+				const css = cssColor(token, state.color);
+				if (css === undefined) return undefined;
+				const argb = colorToArgb(css);
+				return [
+					((argb >> 16) & 255) / 255,
+					((argb >> 8) & 255) / 255,
+					(argb & 255) / 255,
+					((argb >>> 24) & 255) / 255,
+				];
+			});
+			if (gradient === null) delete out.backgroundGradient;
+			else out.backgroundGradient = gradient;
+			return;
+		}
 		case "color": {
 			const c = cssColor(v, state.color);
 			if (c) {

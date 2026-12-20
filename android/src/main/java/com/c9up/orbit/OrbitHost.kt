@@ -32,6 +32,7 @@ object OrbitHost {
   private const val OP_IMAGE = 9
   private const val OP_VECTOR = 11
   private const val OP_EFFECTS = 10
+  private const val OP_GRADIENT = 12
 
   @JvmStatic external fun nativeInit()
 
@@ -330,6 +331,14 @@ object OrbitHost {
         OP_FRAME -> {
           val x = buf.float; val y = buf.float; val w = buf.float; val h = buf.float
           (views[tag] as? Framed)?.setFrame(x * density, y * density, w * density, h * density)
+        }
+        OP_GRADIENT -> {
+          val angle = buf.float; val cornerX = buf.get().toInt(); val cornerY = buf.get().toInt()
+          val count = buf.int
+          val colors = IntArray(count); val offsets = FloatArray(count)
+          for (i in 0 until count) { colors[i] = buf.int; offsets[i] = buf.float }
+          // Stored only: the look op that follows draws it.
+          views[tag]?.let { OrbitEffects.setGradient(it, if (count < 2) null else OrbitGradient(angle, cornerX, cornerY, colors, offsets)) }
         }
         OP_VIEW_STYLE -> {
           val background = buf.int; val borderColor = buf.int

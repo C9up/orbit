@@ -50,6 +50,7 @@ const OP_INPUT: u8 = 8;
 const OP_IMAGE: u8 = 9;
 const OP_EFFECTS: u8 = 10;
 const OP_VECTOR: u8 = 11;
+const OP_GRADIENT: u8 = 12;
 
 const KIND_VIEW: u8 = 0;
 const KIND_TEXT: u8 = 1;
@@ -132,6 +133,45 @@ struct Visual {
     border_width: f32,
     radius: f32,
     opacity: f32,
+    gradient: Option<Gradient>,
+}
+
+/// A CSS linear gradient, as orbit's style reader writes it (`gradient.ts`):
+/// an angle, or a corner whose angle depends on the box, and its stops.
+#[derive(Clone, Default, PartialEq, Debug)]
+struct Gradient {
+    angle: f32,
+    corner: (i8, i8),
+    stops: Vec<(i32, f32)>,
+}
+
+/// More stops than orbit's reader ever writes (32 colours, steps between).
+const MAX_GRADIENT_STOPS: usize = 512;
+
+fn gradient(v: &Value) -> Option<Gradient> {
+    let mut words = v.as_str()?.split_ascii_whitespace();
+    let mut next = || words.next()?.parse::<f64>().ok().filter(|n| n.is_finite());
+    let angle = next()? as f32;
+    let side = |n: f64| match n as i64 {
+        -1 => Some(-1i8),
+        0 => Some(0),
+        1 => Some(1),
+        _ => None,
+    };
+    let corner = (side(next()?)?, side(next()?)?);
+    let mut stops = Vec::new();
+    while let Some(argb) = next() {
+        let at = next()?;
+        if !(0.0..=f64::from(u32::MAX)).contains(&argb) || stops.len() == MAX_GRADIENT_STOPS {
+            return None;
+        }
+        stops.push((argb as u32 as i32, at as f32));
+    }
+    (stops.len() >= 2).then_some(Gradient {
+        angle,
+        corner,
+        stops,
+    })
 }
 
 struct Node {
@@ -483,6 +523,7 @@ fn visual_of(props: &Map<String, Value>) -> Visual {
         border_width: props.get("borderWidth").and_then(num).unwrap_or(0.0),
         radius: props.get("borderRadius").and_then(num).unwrap_or(0.0),
         opacity: props.get("opacity").and_then(num).unwrap_or(1.0),
+        gradient: props.get("backgroundGradient").and_then(gradient),
     }
 }
 
@@ -1185,6 +1226,24 @@ impl Host {
             }
             let visual = visual_of(&node.props);
             if mounted.visual.as_ref() != Some(&visual) {
+                // Before the look it goes with: the view draws both at once.
+                let had = mounted
+                    .visual
+                    .as_ref()
+                    .is_some_and(|v| v.gradient.is_some());
+                if had || visual.gradient.is_some() {
+                    attrs.push(OP_GRADIENT);
+                    put_i32(&mut attrs, tag);
+                    let g = visual.gradient.clone().unwrap_or_default();
+                    put_f32(&mut attrs, g.angle);
+                    attrs.push(g.corner.0 as u8);
+                    attrs.push(g.corner.1 as u8);
+                    put_i32(&mut attrs, g.stops.len() as i32);
+                    for (argb, at) in g.stops {
+                        put_i32(&mut attrs, argb);
+                        put_f32(&mut attrs, at);
+                    }
+                }
                 attrs.push(OP_VIEW_STYLE);
                 put_i32(&mut attrs, tag);
                 put_i32(&mut attrs, visual.background.unwrap_or(0));
@@ -1625,6 +1684,7 @@ mod tests {
                 OP_FRAME => 16,
                 OP_VIEW_STYLE => 20,
                 OP_EFFECTS => 25,
+                OP_GRADIENT => 4 + 2 + 4 + 8 * i32_at(i + 6),
                 OP_TEXT | OP_INPUT | OP_IMAGE | OP_VECTOR => 4 + i32_at(i),
                 _ => panic!("unknown op {code}"),
             };
@@ -1851,6 +1911,76 @@ mod tests {
         assert!(host.spans[&3].ends_with(b"un\ndeux"));
         commit(&mut host, r#"[["u",3,{"maxHeight":8}]]"#);
         assert_eq!(height(&host), 8.0);
+    }
+
+    #[test]
+    fn a_gradient_goes_just_before_its_look_and_is_cleared_once() {
+        let mut host = Host::default();
+        host.set_viewport(300.0, 600.0);
+        let (first, _) = commit(
+            &mut host,
+            r#"[["c",1,"RCTView",{}],
+                ["c",3,"RCTView",{"height":10,"backgroundGradient":"90 0 0 4294901760 0 4278190335 1"}],
+                ["k",1,[3]],["r",1]]"#,
+        );
+        let at = first
+            .windows(5)
+            .position(|w| w[0] == OP_GRADIENT && w[1..5] == 3i32.to_le_bytes())
+            .expect("gradient op");
+        // angle, corner, two stops
+        assert_eq!(
+            f32::from_le_bytes(first[at + 5..at + 9].try_into().unwrap()),
+            90.0
+        );
+        assert_eq!(&first[at + 9..at + 11], &[0, 0]);
+        assert_eq!(
+            i32::from_le_bytes(first[at + 11..at + 15].try_into().unwrap()),
+            2
+        );
+        assert_eq!(
+            i32::from_le_bytes(first[at + 15..at + 19].try_into().unwrap()),
+            0xffff0000u32 as i32
+        );
+        assert_eq!(first[at + 31], OP_VIEW_STYLE);
+        // The root, which has none, never gets one.
+        assert_eq!(
+            codes(&first).iter().filter(|c| **c == OP_GRADIENT).count(),
+            1
+        );
+        // The look changes: the gradient goes again with it, for the view redraws both.
+        let (second, _) = commit(&mut host, r#"[["u",3,{"opacity":0.5}]]"#);
+        assert_eq!(codes(&second), vec![OP_GRADIENT, OP_VIEW_STYLE]);
+        // A corner.
+        let (third, _) = commit(
+            &mut host,
+            r#"[["u",3,{"backgroundGradient":"180 -1 1 4294901760 0 4278190335 1"}]]"#,
+        );
+        assert_eq!(&third[9..11], &[0xff, 1]);
+        // Gone: sent once with no stops, then never again.
+        let (fourth, _) = commit(&mut host, r#"[["u",3,{"backgroundGradient":null}]]"#);
+        assert_eq!(codes(&fourth), vec![OP_GRADIENT, OP_VIEW_STYLE]);
+        assert_eq!(&fourth[11..15], &0i32.to_le_bytes());
+        let (fifth, _) = commit(&mut host, r#"[["u",3,{"opacity":1}]]"#);
+        assert_eq!(codes(&fifth), vec![OP_VIEW_STYLE]);
+    }
+
+    #[test]
+    fn a_gradient_that_is_not_orbit_s_is_no_gradient() {
+        for bad in [
+            "",
+            "90 0 0 4294901760 0",
+            "90 2 0 4294901760 0 4278190335 1",
+            "90 0 0 4294901760 0 4278190335",
+            "90 0 0 -1 0 4278190335 1",
+            "90 0 0 4294967296 0 4278190335 1",
+            "NaN 0 0 4294901760 0 4278190335 1",
+            "90 0 0 red 0 blue 1",
+        ] {
+            assert_eq!(gradient(&Value::String(bad.into())), None, "{bad:?}");
+        }
+        let many = format!("0 0 0{}", " 4294901760 0".repeat(MAX_GRADIENT_STOPS + 1));
+        assert_eq!(gradient(&Value::String(many)), None);
+        assert_eq!(gradient(&serde_json::json!(5)), None);
     }
 
     #[test]

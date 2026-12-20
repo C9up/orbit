@@ -51,10 +51,15 @@ fun View.applyLook(fill: Int, borderColor: Int, borderWidth: Float, radius: Floa
   OrbitEffects.setOpaque(this, fill ushr 24 == 0xff && opacity >= 1f)
   OrbitEffects.setFill(this, fill)
   invalidateOutline()
-  background = if (fill == 0 && borderWidth == 0f) null else GradientDrawable().apply {
-    setColor(fill)
-    cornerRadius = radius
-    if (borderWidth > 0f) setStroke(ceil(borderWidth).toInt(), borderColor)
+  val gradient = OrbitEffects.gradientOf(this)
+  background = when {
+    gradient != null -> OrbitBackground(fill, borderColor, borderWidth, radius, gradient)
+    fill == 0 && borderWidth == 0f -> null
+    else -> GradientDrawable().apply {
+      setColor(fill)
+      cornerRadius = radius
+      if (borderWidth > 0f) setStroke(ceil(borderWidth).toInt(), borderColor)
+    }
   }
   alpha = opacity
 }
