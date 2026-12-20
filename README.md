@@ -113,10 +113,14 @@ Variants are conditions on orbit's own tree, followed when they change:
   `:is(…)` of those; followed as children come, go and change. A deeper
   selector (`a b`, `+`, `~`) or a state orbit does not see (`:focus-visible`)
   never matches;
+- the element's place among its siblings (`first:`, `last:`, `only:`, `odd:`,
+  `even:`, `nth-3:`, `nth-last-2:`, `first-of-type:`, `nth-of-type-[2n+1]:`),
+  in document order, followed as a list grows, shrinks or is reordered;
+  `empty:` never matches;
 - the viewport's width (`sm:`, `md:`).
 
 What a touch screen never is (`hover:` sits behind `@media (hover:hover)`),
-what orbit does not see yet (`:first-child`, `::after`) and what it
+what orbit does not see yet (`::after`, `:focus-visible`) and what it
 does not draw (transitions, transforms, radial and conic gradients) leave the
 class known and inert. A class the stylesheet does not have lands in
 `unknownClasses` (the first 1024 met).

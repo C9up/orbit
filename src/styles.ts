@@ -87,6 +87,13 @@ export interface StyledElement {
 	 * (`followsChildren`); absent, `has-*` never holds.
 	 */
 	children?(): readonly StyledElement[];
+	/**
+	 * Its parent's element children in document order, itself included
+	 * (reactive), kept when the table has position rules (`first:`, `odd:`,
+	 * `nth-last-2:`); absent, those never hold, except on the root. `fromEnd`:
+	 * the rule counts from the last child, so it needs the whole list.
+	 */
+	siblings?(fromEnd: boolean): readonly StyledElement[];
 	/** Custom properties this element passes down (resolved), set once computed. */
 	vars?: ReadonlyMap<string, string>;
 }
@@ -116,10 +123,12 @@ let known = new Set<string>();
 let properties: StyleTable["properties"] = {};
 /** The table has `has-*` rules: elements keep their children for them. */
 let hasRules = false;
+/** The table has position rules (`first:`, `odd:`, `nth-*`): elements keep their order. */
+let positionRules = false;
 
-/** Whether elements must keep their children, for the table's `has-*` rules. */
+/** Whether elements must keep their children, for `has-*` and position rules. */
 export function followsChildren(): boolean {
-	return hasRules;
+	return hasRules || positionRules;
 }
 
 /**
@@ -177,6 +186,9 @@ export function useStyles(table: unknown): void {
 	known = new Set(table.inert);
 	properties = table.properties;
 	hasRules = table.rules.some((rule) => (rule.when ?? []).some(usesHas));
+	positionRules = table.rules.some((rule) =>
+		[...(rule.when ?? []), ...targetWhen(rule)].some(usesPosition),
+	);
 	hasSelectors.clear();
 	table.rules.forEach((rule, order) => {
 		if (rule.class === undefined) {
@@ -257,8 +269,94 @@ function holds(cond: StyleCondition, el: StyledElement): boolean {
 		return el.previous !== null && matches(el.previous, cond.previousAdjacent);
 	if ("dir" in cond) return cond.dir === "ltr";
 	if ("has" in cond) return contains(el, cond.has);
-	// A touch screen is never hovered; orbit does not see positions yet.
+	if ("position" in cond) return atPosition(el, cond.position, cond.of);
+	// A touch screen is never hovered.
 	return false;
+}
+
+/** `:first-child`, `:last-of-type`, `:nth-last-child(2)`… on `el`, among its siblings. */
+function atPosition(el: StyledElement, name: string, of?: string): boolean {
+	// orbit does not see an element's text, which `:empty` needs.
+	if (name === "empty") return false;
+	const fromEnd =
+		name.startsWith("last-") ||
+		name.startsWith("only-") ||
+		name.startsWith("nth-last-");
+	const all = el.siblings
+		? el.siblings(fromEnd)
+		: el.parent === null
+			? [el]
+			: null;
+	if (!all) return false;
+	const among = name.endsWith("-of-type")
+		? all.filter((s) => s.tag === el.tag)
+		: all;
+	const i = among.indexOf(el);
+	if (i < 0) return false;
+	const n = among.length;
+	switch (name) {
+		case "first-child":
+		case "first-of-type":
+			return i === 0;
+		case "last-child":
+		case "last-of-type":
+			return i === n - 1;
+		case "only-child":
+		case "only-of-type":
+			return n === 1;
+	}
+	const nth = of === undefined ? null : anb(of);
+	if (!nth) return false;
+	const [a, b] = nth;
+	const at = name.startsWith("nth-last-") ? n - i : i + 1;
+	if (a === 0) return at === b;
+	const steps = (at - b) / a;
+	return Number.isInteger(steps) && steps >= 0;
+}
+
+const anbs = new Map<string, [number, number] | null>();
+
+/** `An+B` (`odd`, `even`, `3`, `2n+1`, `-n+3`) as [A, B]; null past it (`2 of .x`). */
+function anb(text: string): [number, number] | null {
+	const known = anbs.get(text);
+	if (known !== undefined) return known;
+	const t = text.replace(/\s+/g, "").toLowerCase();
+	let out: [number, number] | null = null;
+	if (t === "odd") out = [2, 1];
+	else if (t === "even") out = [2, 0];
+	else if (/^[+-]?\d+$/.test(t)) out = [0, Number(t)];
+	else {
+		const m = /^([+-]?\d*)n([+-]\d+)?$/.exec(t);
+		if (m) {
+			const a =
+				m[1] === "" || m[1] === "+" ? 1 : m[1] === "-" ? -1 : Number(m[1]);
+			out = [a, m[2] ? Number(m[2]) : 0];
+		}
+	}
+	if (anbs.size >= CACHE_LIMIT) anbs.clear();
+	anbs.set(text, out);
+	return out;
+}
+
+function usesPosition(cond: StyleCondition): boolean {
+	if ("position" in cond) return true;
+	if ("not" in cond) return cond.not.some(usesPosition);
+	if ("any" in cond) return cond.any.some(usesPosition);
+	if ("all" in cond) return cond.all.some(usesPosition);
+	if ("ancestor" in cond) return cond.ancestor.when.some(usesPosition);
+	if ("parent" in cond) return cond.parent.when.some(usesPosition);
+	if ("previous" in cond) return cond.previous.when.some(usesPosition);
+	if ("previousAdjacent" in cond)
+		return cond.previousAdjacent.when.some(usesPosition);
+	return false;
+}
+
+/** The conditions a rule puts on the child or descendant it aims at. */
+function targetWhen(rule: StyleRule): StyleCondition[] {
+	const target = rule.target;
+	return target && typeof target === "object" && "relation" in target
+		? target.when
+		: [];
 }
 
 function usesHas(cond: StyleCondition): boolean {
@@ -1352,7 +1450,8 @@ function structural(cond: StyleCondition, attributes: Set<string>): boolean {
 		"parent" in cond ||
 		"previous" in cond ||
 		"previousAdjacent" in cond ||
-		"has" in cond
+		"has" in cond ||
+		"position" in cond
 	);
 }
 

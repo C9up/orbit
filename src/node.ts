@@ -54,6 +54,15 @@ function markChildrenDirty(from: NativeNode | null): void {
 	onDirty();
 }
 
+/** Told when a region under a node is set again (`template.ts` follows children's order). */
+let onRegionSet: (parent: NativeNode) => void = () => {};
+
+export function setRegionListener(
+	listener: (parent: NativeNode) => void,
+): void {
+	onRegionSet = listener;
+}
+
 /** A run of children that a reactive slot replaces wholesale. */
 export class Region {
 	parent: NativeNode | null = null;
@@ -63,6 +72,7 @@ export class Region {
 		this.items = items;
 		for (const item of items) adopt(item, this.parent);
 		markChildrenDirty(this.parent);
+		if (this.parent) onRegionSet(this.parent);
 	}
 }
 

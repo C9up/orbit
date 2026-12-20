@@ -1,4 +1,4 @@
-import { html, signal } from "@c9up/aurora/core";
+import { each, html, signal } from "@c9up/aurora/core";
 import { Exception } from "@c9up/flare";
 import { describe, expect, it } from "vitest";
 import {
@@ -296,6 +296,50 @@ describe("the app's style table", () => {
 		expect(box(44).width).toBe(40);
 		expect(box(48).width).toBeUndefined();
 		expect(box(52).width).toBe(48);
+	});
+
+	it("matches an element by its place among its siblings (first:, last:, odd:, nth-*), as a list changes", async () => {
+		const host = setup();
+		const rows = signal<readonly number[]>([1, 2, 3]);
+		const heights = ["", "h-1", "h-2", "h-3"];
+		mount(
+			html`<div>
+				<div><div class="h-9 first:w-1 last:w-2"></div><div class="h-10 first:w-1 last:w-2 nth-last-2:w-3"></div><p class="h-11 last:w-2 nth-[3]:pb-4 first-of-type:mt-1">x</p></div>
+				<div>${each(
+					rows,
+					(n) => n,
+					(n) =>
+						html`<div class="${heights[n()]} first:w-1 last:w-2 odd:pb-4 nth-of-type-2:w-3"></div>`,
+				)}</div>
+			</div>`,
+			{ viewport },
+		);
+		const view = (h: number) => propsOf(host, "RCTView", (p) => p.height === h);
+		expect(view(36).width).toBe(4);
+		expect(view(40).width).toBe(12);
+		const text = propsOf(host, "RCTText", (p) => p.height === 44);
+		expect(text).toMatchObject({ width: 8, paddingBottom: 16, marginTop: 4 });
+		const row = (n: number) => {
+			const p = view(n * 4);
+			return [p.width ?? null, p.paddingBottom ?? 0];
+		};
+		expect([row(1), row(2), row(3)]).toEqual([
+			[4, 16],
+			[12, 0],
+			[8, 16],
+		]);
+		// Moved: each row sees its new place.
+		rows([3, 1, 2]);
+		await Promise.resolve();
+		expect([row(3), row(1), row(2)]).toEqual([
+			[4, 16],
+			[12, 0],
+			[8, 16],
+		]);
+		// Alone: first and last at once, the later rule winning as in CSS.
+		rows([2]);
+		await Promise.resolve();
+		expect(row(2)).toEqual([8, 16]);
 	});
 
 	it("reads the grid: tracks, placement and alignment (grid-*, col-*, row-*, place-*)", () => {

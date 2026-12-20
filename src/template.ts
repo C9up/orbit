@@ -67,6 +67,7 @@ import {
 	Region,
 	rawText,
 	type Style,
+	setRegionListener,
 } from "./node.js";
 import { report, setErrorListener } from "./report.js";
 import { Stack } from "./stack.js";
@@ -1028,39 +1029,137 @@ function styled(tag: string, attrs: Attrs, ctx: Ctx, root = false): Styled {
 	return { el, computed };
 }
 
-/** An element's children, for `has-*`: a list, and a version bumped when it changes. */
+/**
+ * An element's children, for `has-*` and position rules: a list in build
+ * order, the same in document order once asked, and a version bumped when
+ * either changes.
+ */
 interface Kids {
 	list: StyledElement[];
+	/** `list` in document order; null until asked, or since it changed. */
+	ordered: StyledElement[] | null;
+	/** Bumped when the list changes (`has-*` reads it). */
 	version: Signal<number> | null;
+	/** Bumped when the list or its order changes (position rules read it). */
+	order: Signal<number> | null;
+	/** Its element's native node, once built: before, its children are still being built. */
+	node: NativeNode | null;
+	/**
+	 * Read before the node was built, when the list was not whole yet: as a
+	 * list (`has-*`), or counted from its end (`last:`, `nth-last-*`). A count
+	 * from its start (`first:`, `odd:`) holds already, children being built in order.
+	 */
+	early: { list: boolean; fromEnd: boolean };
 }
 
 const kidsOf = new WeakMap<StyledElement, Kids>();
+/** The children of the element a native node draws (its scroll content's too, by its parent). */
+const kidsOfNode = new WeakMap<NativeNode, Kids>();
+const elementOfNode = new WeakMap<NativeNode, StyledElement>();
 
 /**
- * Give `el` its reactive children, and add it to its parent's: `has-*` reads
- * them. The version signal exists once a style has read the list, so a tree
- * no `has-*` rule looks at pays an array push per element and nothing more.
+ * Give `el` its reactive children, and add it to its parent's: `has-*` and
+ * position rules read them. The version signal exists once a style has read
+ * the list, so a tree no such rule looks at pays an array push per element.
  */
 function followChildren(el: StyledElement, parent: StyledElement | null): void {
-	const kids: Kids = { list: [], version: null };
+	const kids: Kids = {
+		list: [],
+		ordered: null,
+		version: null,
+		order: null,
+		node: null,
+		early: { list: false, fromEnd: false },
+	};
 	kidsOf.set(el, kids);
 	el.children = () => {
 		kids.version ??= signal(0);
 		kids.version();
+		if (!kids.node) kids.early.list = true;
 		return kids.list;
 	};
 	const above = parent ? kidsOf.get(parent) : undefined;
+	el.siblings = above ? (fromEnd) => orderedKids(above, fromEnd) : () => [el];
 	if (!above) return;
 	above.list.push(el);
-	above.version?.((v) => v + 1);
+	// While the parent's children are being built, it is told once, when its node is.
+	if (above.node) changed(above);
 	// Taken away with the region that built it (a list row, a branch).
 	collecting?.push(() => {
 		const at = above.list.indexOf(el);
 		if (at < 0) return;
 		above.list.splice(at, 1);
-		above.version?.((v) => v + 1);
+		changed(above);
 	});
 }
+
+function changed(kids: Kids): void {
+	kids.ordered = null;
+	kids.version?.((v) => v + 1);
+	kids.order?.((v) => v + 1);
+}
+
+/** `kids` in document order: as their native nodes stand under their parent's. */
+function orderedKids(kids: Kids, fromEnd: boolean): readonly StyledElement[] {
+	kids.order ??= signal(0);
+	kids.order();
+	if (kids.ordered) return kids.ordered;
+	if (!kids.node) {
+		if (fromEnd) kids.early.fromEnd = true;
+		return kids.list;
+	}
+	const members = new Set(kids.list);
+	const out: StyledElement[] = [];
+	const walk = (children: readonly Child[]) => {
+		for (const child of children) {
+			if (child instanceof Region) {
+				walk(child.items);
+				continue;
+			}
+			const el = elementOfNode.get(child);
+			if (el && members.has(el)) out.push(el);
+			// A node of no child element (a scroll view's content) holds them.
+			else if (!el) walk(child.children);
+		}
+	};
+	walk(kids.node.children);
+	// Any not found under the node keep their build order, after the others.
+	if (out.length < kids.list.length) {
+		const found = new Set(out);
+		for (const el of kids.list) if (!found.has(el)) out.push(el);
+	}
+	kids.ordered = out;
+	return out;
+}
+
+/** `el` is drawn by `node`, built with its children: they may now see their places. */
+function attach<T extends NativeNode>(s: Styled, node: T): T {
+	if (!followsChildren()) return node;
+	elementOfNode.set(node, s.el);
+	const kids = kidsOf.get(s.el);
+	if (kids) {
+		kids.node = node;
+		kidsOfNode.set(node, kids);
+		kids.ordered = null;
+		// Only what was read while the list was not whole is told again.
+		if (kids.early.list) kids.version?.((v) => v + 1);
+		if (kids.early.fromEnd) kids.order?.((v) => v + 1);
+	}
+	return node;
+}
+
+// A list or branch set again may have moved, added or taken children: the
+// element whose node holds it (the nearest one up) sees its order anew.
+setRegionListener((parent) => {
+	if (!followsChildren()) return;
+	for (let n: NativeNode | null = parent; n; n = n.parent) {
+		const kids = kidsOfNode.get(n);
+		if (kids) {
+			changed(kids);
+			return;
+		}
+	}
+});
 
 // Computed styles are shared between elements alike (styles.ts); what is
 // built from them is shared too, read-only, so a list's rows do not each
@@ -1728,6 +1827,16 @@ function element(
 	}
 	const attrs = readAttrs(el, values);
 	const s = styled(el.tag, attrs, ctx);
+	return attach(s, elementNode(el, values, ctx, attrs, s));
+}
+
+function elementNode(
+	el: TElement,
+	values: readonly unknown[],
+	ctx: Ctx,
+	attrs: Attrs,
+	s: Styled,
+): NativeNode {
 	if (el.tag === "input" || el.tag === "textarea") {
 		return inputElement(el, values, ctx, attrs, s);
 	}
@@ -1778,6 +1887,7 @@ function virtualText(
 		{},
 		textChildren(el.children, values, childCtx(s, ctx, own)),
 	);
+	attach(s, node);
 	// Only its own style: the host cascades the rest from the text around it.
 	node.props = flatten(
 		bindStyle(node, () => {
@@ -2022,6 +2132,7 @@ export function mount(result: TemplateResult, options: MountOptions): Root {
 		{},
 		viewValue(result, childCtx(body, top)),
 	);
+	attach(body, tree);
 	tree.props = flatten(
 		bindStyle(tree, () => ({ flex: 1, ...boxOf(body.computed(), top) })),
 	);
