@@ -1,0 +1,592 @@
+//! The mounted views: orbit-host's mount operations applied to a retained
+//! tree, what `OrbitHost.kt` does with Android views. Drawing reads it,
+//! hit-testing and scrolling act on it. Nothing here touches the GPU.
+
+use std::collections::HashMap;
+
+use parley::Layout;
+use vello::kurbo::{BezPath, Cap, Join, Point};
+use vello::peniko::Fill;
+
+use crate::text::{self, Ink};
+
+/// Little-endian reads that end instead of panicking on a short buffer.
+pub struct Reader<'a> {
+    bytes: &'a [u8],
+}
+
+impl<'a> Reader<'a> {
+    pub fn new(bytes: &'a [u8]) -> Self {
+        Reader { bytes }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.bytes.is_empty()
+    }
+    fn take(&mut self, len: usize) -> Option<&'a [u8]> {
+        let (head, tail) = self.bytes.split_at_checked(len)?;
+        self.bytes = tail;
+        Some(head)
+    }
+    pub fn u8(&mut self) -> Option<u8> {
+        self.take(1).map(|b| b[0])
+    }
+    pub fn i32(&mut self) -> Option<i32> {
+        self.take(4)?.try_into().ok().map(i32::from_le_bytes)
+    }
+    pub fn f32(&mut self) -> Option<f32> {
+        self.take(4)?.try_into().ok().map(f32::from_le_bytes)
+    }
+    pub fn blob(&mut self) -> Option<&'a [u8]> {
+        let len = usize::try_from(self.i32()?).ok()?;
+        self.take(len)
+    }
+    pub fn str(&mut self) -> Option<&'a str> {
+        std::str::from_utf8(self.blob()?).ok()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    View,
+    Text,
+    Scroll,
+    Input,
+    Image,
+    Vector,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Look {
+    pub background: u32,
+    pub border_color: u32,
+    pub border_width: f32,
+    pub radius: f32,
+    pub opacity: f32,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Effects {
+    pub shadow: [f32; 4],
+    pub shadow_color: u32,
+    pub clip: bool,
+}
+
+pub struct Shape {
+    pub fill: u32,
+    pub rule: Fill,
+    pub stroke: u32,
+    pub stroke_width: f32,
+    pub cap: Cap,
+    pub join: Join,
+    pub miter: f32,
+    pub path: BezPath,
+}
+
+#[derive(Default)]
+pub struct Drawing {
+    pub view_box: [f32; 4],
+    pub stretch: bool,
+    pub shapes: Vec<Shape>,
+}
+
+/// What animations drive, over the look the commit set.
+#[derive(Clone, Copy)]
+pub struct Animated {
+    pub opacity: Option<f32>,
+    pub translate: (f32, f32),
+    pub scale: f32,
+    pub visible: bool,
+}
+
+impl Default for Animated {
+    fn default() -> Self {
+        Animated {
+            opacity: None,
+            translate: (0.0, 0.0),
+            scale: 1.0,
+            visible: true,
+        }
+    }
+}
+
+pub struct View {
+    pub kind: Kind,
+    /// x, y, width, height in the parent.
+    pub frame: [f32; 4],
+    pub look: Look,
+    pub effects: Effects,
+    pub children: Vec<i32>,
+    pub animated: Animated,
+    pub drawing: Drawing,
+    pub pressed: bool,
+    /// A field's left padding, around its text.
+    pub inset: f32,
+    /// A scroll view's offset, and where a wheel notch is taking it.
+    pub scroll: f32,
+    pub scroll_target: f32,
+    encoded: Vec<u8>,
+    /// Laid out when first drawn: a text never shown costs its measure alone.
+    laid: Option<Layout<Ink>>,
+}
+
+impl View {
+    fn new(kind: Kind) -> View {
+        View {
+            kind,
+            frame: [0.0; 4],
+            look: Look {
+                opacity: 1.0,
+                ..Look::default()
+            },
+            effects: Effects::default(),
+            children: Vec::new(),
+            animated: Animated::default(),
+            drawing: Drawing::default(),
+            pressed: false,
+            inset: 0.0,
+            scroll: 0.0,
+            scroll_target: 0.0,
+            encoded: Vec::new(),
+            laid: None,
+        }
+    }
+
+    pub fn text(&mut self) -> Option<&Layout<Ink>> {
+        if self.laid.is_none() && !self.encoded.is_empty() {
+            self.laid = text::layout(&self.encoded, self.frame[2]);
+        }
+        self.laid.as_ref()
+    }
+
+    fn set_text(&mut self, encoded: Vec<u8>) {
+        self.encoded = encoded;
+        self.laid = None;
+    }
+}
+
+#[derive(Default)]
+pub struct Scene {
+    pub views: HashMap<i32, View>,
+    pub root: Option<i32>,
+    /// Motion values that reached a view before its creation.
+    early: HashMap<i32, Vec<(u8, f32)>>,
+    scrolls: Vec<i32>,
+}
+
+/// A malformed batch: orbit-host and this file disagree on the encoding.
+#[derive(Debug, PartialEq)]
+pub struct BadOps;
+
+/// The offset left to cover below which a smooth scroll is over, in dp.
+const SCROLL_DONE: f32 = 0.4;
+/// The time constant of a wheel notch's glide, in seconds.
+const SCROLL_GLIDE: f32 = 0.055;
+
+impl Scene {
+    pub fn apply(&mut self, ops: &[u8]) -> Result<(), BadOps> {
+        let mut r = Reader::new(ops);
+        while !r.is_empty() {
+            self.apply_one(&mut r).ok_or(BadOps)?;
+        }
+        self.clamp_scrolls();
+        Ok(())
+    }
+
+    fn apply_one(&mut self, r: &mut Reader) -> Option<()> {
+        let code = r.u8()?;
+        let tag = r.i32()?;
+        match code {
+            1 => {
+                let kind = match r.u8()? {
+                    0 => Kind::View,
+                    1 => Kind::Text,
+                    2 => Kind::Scroll,
+                    3 => Kind::Input,
+                    4 => Kind::Image,
+                    5 => Kind::Vector,
+                    _ => return None,
+                };
+                self.views.insert(tag, View::new(kind));
+                self.scrolls.retain(|t| *t != tag);
+                if kind == Kind::Scroll {
+                    self.scrolls.push(tag);
+                }
+                for (prop, value) in self.early.remove(&tag).unwrap_or_default() {
+                    self.animate(tag, prop, value);
+                }
+            }
+            2 => {
+                self.views.remove(&tag);
+                self.scrolls.retain(|t| *t != tag);
+                self.early.remove(&tag);
+            }
+            3 => {
+                let children = (0..r.i32()?).map(|_| r.i32()).collect::<Option<_>>()?;
+                self.views.get_mut(&tag)?.children = children;
+            }
+            4 => {
+                let frame = [r.f32()?, r.f32()?, r.f32()?, r.f32()?];
+                let view = self.views.get_mut(&tag)?;
+                if frame[2] != view.frame[2] {
+                    view.laid = None;
+                }
+                view.frame = frame;
+            }
+            5 => {
+                let look = Look {
+                    background: r.i32()? as u32,
+                    border_color: r.i32()? as u32,
+                    border_width: r.f32()?,
+                    radius: r.f32()?,
+                    opacity: r.f32()?,
+                };
+                self.views.get_mut(&tag)?.look = look;
+            }
+            6 => {
+                let encoded = r.blob()?.to_vec();
+                self.views.get_mut(&tag)?.set_text(encoded);
+            }
+            7 => self.root = Some(tag),
+            8 => {
+                let field = serde_json::from_slice(r.blob()?).ok()?;
+                let view = self.views.get_mut(&tag)?;
+                view.set_text(field_text(&field));
+                view.inset = field["padding"][0].as_f64().unwrap_or(0.0) as f32;
+            }
+            // Images are not drawn yet: the box keeps its place.
+            9 => {
+                r.blob()?;
+            }
+            10 => {
+                let shadow = [r.f32()?, r.f32()?, r.f32()?, r.f32()?];
+                let shadow_color = r.i32()? as u32;
+                // The backdrop blur: not drawn yet.
+                r.f32()?;
+                let clip = r.u8()? != 0;
+                self.views.get_mut(&tag)?.effects = Effects {
+                    shadow,
+                    shadow_color,
+                    clip,
+                };
+            }
+            11 => {
+                let drawing = read_drawing(r.blob()?)?;
+                self.views.get_mut(&tag)?.drawing = drawing;
+            }
+            _ => return None,
+        }
+        Some(())
+    }
+
+    /// A bound motion value (`orbit_host::motion`'s records).
+    pub fn animate(&mut self, tag: i32, prop: u8, value: f32) {
+        let Some(view) = self.views.get_mut(&tag) else {
+            // The host sends a value once: kept for the view's creation.
+            self.early.entry(tag).or_default().push((prop, value));
+            return;
+        };
+        let animated = &mut view.animated;
+        match prop {
+            0 => animated.opacity = Some(value),
+            1 => animated.translate.0 = value,
+            2 => animated.translate.1 = value,
+            3 => animated.scale = value,
+            4 => animated.visible = value > 0.5,
+            _ => {}
+        }
+    }
+
+    /// How far a scroll view goes.
+    pub fn scroll_range(&self, tag: i32) -> f32 {
+        let Some(view) = self.views.get(&tag) else {
+            return 0.0;
+        };
+        let content = view
+            .children
+            .iter()
+            .filter_map(|c| self.views.get(c))
+            .map(|c| c.frame[1] + c.frame[3])
+            .fold(0.0, f32::max);
+        (content - view.frame[3]).max(0.0)
+    }
+
+    fn clamp_scrolls(&mut self) {
+        for i in 0..self.scrolls.len() {
+            let tag = self.scrolls[i];
+            let range = self.scroll_range(tag);
+            if let Some(view) = self.views.get_mut(&tag) {
+                view.scroll = view.scroll.clamp(0.0, range);
+                view.scroll_target = view.scroll_target.clamp(0.0, range);
+            }
+        }
+    }
+
+    /// JS moves a scroll view at once. A glide under way keeps the distance
+    /// it had left, so a list correcting an estimate does not cut it short.
+    pub fn scroll_by(&mut self, tag: i32, by: f32, to_end: bool) {
+        let range = self.scroll_range(tag);
+        if let Some(view) = self.views.get_mut(&tag) {
+            if to_end {
+                view.scroll = range;
+                view.scroll_target = range;
+            } else {
+                view.scroll = (view.scroll + by).clamp(0.0, range);
+                view.scroll_target = (view.scroll_target + by).clamp(0.0, range);
+            }
+        }
+    }
+
+    /// The wheel over (x, y): the innermost scroll view that can still go
+    /// that way takes it. `smooth` glides there (a notched wheel).
+    pub fn wheel(&mut self, x: f32, y: f32, dy: f32, smooth: bool) {
+        for tag in self.path_at(x, y).into_iter().rev() {
+            let range = self.scroll_range(tag);
+            let Some(view) = self.views.get_mut(&tag) else {
+                continue;
+            };
+            let target = (view.scroll_target + dy).clamp(0.0, range);
+            if view.kind != Kind::Scroll || target == view.scroll_target {
+                continue;
+            }
+            view.scroll_target = target;
+            if !smooth {
+                view.scroll = target;
+            }
+            return;
+        }
+    }
+
+    /// Advance the glides by `dt` seconds; true while one is under way.
+    pub fn glide(&mut self, dt: f32) -> bool {
+        let mut moving = false;
+        for tag in &self.scrolls {
+            let Some(view) = self.views.get_mut(tag) else {
+                continue;
+            };
+            let left = view.scroll_target - view.scroll;
+            if left.abs() <= SCROLL_DONE {
+                view.scroll = view.scroll_target;
+            } else {
+                view.scroll += left * (1.0 - (-dt / SCROLL_GLIDE).exp());
+                moving = true;
+            }
+        }
+        moving
+    }
+
+    pub fn offsets(&self) -> Vec<(i32, f32)> {
+        self.scrolls
+            .iter()
+            .filter_map(|t| self.views.get(t).map(|v| (*t, v.scroll)))
+            .collect()
+    }
+
+    /// The views under (x, y), from the root to the deepest. As on Android a
+    /// view is hit inside its parent's box only.
+    pub fn path_at(&self, x: f32, y: f32) -> Vec<i32> {
+        let mut path = Vec::new();
+        let Some(root) = self.root else {
+            return path;
+        };
+        let mut candidates: &[i32] = &[root];
+        let (mut x, mut y) = (x, y);
+        loop {
+            let hit = candidates.iter().rev().find_map(|tag| {
+                let view = self.views.get(tag)?;
+                let left = view.frame[0] + view.animated.translate.0;
+                let top = view.frame[1] + view.animated.translate.1;
+                let (inner_x, inner_y) = (x - left, y - top);
+                let inside = view.animated.visible
+                    && (0.0..view.frame[2]).contains(&inner_x)
+                    && (0.0..view.frame[3]).contains(&inner_y);
+                inside.then_some((*tag, view, inner_x, inner_y + view.scroll))
+            });
+            let Some((tag, view, inner_x, inner_y)) = hit else {
+                return path;
+            };
+            path.push(tag);
+            (x, y) = (inner_x, inner_y);
+            candidates = &view.children;
+        }
+    }
+}
+
+/// A field shows its text or its placeholder; it does not take typing yet.
+fn field_text(field: &serde_json::Value) -> Vec<u8> {
+    let text = |key: &str| field[key].as_str().unwrap_or("");
+    let color = |key: &str, or: u32| field[key].as_i64().map_or(or, |c| c as u32);
+    let ink = color("color", 0xff00_0000);
+    let size = field["fontSize"].as_f64().unwrap_or(14.0) as f32;
+    if text("text").is_empty() {
+        let muted = color("placeholderColor", (ink & 0x00ff_ffff) | 0x8000_0000);
+        text::encode(text("placeholder"), muted, size, 400, 0)
+    } else if field["secure"].as_bool() == Some(true) {
+        let dots = "•".repeat(text("text").chars().count());
+        text::encode(&dots, ink, size, 400, 0)
+    } else {
+        text::encode(text("text"), ink, size, 400, 0)
+    }
+}
+
+/// `orbit_host::vector`'s encoding.
+fn read_drawing(bytes: &[u8]) -> Option<Drawing> {
+    if bytes.is_empty() {
+        return Some(Drawing::default());
+    }
+    let mut r = Reader::new(bytes);
+    let view_box = [r.f32()?, r.f32()?, r.f32()?, r.f32()?];
+    let stretch = r.u8()? == 1;
+    let mut shapes = Vec::new();
+    for _ in 0..r.i32()? {
+        let fill = r.i32()? as u32;
+        let rule = match r.u8()? {
+            1 => Fill::EvenOdd,
+            _ => Fill::NonZero,
+        };
+        let stroke = r.i32()? as u32;
+        let stroke_width = r.f32()?;
+        let cap = match r.u8()? {
+            1 => Cap::Round,
+            2 => Cap::Square,
+            _ => Cap::Butt,
+        };
+        let join = match r.u8()? {
+            1 => Join::Round,
+            2 => Join::Bevel,
+            _ => Join::Miter,
+        };
+        let miter = r.f32()?;
+        // `crisp`: vello antialiases a whole scene or none of it.
+        r.u8()?;
+        let mut path = BezPath::new();
+        for _ in 0..r.i32()? {
+            let verb = r.u8()?;
+            let mut point = || Some(Point::new(f64::from(r.f32()?), f64::from(r.f32()?)));
+            match verb {
+                0 => path.move_to(point()?),
+                1 => path.line_to(point()?),
+                2 => path.curve_to(point()?, point()?, point()?),
+                3 => path.quad_to(point()?, point()?),
+                4 => path.close_path(),
+                _ => return None,
+            }
+        }
+        shapes.push(Shape {
+            fill,
+            rule,
+            stroke,
+            stroke_width,
+            cap,
+            join,
+            miter,
+            path,
+        });
+    }
+    Some(Drawing {
+        view_box,
+        stretch,
+        shapes,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use orbit_host::Host;
+
+    fn commit(host: &mut Host, scene: &mut Scene, ops: &str) {
+        let mut out = Vec::new();
+        host.commit(ops.as_bytes(), &mut out).unwrap();
+        scene.apply(&out).unwrap();
+    }
+
+    /// A 400 × 800 root (the host's default viewport) holding a 100 dp
+    /// header and a scroll view over 2000 dp of content.
+    fn page() -> (Host, Scene) {
+        let (mut host, mut scene) = (Host::default(), Scene::default());
+        commit(
+            &mut host,
+            &mut scene,
+            r##"[["c",1,"RCTView",{"backgroundColor":-1}],
+            ["c",2,"RCTView",{"height":100,"borderRadius":8,"shadowBlur":4,"shadowColor":-16777216}],
+            ["c",3,"RCTScrollView",{"flex":1}],["c",4,"RCTView",{}],
+            ["c",5,"RCTView",{"height":1500}],["c",6,"RCTView",{"height":500}],
+            ["c",7,"OrbitVector",{"width":24,"height":24,"vector":{"color":-16777216,"root":
+              {"t":"svg","a":{"viewBox":"0 0 24 24"},"c":[{"t":"path","a":{"d":"M4 4L20 20"}}]}}}],
+            ["k",1,[2,3]],["k",2,[7]],["k",3,[4]],["k",4,[5,6]],["r",1]]"##,
+        );
+        (host, scene)
+    }
+
+    #[test]
+    fn reads_every_op_the_host_writes() {
+        let (_, scene) = page();
+        assert_eq!(scene.root, Some(1));
+        assert_eq!(scene.views[&2].frame, [0.0, 0.0, 400.0, 100.0]);
+        assert_eq!(scene.views[&2].look.radius, 8.0);
+        assert_eq!(scene.views[&2].effects.shadow[2], 4.0);
+        assert_eq!(scene.views[&3].children, [4]);
+        assert_eq!(scene.views[&7].drawing.view_box, [0.0, 0.0, 24.0, 24.0]);
+        assert_eq!(scene.views[&7].drawing.shapes.len(), 1);
+    }
+
+    #[test]
+    fn a_view_the_host_drops_is_gone() {
+        let (mut host, mut scene) = page();
+        commit(&mut host, &mut scene, r#"[["k",1,[2]]]"#);
+        assert!(!scene.views.contains_key(&3) && !scene.views.contains_key(&5));
+        assert!(scene.offsets().is_empty());
+    }
+
+    #[test]
+    fn the_wheel_scrolls_within_the_content_and_moves_what_is_hit() {
+        let (_, mut scene) = page();
+        assert_eq!(scene.scroll_range(3), 1300.0);
+        assert_eq!(scene.path_at(10.0, 200.0), [1, 3, 4, 5]);
+        scene.wheel(10.0, 200.0, 5000.0, false);
+        assert_eq!(scene.offsets(), [(3, 1300.0)]);
+        assert_eq!(scene.path_at(10.0, 700.0), [1, 3, 4, 6]);
+        // Over the header, nothing scrolls.
+        scene.wheel(10.0, 50.0, -100.0, false);
+        assert_eq!(scene.offsets(), [(3, 1300.0)]);
+    }
+
+    #[test]
+    fn a_notch_glides_to_its_target_and_ends() {
+        let (_, mut scene) = page();
+        scene.wheel(10.0, 200.0, 100.0, true);
+        assert_eq!(scene.offsets(), [(3, 0.0)]);
+        let mut frames = 0;
+        while scene.glide(1.0 / 60.0) {
+            frames += 1;
+            assert!(frames < 120);
+        }
+        assert!(frames > 3);
+        assert_eq!(scene.offsets(), [(3, 100.0)]);
+    }
+
+    #[test]
+    fn content_that_shrinks_pulls_the_offset_back() {
+        let (mut host, mut scene) = page();
+        scene.scroll_by(3, 0.0, true);
+        commit(&mut host, &mut scene, r#"[["u",5,{"height":300}]]"#);
+        assert_eq!(scene.offsets(), [(3, 100.0)]);
+    }
+
+    #[test]
+    fn a_motion_value_sent_before_its_view_waits_for_it() {
+        let mut scene = Scene::default();
+        scene.animate(9, 0, 0.25);
+        scene.animate(9, 4, 0.0);
+        let mut host = Host::default();
+        commit(&mut host, &mut scene, r#"[["c",9,"RCTView",{}],["r",9]]"#);
+        assert_eq!(scene.views[&9].animated.opacity, Some(0.25));
+        // Hidden: not touchable.
+        assert!(scene.path_at(10.0, 10.0).is_empty());
+    }
+
+    #[test]
+    fn a_truncated_batch_is_refused() {
+        assert_eq!(Scene::default().apply(&[1, 0, 0]), Err(BadOps));
+    }
+}

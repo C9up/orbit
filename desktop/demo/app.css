@@ -1,0 +1,8 @@
+@import "tailwindcss" source(none);
+@source "./app.ts";
+
+@layer base {
+	body {
+		@apply bg-white text-slate-900;
+	}
+}
