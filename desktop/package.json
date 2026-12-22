@@ -1,0 +1,15 @@
+{
+  "name": "orbit-desktop",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build:native": "node scripts/build-native.mjs",
+    "build:demo": "node scripts/build-demo.mjs",
+    "demo": "node js/launch.mjs demo/dist/app.mjs --title \"orbit desktop\"",
+    "bench": "node js/launch.mjs demo/dist/app.mjs --bench=600",
+    "test": "cargo test"
+  },
+  "devDependencies": {
+    "esbuild": "^0.27.0"
+  }
+}

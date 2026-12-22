@@ -1,0 +1,159 @@
+//! Text: orbit-host's run encoding, measured and laid out with parley.
+//!
+//! Sizes are CSS px, laid out unscaled: the window's scale factor is applied
+//! when the glyphs are drawn, so a layout holds whatever the screen.
+//! Each thread has its own fonts: JS measures while the window draws.
+
+use std::cell::RefCell;
+
+use parley::{
+    Alignment, AlignmentOptions, FontContext, FontFamily, FontStyle, FontWeight, GenericFamily,
+    Layout, LayoutContext, LineHeight, StyleProperty,
+};
+
+use crate::scene::Reader;
+
+/// A run's colour, ARGB.
+pub type Ink = [u8; 4];
+
+thread_local! {
+    static CONTEXTS: RefCell<(FontContext, LayoutContext<Ink>)> =
+        RefCell::new((FontContext::new(), LayoutContext::new()));
+}
+
+struct Run {
+    color: u32,
+    size: f32,
+    flags: i32,
+    len: usize,
+}
+
+pub fn argb(color: u32) -> Ink {
+    color.to_be_bytes()
+}
+
+/// Lay out encoded runs no wider than `max_width`, nor narrower than the
+/// widest word (CSS min-content). Without a `max_width`, on natural lines.
+/// None for a malformed encoding.
+fn build(encoded: &[u8], max_width: f32) -> Option<(Layout<Ink>, u8)> {
+    let mut r = Reader::new(encoded);
+    let align = r.u8()?;
+    let line_height = r.f32()?;
+    let count = r.i32()?;
+    let mut text = String::new();
+    let mut runs = Vec::new();
+    for _ in 0..count {
+        let (color, size, flags) = (r.i32()? as u32, r.f32()?, r.i32()?);
+        let part = r.str()?;
+        text.push_str(part);
+        runs.push(Run {
+            color,
+            size,
+            flags,
+            len: part.len(),
+        });
+    }
+    let mut layout = CONTEXTS.with(|contexts| {
+        let (fonts, layouts) = &mut *contexts.borrow_mut();
+        let mut builder = layouts.ranged_builder(fonts, &text, 1.0, false);
+        builder.push_default(StyleProperty::FontFamily(FontFamily::from(
+            GenericFamily::SystemUi,
+        )));
+        if line_height > 0.0 {
+            builder.push_default(LineHeight::Absolute(line_height));
+        }
+        let mut at = 0;
+        for run in &runs {
+            let range = at..at + run.len;
+            at = range.end;
+            builder.push(StyleProperty::FontSize(run.size), range.clone());
+            builder.push(StyleProperty::Brush(argb(run.color)), range.clone());
+            let weight = FontWeight::new((run.flags >> 4) as f32);
+            builder.push(StyleProperty::FontWeight(weight), range.clone());
+            if run.flags & 2 != 0 {
+                builder.push(StyleProperty::FontStyle(FontStyle::Italic), range);
+            }
+        }
+        builder.build(&text)
+    });
+    let limit = max_width
+        .is_finite()
+        .then(|| max_width.max(layout.calculate_content_widths().min.ceil()));
+    layout.break_all_lines(limit);
+    Some((layout, align))
+}
+
+/// The size of encoded runs under a maximum width, for taffy.
+pub fn measure(encoded: &[u8], max_width: f32) -> (f32, f32) {
+    match build(encoded, max_width) {
+        // Rounded up: a box a fraction narrower than its text would wrap it.
+        Some((layout, _)) => (layout.width().ceil(), layout.height().ceil()),
+        None => (0.0, 0.0),
+    }
+}
+
+/// `orbit_host::MeasureFn`.
+pub extern "C" fn measure_c(spans: *const u8, len: usize, max_width: f32) -> u64 {
+    let size = std::panic::catch_unwind(|| {
+        // SAFETY: orbit-host passes a live slice's pointer and length.
+        let encoded = unsafe { std::slice::from_raw_parts(spans, len) };
+        measure(encoded, max_width)
+    });
+    let (w, h) = size.unwrap_or((0.0, 0.0));
+    (u64::from(w.to_bits()) << 32) | u64::from(h.to_bits())
+}
+
+/// Encoded runs as a view `width` wide draws them.
+pub fn layout(encoded: &[u8], width: f32) -> Option<Layout<Ink>> {
+    let (mut layout, align) = build(encoded, width)?;
+    let align = match align {
+        1 => Alignment::Center,
+        2 => Alignment::End,
+        _ => Alignment::Start,
+    };
+    layout.set_alignment(align, AlignmentOptions::default());
+    Some(layout)
+}
+
+/// One style as orbit-host encodes it, for what the host does not encode
+/// itself (a field's text).
+pub fn encode(text: &str, color: u32, size: f32, weight: i32, align: u8) -> Vec<u8> {
+    let mut out = vec![align];
+    out.extend_from_slice(&0f32.to_le_bytes());
+    out.extend_from_slice(&1i32.to_le_bytes());
+    out.extend_from_slice(&color.to_le_bytes());
+    out.extend_from_slice(&size.to_le_bytes());
+    out.extend_from_slice(&(weight << 4).to_le_bytes());
+    out.extend_from_slice(&(text.len() as i32).to_le_bytes());
+    out.extend_from_slice(text.as_bytes());
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_text_wraps_when_narrower_than_its_natural_width() {
+        let text = encode("the quick brown fox jumps", 0xff00_0000, 16.0, 400, 0);
+        let (natural, one_line) = measure(&text, f32::INFINITY);
+        assert!(natural > 100.0 && one_line > 0.0);
+        let (w, h) = measure(&text, natural / 2.0);
+        assert!(w <= (natural / 2.0).ceil());
+        assert!(h >= one_line * 2.0 - 1.0);
+        // The measured box holds the text on as many lines.
+        assert_eq!(layout(&text, natural).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_text_is_never_narrower_than_its_widest_word() {
+        let text = encode("a incomprehensibilities", 0xff00_0000, 16.0, 400, 0);
+        assert!(measure(&text, 0.0).0 > 100.0);
+    }
+
+    #[test]
+    fn a_truncated_encoding_measures_nothing() {
+        let text = encode("hello", 0xff00_0000, 16.0, 400, 0);
+        assert_eq!(measure(&text[..text.len() - 2], 100.0), (0.0, 0.0));
+    }
+}
