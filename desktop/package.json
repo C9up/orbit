@@ -7,9 +7,11 @@
     "build:demo": "node scripts/build-demo.mjs",
     "demo": "./target/release/orbit-desktop --title=\"orbit desktop\"",
     "demo:form": "./target/release/orbit-desktop demo/dist/form.hbc --title=\"orbit form\"",
+    "demo:notes": "./target/release/orbit-desktop demo/dist/notes.hbc --id=com.c9up.orbit.notes --title=\"orbit notes\"",
     "bench": "./target/release/orbit-desktop --bench=600",
     "test": "cargo test",
     "test:web": "node scripts/test-web.mjs",
+    "test:storage": "node scripts/test-storage.mjs",
     "build:webview": "node scripts/build-webview.mjs",
     "demo:webview": "node scripts/run-webview.mjs",
     "bench:webview": "node scripts/run-webview.mjs --bench=600"

@@ -1,8 +1,8 @@
 /**
  * Build the demo into one executable: its Tailwind classes into a style table
  * (`ream css:compile`), its JS into Hermes bytecode, both as `ream android:*`
- * does, then the Rust host around them. The form is a second app, which the
- * same executable runs from its file. `REAM` names the CLI when it is not
+ * does, then the Rust host around them. The form and the notes are other
+ * apps, which the same executable runs from their files. `REAM` names the CLI when it is not
  * on the PATH.
  */
 import { execFileSync } from "node:child_process";
@@ -29,11 +29,14 @@ run(process.env.REAM ?? "ream", [
 	...["css:compile", file("app.css"), "-o", file("styles.json")],
 ]);
 
-for (const app of ["app", "form"]) {
+for (const app of ["app", "form", "notes"]) {
 	await bytecode({
 		entryPoints: [join(root, "demo", `${app}.ts`)],
 		outfile: file(`${app}.js`),
 		alias: { "@c9up/orbit-styles": file("styles.json") },
 	});
 }
-run("cargo", ["build", "--release"], { ORBIT_APP: file("app.hbc") });
+run("cargo", ["build", "--release"], {
+	ORBIT_APP: file("app.hbc"),
+	ORBIT_APP_ID: "com.c9up.orbit.demo",
+});

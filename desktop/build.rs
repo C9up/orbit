@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(orbit_app)");
     println!("cargo:rerun-if-env-changed=ORBIT_APP");
+    println!("cargo:rerun-if-env-changed=ORBIT_APP_ID");
     if let Ok(app) = env::var("ORBIT_APP") {
         println!("cargo:rerun-if-changed={app}");
         println!("cargo:rustc-cfg=orbit_app");

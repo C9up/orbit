@@ -25,9 +25,10 @@ pnpm build:hermes                        # once, a few minutes
 pnpm build:demo                          # target/release/orbit-desktop
 pnpm demo                                # 10,000 messages
 pnpm demo:form                           # a sign-in form
+pnpm demo:notes                          # notes kept in a local database
 pnpm bench                               # scrolls 600 frames, prints JSON
 ./target/release/orbit-desktop --bench=600 --uncapped    # without vsync
-./target/release/orbit-desktop other.hbc                 # another app's bytecode
+./target/release/orbit-desktop other.hbc --id=com.example.app    # another app's bytecode
 ```
 
 "Block JS for 2 s" shows what the design buys: the list still scrolls and the
@@ -54,15 +55,47 @@ scroll, gestures, animations   <----  mount operations, motion values
 - `src/modules.rs`: the native modules, as `@c9up/orbit/modules` finds them.
   `src/web.rs`: the network under `fetch`, `XMLHttpRequest`, `WebSocket` and
   `crypto`, with the system's proxy and trusted certificates.
-- `js/run.ts` is the app's `run()`.
+- `src/files.rs`, `src/sqlite.rs`: files and databases, each on a thread of its
+  own (`src/worker.rs`), in the app's folders (`src/folders.rs`).
+- `js/run.ts` is the app's `run()`, `js/files.ts` and `js/sqlite.ts` the API
+  of the two modules above.
 
 Sizes are laid out in dp and scaled when drawn, so text stays sharp on HiDPI.
+
+## Files and databases
+
+```ts
+import { cache, data } from "../js/files.js";
+import { openDatabase } from "../js/sqlite.js";
+
+await data.writeText("notes/first.txt", "…"); // whole or not at all
+const db = await openDatabase("app.db", {
+	migrations: ["CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT)"],
+});
+await db.transaction(async (trx) => {
+	await trx.execute("INSERT INTO notes (text) VALUES (?)", ["…"]);
+});
+```
+
+SQLite is built in. An app writes in folders named by its id: `ORBIT_APP_ID`
+when it is built, or `--id=`. Without one, both modules fail with
+`E_ORBIT_NO_APP_ID`. Files are in `files/` and databases in `databases/` under:
+
+|         | data                                 | cache                   |
+| ------- | ------------------------------------ | ----------------------- |
+| Linux   | `~/.local/share/<id>`                | `~/.cache/<id>`         |
+| macOS   | `~/Library/Application Support/<id>` | `~/Library/Caches/<id>` |
+| Windows | `%LOCALAPPDATA%\<id>`                | `%LOCALAPPDATA%\<id>`   |
+
+Nothing is encrypted. Closing the window waits, up to 5 seconds, for the writes
+already asked.
 
 ## Tests
 
 ```sh
 pnpm test           # the Rust side
 pnpm test:web       # orbit's web API conformance suite, in the executable
+pnpm test:storage   # files and databases, over two launches (Linux)
 ```
 
 ## What the benchmark prints
@@ -97,13 +130,19 @@ A webview always follows the screen's refresh, so compare `frameMs` without
 
 - Accessibility (AccessKit), hover. Tab goes through the fields only: buttons
   do not take the keyboard.
+- What is typed between Enter and an app's late answer goes when that answer
+  sets the field's value. Seen once, on a first launch that was still compiling
+  its shaders.
 - In a field: a context menu, spell checking, scrolling while a selection is
   dragged past the edge, the middle click's paste on Linux. `inputmode` and
   `autocomplete` do nothing.
 - Images (the box keeps its place), backdrop blur.
 - Dragging the scrollbar, selecting text outside a field, several windows, menus, dialogs.
-- Native modules but the network's: no files, no database. npm packages that
-  need Node do not run.
+- The user's own files: no open or save dialog, an app reads and writes its own
+  folders only. Large files cross to JS whole, as base64.
+- atlas on the local database: the connection has its shape, but atlas itself
+  still needs Node, as do other npm packages.
+- Encrypted storage for tokens and passwords.
 - Cookies kept from one run to the next; streamed uploads.
 - `Intl`: Hermes is built without it.
 - Packaging: no installer, no signature. On Linux the executable needs the
