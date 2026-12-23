@@ -2,6 +2,7 @@
 
 use orbit_host::OrbitBuf;
 
+use crate::images;
 use crate::modules;
 use crate::text;
 use crate::window::{self, Event, Post};
@@ -113,6 +114,19 @@ extern "C" fn desktop_ops(ops: OrbitBuf) {
 #[no_mangle]
 extern "C" fn desktop_scroll(tag: i32, by: f32, to_end: bool) {
     window::post(Post::Scroll { tag, by, to_end });
+}
+
+/// # Safety
+/// `data` must point to `len` readable bytes.
+#[no_mangle]
+unsafe extern "C" fn desktop_image_bytes(tag: i32, data: *const u8, len: usize) {
+    let data = if len == 0 {
+        Vec::new()
+    } else {
+        // SAFETY: the caller's contract.
+        unsafe { std::slice::from_raw_parts(data, len) }.to_vec()
+    };
+    images::put(tag, data);
 }
 
 #[no_mangle]

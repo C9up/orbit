@@ -20,6 +20,7 @@ sysinfo = "0.40"
 vello = "0.12"
 winit = "0.30"
 pollster = "0.4"
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 dirs = "7"
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 
@@ -34,6 +35,9 @@ psl = "2"
 reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "system-proxy", "gzip", "brotli"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
 
 [build-dependencies]
 cc = "1"

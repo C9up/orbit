@@ -28,6 +28,7 @@ export interface FileEntry extends FileInfo {
 type Content = { text: string } | { base64: string };
 
 interface NativeFiles {
+	path(root: string, path: string): string;
 	readText(root: string, path: string): Promise<string>;
 	readBytes(root: string, path: string): Promise<string>;
 	write(root: string, path: string, content: Content): Promise<void>;
@@ -46,6 +47,17 @@ export class Folder {
 
 	constructor(root: "data" | "cache") {
 		this.#root = root;
+	}
+
+	/**
+	 * The file's address, for `<img src>`. An image is kept by its address:
+	 * show a new one under a new name.
+	 */
+	uri(path: string): string {
+		const parts = native().path(this.#root, path).split(/[\\/]/);
+		// C:\a is /C:/a in an address.
+		if (parts[0] !== "") parts.unshift("");
+		return `file://${parts.map(encodeURIComponent).join("/")}`;
 	}
 
 	/** The file's text, which must be UTF-8. */

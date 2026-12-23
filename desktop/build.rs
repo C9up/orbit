@@ -1,7 +1,35 @@
 //! Compiles the bridge to Hermes and links the Hermes `pnpm build:hermes` built.
 
 use std::env;
+use std::fs;
 use std::path::{Path, PathBuf};
+
+/// `ORBIT_ASSETS`, a folder: its files built in, by their path in it.
+fn bundle_assets() {
+    fn walk(folder: &Path, prefix: &str, out: &mut Vec<String>) {
+        println!("cargo:rerun-if-changed={}", folder.display());
+        for entry in fs::read_dir(folder).expect("ORBIT_ASSETS is not a folder") {
+            let path = entry.expect("an unreadable asset").path();
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let name = format!("{prefix}{name}");
+            if path.is_dir() {
+                walk(&path, &format!("{name}/"), out);
+            } else {
+                println!("cargo:rerun-if-changed={}", path.display());
+                let path = path.canonicalize().expect("an unreadable asset");
+                out.push(format!("({name:?}, include_bytes!({path:?}))"));
+            }
+        }
+    }
+    println!("cargo:rerun-if-env-changed=ORBIT_ASSETS");
+    let mut assets = Vec::new();
+    if let Some(folder) = env::var_os("ORBIT_ASSETS") {
+        walk(Path::new(&folder), "", &mut assets);
+    }
+    let table = format!("const ASSETS: &[(&str, &[u8])] = &[{}];", assets.join(", "));
+    let out = env::var_os("OUT_DIR").expect("cargo sets OUT_DIR");
+    fs::write(Path::new(&out).join("assets.rs"), table).expect("OUT_DIR is not writable");
+}
 
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(orbit_app)");
@@ -11,6 +39,8 @@ fn main() {
         println!("cargo:rerun-if-changed={app}");
         println!("cargo:rustc-cfg=orbit_app");
     }
+
+    bundle_assets();
 
     println!("cargo:rerun-if-env-changed=HERMES_DIR");
     let hermes = env::var_os("HERMES_DIR").map_or_else(

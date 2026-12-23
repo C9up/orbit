@@ -16,6 +16,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <utility>
@@ -30,6 +31,7 @@ extern "C" {
 void desktop_ops(OrbitBuf ops);
 void desktop_scroll(int32_t tag, float by, bool toEnd);
 void desktop_wake();
+void desktop_image_bytes(int32_t tag, const uint8_t* data, size_t len);
 void desktop_request_frame();
 void desktop_listening();
 void desktop_log(int32_t level, const uint8_t* text, size_t len);
@@ -234,6 +236,43 @@ void installGlobals(jsi::Runtime& rt, float width, float height) {
   global.setProperty(rt, "__orbitViewport", viewport);
 }
 
+// The bytes of an `<img src=${bytes}>`: a Uint8Array (any typed-array view) or
+// an ArrayBuffer, copied to the window's side.
+jsi::Value imageBytes(jsi::Runtime& rt, const jsi::Value* a) {
+  const char* refused = "[orbit] imageBytes expects a Uint8Array or an ArrayBuffer";
+  if (!a[1].isObject()) {
+    throw jsi::JSError(rt, refused);
+  }
+  jsi::Object bytes = a[1].asObject(rt);
+  std::optional<jsi::ArrayBuffer> buffer;
+  size_t offset = 0;
+  size_t length = 0;
+  if (bytes.isArrayBuffer(rt)) {
+    buffer.emplace(bytes.getArrayBuffer(rt));
+    length = buffer->size(rt);
+  } else {
+    jsi::Value inner = bytes.getProperty(rt, "buffer");
+    jsi::Value byteOffset = bytes.getProperty(rt, "byteOffset");
+    jsi::Value byteLength = bytes.getProperty(rt, "byteLength");
+    if (!inner.isObject() || !byteOffset.isNumber() || !byteLength.isNumber()) {
+      throw jsi::JSError(rt, refused);
+    }
+    jsi::Object object = inner.getObject(rt);
+    if (!object.isArrayBuffer(rt) || byteOffset.getNumber() < 0 || byteLength.getNumber() < 0) {
+      throw jsi::JSError(rt, refused);
+    }
+    buffer.emplace(object.getArrayBuffer(rt));
+    offset = static_cast<size_t>(byteOffset.getNumber());
+    length = static_cast<size_t>(byteLength.getNumber());
+  }
+  size_t size = buffer->size(rt);
+  if (offset > size || length > size - offset) {
+    throw jsi::JSError(rt, "[orbit] imageBytes: the view runs past its buffer");
+  }
+  desktop_image_bytes(i32(a[0]), buffer->data(rt) + offset, length);
+  return jsi::Value::undefined();
+}
+
 // src/host.ts's `OrbitHost`.
 void installHost(jsi::Runtime& rt) {
   jsi::Object out(rt);
@@ -253,8 +292,7 @@ void installHost(jsi::Runtime& rt) {
     }
     return jsi::Value(jsi::String::createFromUtf8(rt, report));
   });
-  // Images are not drawn by the prototype.
-  method(rt, out, "imageBytes", 2, [](jsi::Runtime&, const jsi::Value*) { return jsi::Value::undefined(); });
+  method(rt, out, "imageBytes", 2, imageBytes);
   method(rt, out, "layout", 1, [](jsi::Runtime& rt, const jsi::Value* a) {
     std::string tags = a[0].asString(rt).utf8(rt);
     OrbitBuf boxes{};

@@ -25,6 +25,7 @@ pnpm build:hermes                        # once, a few minutes
 pnpm build:demo                          # target/release/orbit-desktop
 pnpm demo                                # 10,000 messages
 pnpm demo:form                           # a sign-in form
+pnpm demo:gallery                        # images
 pnpm demo:notes                          # notes kept in a local database
 pnpm bench                               # scrolls 600 frames, prints JSON
 ./target/release/orbit-desktop --bench=600 --uncapped    # without vsync
@@ -55,6 +56,8 @@ scroll, gestures, animations   <----  mount operations, motion values
 - `src/modules.rs`: the native modules, as `@c9up/orbit/modules` finds them.
   `src/web.rs`: the network under `fetch`, `XMLHttpRequest`, `WebSocket` and
   `crypto`, with the system's proxy and trusted certificates.
+- `src/images.rs`: `<img>`, loaded and decoded on threads of their own, at the
+  size shown. `src/assets.rs`: the files bundled with the app.
 - `src/files.rs`, `src/sqlite.rs`: files and databases, each on a thread of its
   own (`src/worker.rs`), in the app's folders (`src/folders.rs`).
 - `js/run.ts` is the app's `run()`, `js/files.ts` and `js/sqlite.ts` the API
@@ -90,6 +93,16 @@ when it is built, or `--id=`. Without one, both modules fail with
 Nothing is encrypted. Closing the window waits, up to 5 seconds, for the writes
 already asked.
 
+## Images
+
+`<img src>` takes what it takes on a phone: `https://`, a file's address
+(`data.uri("photo.jpg")`), bytes, or the name of a file bundled with the app.
+Those are in the folder `ORBIT_ASSETS` names when the app is built, or in
+`--assets=DIR` when it runs. PNG, JPEG, WebP, GIF and BMP.
+
+A photo is decoded to the size it shows at, large ones one at a time. Images
+that leave the screen stay in a 32 MB cache, then go.
+
 ## Tests
 
 ```sh
@@ -109,7 +122,9 @@ pnpm test:storage   # files and databases, over two launches (Linux)
   `frameMs` with `--uncapped` for that.
 
 - `processes`, `rssMb`, `pssMb`: every process the app takes. `pssMb` (Linux
-  only) divides shared pages among those sharing them: the fairer figure.
+  only) divides shared pages among those sharing them: the fairer figure. Read
+  with the window still open, so what the GPU's driver holds counts. With a
+  software GPU all of it is the process's; a graphics card has its own memory.
 
 ## Against a webview
 
@@ -126,6 +141,11 @@ pnpm bench:webview
 A webview always follows the screen's refresh, so compare `frameMs` without
 `--uncapped`. On macOS its processes are found by name: close Safari first.
 
+On one Linux machine without a GPU, the 10,000 messages took 355 MB here and
+376 MB in the webview (3 processes), and showed after 0.4 s and 1.1 s. About
+150 MB of ours is buffers that vello sizes for much larger scenes: with smaller
+ones the same demo took 201 MB, at the same speed.
+
 ## Not there
 
 - Accessibility (AccessKit), hover. Tab goes through the fields only: buttons
@@ -136,7 +156,7 @@ A webview always follows the screen's refresh, so compare `frameMs` without
 - In a field: a context menu, spell checking, scrolling while a selection is
   dragged past the edge, the middle click's paste on Linux. `inputmode` and
   `autocomplete` do nothing.
-- Images (the box keeps its place), backdrop blur.
+- Animated images (the first frame shows), AVIF, SVG files. Backdrop blur.
 - Dragging the scrollbar, selecting text outside a field, several windows, menus, dialogs.
 - The user's own files: no open or save dialog, an app reads and writes its own
   folders only. Large files cross to JS whole, as base64.

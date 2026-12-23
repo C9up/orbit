@@ -29,7 +29,7 @@ run(process.env.REAM ?? "ream", [
 	...["css:compile", file("app.css"), "-o", file("styles.json")],
 ]);
 
-for (const app of ["app", "form", "notes"]) {
+for (const app of ["app", "form", "notes", "gallery"]) {
 	await bytecode({
 		entryPoints: [join(root, "demo", `${app}.ts`)],
 		outfile: file(`${app}.js`),
@@ -38,5 +38,6 @@ for (const app of ["app", "form", "notes"]) {
 }
 run("cargo", ["build", "--release"], {
 	ORBIT_APP: file("app.hbc"),
+	ORBIT_ASSETS: join(root, "demo", "assets"),
 	ORBIT_APP_ID: "com.c9up.orbit.demo",
 });
