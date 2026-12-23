@@ -3,7 +3,7 @@ import { component, html, signal } from "@c9up/aurora/core";
 import { run } from "../js/run.js";
 
 const FIELD =
-	"px-3 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-md";
+	"px-3 py-2 text-sm text-slate-900 bg-white border border-slate-300 focus:border-blue-600 rounded-md";
 
 const value = (event: { target: { value: string } }) => event.target.value;
 
@@ -39,7 +39,7 @@ const Form = component(() => {
 			<div class=${() => `size-4 border border-slate-400 rounded-sm ${copy() ? "bg-blue-600" : "bg-white"}`}></div>
 			<p class="text-sm">Send me a copy</p>
 		</div>
-		<button class="px-4 py-2 bg-blue-600 hover:bg-blue-700 rounded-md" ?disabled=${() => email() === ""} @click=${send}>
+		<button class="px-4 py-2 bg-blue-600 hover:bg-blue-700 active:bg-blue-900 cursor-pointer disabled:cursor-not-allowed disabled:bg-slate-400 rounded-md" ?disabled=${() => email() === ""} @click=${send}>
 			<p class="text-sm font-medium text-white">Send</p>
 		</button>
 		<button class="px-4 py-2 bg-slate-200 hover:bg-slate-300 rounded-md" @click=${block}>

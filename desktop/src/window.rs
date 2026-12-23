@@ -66,6 +66,8 @@ pub enum Post {
     },
     /// Give the keyboard to the element with this `id`, or to none.
     Focus(Option<String>),
+    /// The mouse's shape over what is under it, or the usual one.
+    Cursor(Option<CursorIcon>),
     /// Open or Save As (picker.rs).
     Dialog(Dialog),
     Quit(i32),
@@ -287,6 +289,14 @@ struct App {
     selecting: Option<i32>,
     /// The deepest view under the mouse, as JS knows it; 0 for none.
     over: i32,
+    /// The shape the app gives the mouse there.
+    shape: Option<CursorIcon>,
+    /// The deepest view the left button holds down.
+    down: Option<i32>,
+    /// The view held down and the one with the keyboard, and whether it shows,
+    /// as JS knows them.
+    told_down: i32,
+    told_focus: (i32, bool),
     /// The menu of the focused field, while it is open.
     menu: Option<Menu>,
     /// The last click, and how many there were in a row.
@@ -340,6 +350,10 @@ pub fn run(options: Options) -> Result<Report, String> {
         pressed: None,
         selecting: None,
         over: 0,
+        shape: None,
+        down: None,
+        told_down: 0,
+        told_focus: (0, false),
         menu: None,
         clicked: None,
         modifiers: ModifiersState::empty(),
@@ -630,6 +644,7 @@ impl App {
             }
         }
         self.scene.focus = tag;
+        self.tell_states();
         if let Some((tag, field)) = tag.and_then(|tag| Some((tag, self.scene.field(tag)?))) {
             Self::tell(tag, "topFocus", field.value());
         }
@@ -660,8 +675,8 @@ impl App {
         Self::tell(tag, "topPress", middle.to_string());
     }
 
-    /// Tell JS when another view comes under the mouse, whichever moved.
-    fn hover(&mut self) {
+    /// Tell JS where the mouse and the keyboard are, when that changed.
+    fn tell_states(&mut self) {
         let (x, y) = self.cursor;
         let over = match self.menu {
             Some(_) => 0,
@@ -671,11 +686,32 @@ impl App {
             self.over = over;
             Self::tell(over, "topHover", String::new());
         }
+        let down = self.held.or(self.down).unwrap_or(0);
+        if self.told_down != down {
+            self.told_down = down;
+            Self::tell(down, "topActive", String::new());
+        }
+        let focus = self
+            .scene
+            .focus
+            .filter(|tag| self.scene.views.contains_key(tag));
+        // As in a browser, a field always shows that it has the keyboard.
+        let shown = focus.is_some_and(|tag| self.scene.ring || self.scene.field(tag).is_some());
+        let focused = (focus.unwrap_or(0), shown);
+        if self.told_focus != focused {
+            self.told_focus = focused;
+            let how = if shown { "visible" } else { "" };
+            Self::tell(focused.0, "topFocused", how.to_owned());
+        }
     }
 
     /// The mouse's shape for what is under it.
     fn shape_cursor(&mut self) {
-        let icon = if self.menu.is_none() && self.field_under().is_some() {
+        let icon = if self.menu.is_some() {
+            CursorIcon::Default
+        } else if let Some(shape) = self.shape {
+            shape
+        } else if self.field_under().is_some() {
             CursorIcon::Text
         } else {
             CursorIcon::Default
@@ -1167,6 +1203,10 @@ impl App {
                 Post::Image { key, image } => self.scene.images.loaded(&key, image),
                 Post::Listened => self.untold = true,
                 Post::Asked(request) => self.asked(request),
+                Post::Cursor(shape) => {
+                    self.shape = shape;
+                    self.shape_cursor();
+                }
                 Post::KeyAnswer { id, prevented } => self.answered(id, prevented),
                 Post::Focus(Some(id)) => self.wanted = Some((id, Instant::now())),
                 Post::Focus(None) => {
@@ -1216,7 +1256,7 @@ impl App {
                 });
             }
         }
-        self.hover();
+        self.tell_states();
         let mut commands = Vec::new();
         gesture::with(|g| g.tick(now, &mut commands));
         self.obey(&commands);
@@ -1369,14 +1409,14 @@ impl ApplicationHandler<()> for App {
                     return;
                 }
                 self.shape_cursor();
-                self.hover();
+                self.tell_states();
                 if self.mouse_down {
                     self.touch(gesture::MOVE);
                 }
             }
             WindowEvent::CursorLeft { .. } => {
                 self.cursor = (-1.0, -1.0);
-                self.hover();
+                self.tell_states();
             }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
@@ -1401,6 +1441,11 @@ impl ApplicationHandler<()> for App {
                     }
                     return;
                 }
+                let (x, y) = self.cursor;
+                self.down = (down && !self.scene.disabled_at(x, y))
+                    .then(|| self.scene.path_at(x, y).last().copied())
+                    .flatten();
+                self.redraw();
                 let on_field = if down {
                     self.click()
                 } else {
@@ -1422,6 +1467,7 @@ impl ApplicationHandler<()> for App {
                 self.redraw();
                 if !active {
                     self.menu = None;
+                    self.down = None;
                     self.untold = true;
                     self.let_go();
                     self.selecting = None;

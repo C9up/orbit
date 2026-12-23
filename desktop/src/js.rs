@@ -116,6 +116,19 @@ extern "C" fn desktop_scroll(tag: i32, by: f32, to_end: bool) {
     window::post(Post::Scroll { tag, by, to_end });
 }
 
+/// # Safety
+/// `name` must point to `len` readable bytes.
+#[no_mangle]
+unsafe extern "C" fn desktop_cursor(name: *const u8, len: usize) {
+    // SAFETY: the caller's contract; js.cpp's string is never null.
+    let name = unsafe { std::slice::from_raw_parts(name, len) };
+    // What CSS has and no system does shows the usual arrow.
+    let icon = std::str::from_utf8(name)
+        .ok()
+        .filter(|name| !name.is_empty());
+    window::post(Post::Cursor(icon.map(|n| n.parse().unwrap_or_default())));
+}
+
 #[no_mangle]
 extern "C" fn desktop_key_answer(id: i32, prevented: bool) {
     window::post(Post::KeyAnswer { id, prevented });

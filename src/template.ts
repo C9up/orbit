@@ -63,12 +63,13 @@ import {
 } from "./motion.js";
 import {
 	type Child,
+	type FocusHandlers,
 	flatten,
-	Hover,
 	NativeNode,
 	type Props,
 	Region,
 	rawText,
+	States,
 	type Style,
 } from "./node.js";
 import { report, setErrorListener } from "./report.js";
@@ -886,8 +887,9 @@ type Attrs = {
 	motion: MotionStyle | null;
 	scrollY: MotionValue | null;
 	keys: KeyHandlers | null;
-	/** On a host with a mouse: what `hover:` tests. */
-	hover: Hover | null;
+	focusing: FocusHandlers | null;
+	/** On a host that says them: what `hover:`, `focus:`… test. */
+	states: States | null;
 	/** The others (`data-*`, `aria-*`, `disabled`…), as written: what styles may test. */
 	attributes: Map<string, unknown>;
 };
@@ -899,7 +901,8 @@ function readAttrs(el: TElement, values: readonly unknown[]): Attrs {
 		motion: null,
 		scrollY: null,
 		keys: null,
-		hover: currentHost().hover === true ? new Hover() : null,
+		focusing: null,
+		states: currentHost().states === true ? new States() : null,
 		attributes: new Map(),
 	};
 	let href: TAttr | undefined;
@@ -933,6 +936,14 @@ function readAttrs(el: TElement, values: readonly unknown[]): Attrs {
 					[type]: (event: KeyPress) => void handler(event),
 				};
 			}
+		} else if (attr.name === "@focus" || attr.name === "@blur") {
+			const slot = attr.parts[0];
+			const handler = typeof slot === "number" ? values[slot] : undefined;
+			if (typeof handler === "function")
+				attrs.focusing = {
+					...attrs.focusing,
+					[attr.name.slice(1)]: (event: unknown) => void handler(event),
+				};
 		} else if (attr.name === "motion" || attr.name === "scroll-y") {
 			const slot = attr.parts[0];
 			const value = typeof slot === "number" ? values[slot] : undefined;
@@ -1019,7 +1030,7 @@ interface Styled {
 
 /** An element as the style table sees it, and its computed style (reactive). */
 function styled(tag: string, attrs: Attrs, ctx: Ctx, root = false): Styled {
-	const { className, hover } = attrs;
+	const { className, states } = attrs;
 	let classes: () => readonly string[];
 	if (typeof className === "string") {
 		const list = splitClasses(className);
@@ -1033,7 +1044,7 @@ function styled(tag: string, attrs: Attrs, ctx: Ctx, root = false): Styled {
 		root,
 		classes,
 		attribute: (name) => attributeOf(attrs, name),
-		hovered: hover ? () => hover.read() : undefined,
+		state: states ? (name) => states.read(name) : undefined,
 		parent: ctx.parent,
 		previous: ctx.siblings.last,
 		get vars() {
@@ -1043,6 +1054,7 @@ function styled(tag: string, attrs: Attrs, ctx: Ctx, root = false): Styled {
 	ctx.siblings.last = el;
 	const computed = memo(() => computeStyle(el, ctx.text()));
 	holder.computed = computed;
+	if (states) states.cursor = () => computed().cursor;
 	return { el, computed };
 }
 
@@ -1186,13 +1198,15 @@ function withEvents(node: NativeNode, attrs: Attrs): NativeNode {
 	return node;
 }
 
-/** What a desktop asks of an element's node: its semantics, and its hover. */
+/** What a desktop asks of an element's node: its semantics, its states. */
 function withSemantics(
 	node: NativeNode,
 	el: TElement,
 	attrs: Attrs,
 ): NativeNode {
-	node.hover = attrs.hover;
+	node.states = attrs.states;
+	// A field says its own.
+	if (node.viewName !== "OrbitTextInput") node.focusing = attrs.focusing;
 	node.keys = attrs.keys;
 	bindSemantics(
 		node,
@@ -2009,7 +2023,8 @@ export function mount(result: TemplateResult, options: MountOptions): Root {
 			motion: null,
 			scrollY: null,
 			keys: null,
-			hover: null,
+			focusing: null,
+			states: null,
 			attributes: new Map(),
 		},
 		top,

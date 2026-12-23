@@ -86,20 +86,43 @@ function flattenInto(
 	return out;
 }
 
-/** Whether the mouse is over an element: a signal once something reads it. */
-export class Hover {
-	#on = false;
-	#signal: Signal<boolean> | null = null;
+/** The states of an element that styles may test, as CSS names them. */
+export const STATES = [
+	"hover",
+	"active",
+	"focus",
+	"focus-visible",
+	"focus-within",
+] as const;
+export type State = (typeof STATES)[number];
 
-	read(): boolean {
-		this.#signal ??= signal(this.#on);
-		return this.#signal();
+/** An element's states, each a signal once something reads it. */
+export class States {
+	readonly #on = new Set<State>();
+	readonly #signals = new Map<State, Signal<boolean>>();
+	/** The mouse's shape over the element (reactive), when it asks for one. */
+	cursor: (() => string | undefined) | null = null;
+
+	read(state: State): boolean {
+		let on = this.#signals.get(state);
+		if (!on) {
+			on = signal(this.#on.has(state));
+			this.#signals.set(state, on);
+		}
+		return on();
 	}
 
-	set(on: boolean): void {
-		this.#on = on;
-		this.#signal?.(on);
+	set(state: State, on: boolean): void {
+		if (on) this.#on.add(state);
+		else this.#on.delete(state);
+		this.#signals.get(state)?.(on);
 	}
+}
+
+/** `@focus` and `@blur`, of an element that is no field. */
+export interface FocusHandlers {
+	focus?: (event: { type: string }) => void;
+	blur?: (event: { type: string }) => void;
 }
 
 export class NativeNode {
@@ -112,8 +135,9 @@ export class NativeNode {
 	onEvent: Handler | null = null;
 	/** `@keydown`, `@keyup`. */
 	keys: KeyHandlers | null = null;
-	/** Told when the mouse comes over the node, or something in it, and leaves. */
-	hover: Hover | null = null;
+	focusing: FocusHandlers | null = null;
+	/** On a host that says them. */
+	states: States | null = null;
 	/** An image's bytes, sent to the host's memory with the next commit. */
 	pendingBytes: Uint8Array | null = null;
 	/** A scroll view's offset readers (dp), told on each native scroll. */
