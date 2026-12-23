@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::prelude::{Engine, BASE64_STANDARD};
 use rusqlite::types::{Value as Cell, ValueRef};
@@ -34,6 +34,9 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 fn failure(message: impl Into<String>) -> Failure {
     Failure::new("E_ORBIT_SQLITE_FAILED", message)
 }
+
+/// How long a connection waits for another to be done writing.
+const PATIENCE: Duration = Duration::from_secs(5);
 
 fn failed(error: rusqlite::Error) -> Failure {
     let code = match error.sqlite_error_code() {
@@ -125,16 +128,30 @@ fn open_at(args: &[Value]) -> Result<Connection, Failure> {
     Ok(connection)
 }
 
+/// The one statement SQLite refuses at once, whatever the busy timeout, while
+/// another connection makes the same change to a new file.
+fn to_wal(connection: &Connection) -> Result<(), Failure> {
+    let until = Instant::now() + PATIENCE;
+    loop {
+        match connection.execute_batch("PRAGMA journal_mode = WAL") {
+            Err(error)
+                if error.sqlite_error_code() == Some(ErrorCode::DatabaseBusy)
+                    && Instant::now() < until =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            done => return done.map_err(failed),
+        }
+    }
+}
+
 fn prepare(connection: &mut Connection, migrations: Option<&Value>) -> Result<(), Failure> {
     // Another window of the app may be writing.
-    connection
-        .busy_timeout(Duration::from_secs(5))
-        .map_err(failed)?;
+    connection.busy_timeout(PATIENCE).map_err(failed)?;
     // atlas's SQLITE_PROD_PRAGMAS, and the foreign keys SQLite leaves off.
+    to_wal(connection)?;
     connection
-        .execute_batch(
-            "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;",
-        )
+        .execute_batch("PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;")
         .map_err(failed)?;
     let none = Vec::new();
     let migrations = migrations.and_then(Value::as_array).unwrap_or(&none);
@@ -407,5 +424,26 @@ mod tests {
         assert!(ask(&mut db, "query", json!(["SELECT * FROM d"])).is_err());
         let older = prepare(&mut db, Some(&json!(["x"]))).unwrap_err();
         assert_eq!(older.code, "E_ORBIT_SQLITE_NEWER");
+    }
+
+    #[test]
+    fn connections_opened_together_on_a_new_file_wait_their_turn() {
+        let folder = std::env::temp_dir().join(format!("orbit-sqlite-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        for round in 0..60 {
+            let file = folder.join(format!("{round}.db"));
+            let start = std::sync::Barrier::new(6);
+            std::thread::scope(|scope| {
+                for _ in 0..6 {
+                    scope.spawn(|| {
+                        start.wait();
+                        let mut connection = Connection::open(&file).unwrap();
+                        prepare(&mut connection, Some(&json!(["CREATE TABLE t (n)"])))
+                            .unwrap_or_else(|failure| panic!("{failure}"));
+                    });
+                }
+            });
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }

@@ -2,6 +2,11 @@
 # root Cargo.toml with orbit-host alone, and Android builds must not resolve
 # a GPU stack.
 [workspace]
+exclude = ["vendor"]
+
+# Its buffers sized by use: vendor/vello/VENDORED.md.
+[patch.crates-io]
+vello = { path = "vendor/vello" }
 
 [package]
 name = "orbit-desktop"
