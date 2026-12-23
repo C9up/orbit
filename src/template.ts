@@ -52,6 +52,7 @@ import {
 	E_ORBIT_INVALID_SCROLL_BINDING,
 	E_ORBIT_UNSUPPORTED_ELEMENT,
 } from "./errors.js";
+import { currentHost } from "./host.js";
 import {
 	bindMotion,
 	bindScrollY,
@@ -62,6 +63,7 @@ import {
 import {
 	type Child,
 	flatten,
+	Hover,
 	NativeNode,
 	type Props,
 	Region,
@@ -882,6 +884,8 @@ type Attrs = {
 	gestures: Map<GestureName, GestureHandler>;
 	motion: MotionStyle | null;
 	scrollY: MotionValue | null;
+	/** On a host with a mouse: what `hover:` tests. */
+	hover: Hover | null;
 	/** The others (`data-*`, `aria-*`, `disabled`…), as written: what styles may test. */
 	attributes: Map<string, unknown>;
 };
@@ -892,6 +896,7 @@ function readAttrs(el: TElement, values: readonly unknown[]): Attrs {
 		gestures: new Map(),
 		motion: null,
 		scrollY: null,
+		hover: currentHost().hover === true ? new Hover() : null,
 		attributes: new Map(),
 	};
 	let href: TAttr | undefined;
@@ -1001,7 +1006,7 @@ interface Styled {
 
 /** An element as the style table sees it, and its computed style (reactive). */
 function styled(tag: string, attrs: Attrs, ctx: Ctx, root = false): Styled {
-	const { className } = attrs;
+	const { className, hover } = attrs;
 	let classes: () => readonly string[];
 	if (typeof className === "string") {
 		const list = splitClasses(className);
@@ -1015,6 +1020,7 @@ function styled(tag: string, attrs: Attrs, ctx: Ctx, root = false): Styled {
 		root,
 		classes,
 		attribute: (name) => attributeOf(attrs, name),
+		hovered: hover ? () => hover.read() : undefined,
 		parent: ctx.parent,
 		previous: ctx.siblings.last,
 		get vars() {
@@ -1167,11 +1173,13 @@ function withEvents(node: NativeNode, attrs: Attrs): NativeNode {
 	return node;
 }
 
+/** What a desktop asks of an element's node: its semantics, and its hover. */
 function withSemantics(
 	node: NativeNode,
 	el: TElement,
 	attrs: Attrs,
 ): NativeNode {
+	node.hover = attrs.hover;
 	bindSemantics(
 		node,
 		el.tag,
@@ -1985,6 +1993,7 @@ export function mount(result: TemplateResult, options: MountOptions): Root {
 			gestures: new Map(),
 			motion: null,
 			scrollY: null,
+			hover: null,
 			attributes: new Map(),
 		},
 		top,

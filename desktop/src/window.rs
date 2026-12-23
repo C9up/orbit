@@ -25,6 +25,7 @@ use crate::field::{Clipboard, Pressed};
 use crate::images::{Decoded, Key as ImageKey};
 use crate::js;
 use crate::memory;
+use crate::menu::Menu;
 use crate::paint;
 use crate::picker::Dialog;
 use crate::room::{Outcome, Room};
@@ -253,6 +254,10 @@ struct App {
     pressed: Option<i32>,
     /// The field the mouse went down in: dragging selects its text.
     selecting: Option<i32>,
+    /// The deepest view under the mouse, as JS knows it; 0 for none.
+    over: i32,
+    /// The menu of the focused field, while it is open.
+    menu: Option<Menu>,
     /// The last click, and how many there were in a row.
     clicked: Option<(Instant, (f32, f32), u32)>,
     modifiers: ModifiersState,
@@ -295,6 +300,8 @@ pub fn run(options: Options) -> Result<Report, String> {
         mouse_down: false,
         pressed: None,
         selecting: None,
+        over: 0,
+        menu: None,
         clicked: None,
         modifiers: ModifiersState::empty(),
         held: None,
@@ -490,6 +497,7 @@ impl App {
         gpu.context
             .resize_surface(&mut gpu.surface, size.width, size.height);
         gpu.blank = true;
+        self.menu = None;
         let size = size.to_logical::<f32>(gpu.window.scale_factor());
         viewport_changed(size.width, size.height);
         self.redraw();
@@ -563,6 +571,7 @@ impl App {
     /// Give the keyboard to a view, or to none.
     fn focus(&mut self, tag: Option<i32>, ring: bool) {
         self.scene.ring = ring;
+        self.menu = None;
         self.let_go();
         if self.scene.focus == tag {
             return;
@@ -607,6 +616,110 @@ impl App {
         Self::tell(tag, "topPress", middle.to_string());
     }
 
+    /// Tell JS when another view comes under the mouse, whichever moved.
+    fn hover(&mut self) {
+        let (x, y) = self.cursor;
+        let over = match self.menu {
+            Some(_) => 0,
+            None => self.scene.path_at(x, y).last().copied().unwrap_or(0),
+        };
+        if self.over != over {
+            self.over = over;
+            Self::tell(over, "topHover", String::new());
+        }
+    }
+
+    /// The mouse's shape for what is under it.
+    fn shape_cursor(&mut self) {
+        let icon = if self.menu.is_none() && self.field_under().is_some() {
+            CursorIcon::Text
+        } else {
+            CursorIcon::Default
+        };
+        if let Some(gpu) = self.gpu.as_ref().filter(|_| icon != self.icon) {
+            gpu.window.set_cursor(icon);
+            self.icon = icon;
+        }
+    }
+
+    /// The right button went down: the menu of the field under the mouse.
+    fn right_click(&mut self) {
+        self.menu = None;
+        self.untold = true;
+        self.redraw();
+        let Some(tag) = self.field_under() else {
+            return;
+        };
+        let (x, y) = self.cursor;
+        self.focus(Some(tag), false);
+        let Some(origin) = self.scene.origin_of(tag) else {
+            return;
+        };
+        if let Some(field) = self.scene.field(tag) {
+            field.right_click(x - origin.0, y - origin.1);
+        }
+        self.changed();
+        self.open_menu((x, y), 0.0);
+    }
+
+    /// The menu key: the focused field's menu, under its caret.
+    fn menu_key(&mut self) {
+        let Some(tag) = self.scene.focus else { return };
+        let (Some((x, y)), Some(field)) = (self.scene.origin_of(tag), self.scene.field(tag)) else {
+            return;
+        };
+        field.settle();
+        let [left, top, _, height] = field.ime_area();
+        self.changed();
+        self.open_menu((x + left, y + top), height);
+        if let Some(menu) = &mut self.menu {
+            menu.end(false);
+        }
+    }
+
+    fn open_menu(&mut self, at: (f32, f32), below: f32) {
+        let Some(gpu) = &self.gpu else { return };
+        let size = gpu.window.inner_size();
+        let size = size.to_logical::<f32>(gpu.window.scale_factor());
+        let Some(tag) = self.scene.focus else { return };
+        if let Some(field) = self.scene.field(tag) {
+            let locale = sys_locale::get_locale().unwrap_or_default();
+            let window = (size.width, size.height);
+            self.menu = Some(Menu::open(tag, field, at, below, window, &locale));
+        }
+        self.shape_cursor();
+    }
+
+    /// Close the menu, and do what it is on if `choose`.
+    fn close_menu(&mut self, choose: bool) {
+        let Some(menu) = self.menu.take() else { return };
+        let command = menu.command().filter(|_| choose);
+        if let (Some(command), Some(field)) = (command, self.scene.field(menu.tag)) {
+            field.run(command, &mut self.clipboard);
+        }
+        self.shape_cursor();
+        self.changed();
+    }
+
+    /// A key while the menu is open: it has the keyboard.
+    fn menu_takes(&mut self, key: &Key) {
+        let Some(menu) = &mut self.menu else { return };
+        let Key::Named(key) = key else { return };
+        match key {
+            NamedKey::ArrowDown => menu.step(false),
+            NamedKey::ArrowUp => menu.step(true),
+            NamedKey::Home => menu.end(false),
+            NamedKey::End => menu.end(true),
+            NamedKey::Enter | NamedKey::Space if menu.chosen.is_some() => self.close_menu(true),
+            NamedKey::Escape | NamedKey::Tab | NamedKey::ContextMenu | NamedKey::F10 => {
+                self.close_menu(false);
+            }
+            _ => return,
+        }
+        self.untold = true;
+        self.redraw();
+    }
+
     /// Space no longer holds anything down. Returns what it did.
     fn let_go(&mut self) -> Option<i32> {
         let held = self.held.take()?;
@@ -623,6 +736,14 @@ impl App {
                 self.press(held);
             }
             return;
+        }
+        if self.menu.is_some() {
+            return self.menu_takes(&event.logical_key);
+        }
+        let shift_f10 =
+            event.logical_key == Key::Named(NamedKey::F10) && self.modifiers.shift_key();
+        if event.logical_key == Key::Named(NamedKey::ContextMenu) || shift_f10 {
+            return self.menu_key();
         }
         let command =
             self.modifiers.control_key() || self.modifiers.alt_key() || self.modifiers.super_key();
@@ -732,6 +853,18 @@ impl App {
 
     /// What a screen reader's user asks for.
     fn asked(&mut self, request: ActionRequest) {
+        if let Some(menu) = &mut self.menu {
+            if let Some(index) = access::menu_item_of(request.target_node, menu) {
+                if menu.items[index].enabled {
+                    menu.chosen = Some(index);
+                    if request.action == Action::Click {
+                        self.close_menu(true);
+                    }
+                }
+                self.untold = true;
+                return self.redraw();
+            }
+        }
         let Some((tag, line)) = access::view_of(request.target_node) else {
             return;
         };
@@ -782,6 +915,10 @@ impl App {
     }
 
     fn compose(&mut self, event: Ime) {
+        // The menu has the keyboard.
+        if self.menu.is_some() {
+            return;
+        }
         let Some(field) = self.scene.focus.and_then(|tag| self.scene.field(tag)) else {
             return;
         };
@@ -850,6 +987,10 @@ impl App {
         let editable = focus.and_then(|tag| Some(self.scene.field(tag)?.editable));
         if editable == Some(false) {
             self.focus(None, false);
+        }
+        // Its field went, or was disabled.
+        if self.menu.is_some() && editable != Some(true) {
+            self.menu = None;
         }
         let blinks = self.blink.elapsed().as_millis() / BLINK.as_millis();
         self.scene.caret = self.active && blinks.is_multiple_of(2);
@@ -948,6 +1089,7 @@ impl App {
                 });
             }
         }
+        self.hover();
         let mut commands = Vec::new();
         gesture::with(|g| g.tick(now, &mut commands));
         self.obey(&commands);
@@ -964,6 +1106,9 @@ impl App {
         let config = &gpu.surface.config;
         let (width, height) = (f64::from(config.width), f64::from(config.height));
         paint::paint(&mut self.scene, &mut self.canvas, scale, width, height);
+        if let Some(menu) = &self.menu {
+            paint::paint_menu(menu, &mut self.canvas, scale);
+        }
         let waited = match gpu.present(&self.canvas) {
             Ok(waited) => waited,
             Err(failure) => return self.fail(event_loop, failure),
@@ -1003,9 +1148,9 @@ impl App {
         self.told = Instant::now();
         let (scale, title) = (self.scale(), &self.options.title);
         if let Some(gpu) = &mut self.gpu {
-            let scene = &mut self.scene;
+            let (scene, menu) = (&mut self.scene, self.menu.as_ref());
             gpu.access
-                .update_if_active(|| access::tree(scene, title, scale));
+                .update_if_active(|| access::tree(scene, menu, title, scale));
         }
     }
 
@@ -1087,16 +1232,33 @@ impl ApplicationHandler<()> for App {
                 if let Some(tag) = self.selecting {
                     return self.drag(tag);
                 }
-                let icon = match self.field_under() {
-                    Some(_) => CursorIcon::Text,
-                    None => CursorIcon::Default,
-                };
-                if let Some(gpu) = self.gpu.as_ref().filter(|_| icon != self.icon) {
-                    gpu.window.set_cursor(icon);
-                    self.icon = icon;
+                if let Some(menu) = &mut self.menu {
+                    let before = menu.chosen;
+                    menu.point(at.x, at.y);
+                    if menu.chosen != before {
+                        self.untold = true;
+                        self.redraw();
+                    }
+                    return;
                 }
+                self.shape_cursor();
+                self.hover();
                 if self.mouse_down {
                     self.touch(gesture::MOVE);
+                }
+            }
+            WindowEvent::CursorLeft { .. } => {
+                self.cursor = (-1.0, -1.0);
+                self.hover();
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Right,
+                ..
+            } => {
+                // Not in the middle of what the left one does.
+                if self.selecting.is_none() && !self.mouse_down {
+                    self.right_click();
                 }
             }
             WindowEvent::MouseInput {
@@ -1105,6 +1267,13 @@ impl ApplicationHandler<()> for App {
                 ..
             } => {
                 let down = state == ElementState::Pressed;
+                if let Some(menu) = &self.menu {
+                    let on_menu = menu.holds(self.cursor.0, self.cursor.1);
+                    if !on_menu || (!down && menu.chosen.is_some()) {
+                        self.close_menu(on_menu);
+                    }
+                    return;
+                }
                 let on_field = if down {
                     self.click()
                 } else {
@@ -1125,6 +1294,8 @@ impl ApplicationHandler<()> for App {
                 self.blink = Instant::now();
                 self.redraw();
                 if !active {
+                    self.menu = None;
+                    self.untold = true;
                     self.let_go();
                     self.selecting = None;
                     if std::mem::take(&mut self.mouse_down) {
@@ -1148,6 +1319,7 @@ impl ApplicationHandler<()> for App {
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {
+                self.close_menu(false);
                 let (dy, smooth) = match delta {
                     MouseScrollDelta::LineDelta(_, lines) => (-lines * NOTCH, true),
                     MouseScrollDelta::PixelDelta(PhysicalPosition { y, .. }) => {

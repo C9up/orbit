@@ -267,3 +267,18 @@ fn the_mouse_places_the_caret_and_selects() {
     assert!(t.pocket.0.as_deref().unwrap().contains("one"));
     assert!(!t.pocket.0.as_deref().unwrap().contains("two"));
 }
+
+#[test]
+fn the_right_button_keeps_the_selection_it_is_on() {
+    let mut t = Typist::new(json!({ "text": "hello world", "textVersion": 1 }));
+    t.field.arrange(200.0, 40.0);
+    t.field.select(0, 5);
+    t.field.arrange(200.0, 40.0);
+    t.field.right_click(5.0, 1.0);
+    assert_eq!(t.field.selection(), (0, 5));
+    // Past the text: the caret goes there.
+    t.field.right_click(190.0, 20.0);
+    let (anchor, focus) = t.field.selection();
+    assert_eq!(focus, 11);
+    assert_eq!(anchor, if cfg!(target_os = "macos") { 6 } else { 11 });
+}

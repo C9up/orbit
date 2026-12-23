@@ -39,10 +39,10 @@ const Form = component(() => {
 			<div class=${() => `size-4 border border-slate-400 rounded-sm ${copy() ? "bg-blue-600" : "bg-white"}`}></div>
 			<p class="text-sm">Send me a copy</p>
 		</div>
-		<button class="px-4 py-2 bg-blue-600 rounded-md" ?disabled=${() => email() === ""} @click=${send}>
+		<button class="px-4 py-2 bg-blue-600 hover:bg-blue-700 rounded-md" ?disabled=${() => email() === ""} @click=${send}>
 			<p class="text-sm font-medium text-white">Send</p>
 		</button>
-		<button class="px-4 py-2 bg-slate-200 rounded-md" @click=${block}>
+		<button class="px-4 py-2 bg-slate-200 hover:bg-slate-300 rounded-md" @click=${block}>
 			<p class="text-sm font-medium">Block JS for 2 s</p>
 		</button>
 		<div aria-live="polite"><p class="text-sm text-slate-500">${sent}</p></div>

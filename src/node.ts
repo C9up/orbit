@@ -1,4 +1,4 @@
-import { effect } from "@c9up/aurora/core";
+import { effect, type Signal, signal } from "@c9up/aurora/core";
 import { colorToArgb } from "./color.js";
 
 /**
@@ -85,6 +85,22 @@ function flattenInto(
 	return out;
 }
 
+/** Whether the mouse is over an element: a signal once something reads it. */
+export class Hover {
+	#on = false;
+	#signal: Signal<boolean> | null = null;
+
+	read(): boolean {
+		this.#signal ??= signal(this.#on);
+		return this.#signal();
+	}
+
+	set(on: boolean): void {
+		this.#on = on;
+		this.#signal?.(on);
+	}
+}
+
 export class NativeNode {
 	readonly tag = allocateTag();
 	parent: NativeNode | null = null;
@@ -93,6 +109,8 @@ export class NativeNode {
 	/** Something below this node changed since the last commit. */
 	childrenDirty = false;
 	onEvent: Handler | null = null;
+	/** Told when the mouse comes over the node, or something in it, and leaves. */
+	hover: Hover | null = null;
 	/** An image's bytes, sent to the host's memory with the next commit. */
 	pendingBytes: Uint8Array | null = null;
 	/** A scroll view's offset readers (dp), told on each native scroll. */

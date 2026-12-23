@@ -51,6 +51,9 @@ scroll, gestures, animations   <----  mount operations, motion values
 - `src/scene.rs`: the mounted views, hit-testing, scrolling (`OrbitHost.kt`'s job).
 - `src/paint.rs`: views to vello. `src/text.rs`: measure and layout.
 - `src/field.rs`: the text fields: editing, selection, clipboard, undo, IME.
+- `src/menu.rs`: a field's menu, under the right button, the menu key or
+  Shift+F10, in the system's language (English, French, German, Spanish,
+  Italian or Portuguese).
 - `src/window.rs`: the loop, the GPU surface, the mouse, the keyboard and the
   focus, the benchmark.
 - `src/js.cpp`: Hermes, its event loop, orbit's host in JSI. `src/js.rs`: its
@@ -199,12 +202,14 @@ one on screen and is drawn again with more.
 
 ## Not there
 
-- Hover. The arrows inside a tab list or a menu: the app cannot listen to keys
+- The arrows inside a tab list or a menu: the app cannot listen to keys
   outside a field.
+- The variants `focus:`, `focus-visible:` and `active:`, and `cursor-*`. An
+  inline element inside a text is not hovered on its own.
 - What is typed between Enter and an app's late answer goes when that answer
   sets the field's value. Seen once, on a first launch that was still compiling
   its shaders.
-- In a field: a context menu, spell checking, scrolling while a selection is
+- In a field: spell checking, scrolling while a selection is
   dragged past the edge, the middle click's paste on Linux. `inputmode` and
   `autocomplete` do nothing.
 - Animated images (the first frame shows), AVIF, SVG files. Backdrop blur.

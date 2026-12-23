@@ -12,6 +12,7 @@ use accesskit::{
 };
 use serde_json::Value;
 
+use crate::menu::Menu;
 use crate::scene::{Kind, Scene, View};
 
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -154,6 +155,18 @@ const fn node_of(tag: i32) -> NodeId {
 /// A line of a field's text.
 const fn line_of(tag: i32, line: usize) -> NodeId {
     NodeId(((line as u64 + 1) << 32) | tag as u32 as u64)
+}
+
+/// A field's menu, then its items: numbers no view has.
+const MENU: NodeId = NodeId(1);
+
+const fn item_of(index: usize) -> NodeId {
+    NodeId(MENU.0 + 1 + index as u64)
+}
+
+/// The item of the open menu a node is.
+pub fn menu_item_of(node: NodeId, menu: &Menu) -> Option<usize> {
+    (0..menu.items.len()).find(|index| item_of(*index) == node)
 }
 
 /// The view a node is, or is a line of; and which line.
@@ -425,8 +438,29 @@ fn describe(node: &mut Node, says: &Says) {
     }
 }
 
-/// The whole tree. `scale`: the window's px per dp.
-pub fn tree(scene: &mut Scene, title: &str, scale: f64) -> TreeUpdate {
+fn tell_menu(menu: &Menu, nodes: &mut Vec<(NodeId, Node)>) {
+    let [x, y, w, h] = menu.area.map(f64::from);
+    let mut node = Node::new(Role::Menu);
+    node.set_bounds(Rect::new(x, y, x + w, y + h));
+    node.set_children((0..menu.items.len()).map(item_of).collect::<Vec<_>>());
+    node.add_action(Action::Focus);
+    nodes.push((MENU, node));
+    for (index, item) in menu.items.iter().enumerate() {
+        let top = y + f64::from(item.top);
+        let mut node = Node::new(Role::MenuItem);
+        node.set_label(item.label);
+        node.set_bounds(Rect::new(x, top, x + w, top + f64::from(Menu::ROW)));
+        node.add_action(Action::Click);
+        node.add_action(Action::Focus);
+        if !item.enabled {
+            node.set_disabled();
+        }
+        nodes.push((item_of(index), node));
+    }
+}
+
+/// The whole tree. `menu`: the open one. `scale`: the window's px per dp.
+pub fn tree(scene: &mut Scene, menu: Option<&Menu>, title: &str, scale: f64) -> TreeUpdate {
     let (mut ids, mut labels) = (HashMap::new(), HashMap::new());
     for (tag, view) in &scene.views {
         if let Some(says) = &view.says {
@@ -453,8 +487,14 @@ pub fn tree(scene: &mut Scene, title: &str, scale: f64) -> TreeUpdate {
     let mut window = Node::new(Role::Window);
     window.set_label(title);
     window.set_transform(Affine::scale(scale));
-    window.set_children(children);
     let mut nodes = builder.nodes;
+    let mut focus = focus.map_or(WINDOW, node_of);
+    if let Some(menu) = menu {
+        children.push(MENU);
+        focus = menu.chosen.map_or(MENU, item_of);
+        tell_menu(menu, &mut nodes);
+    }
+    window.set_children(children);
     nodes.push((WINDOW, window));
     let mut info = TreeInfo::new(WINDOW);
     info.toolkit_name = Some("orbit".to_owned());
@@ -462,7 +502,7 @@ pub fn tree(scene: &mut Scene, title: &str, scale: f64) -> TreeUpdate {
         nodes,
         tree: Some(info),
         tree_id: TreeId::ROOT,
-        focus: focus.map_or(WINDOW, node_of),
+        focus,
     }
 }
 

@@ -381,6 +381,18 @@ export interface MountOptions {
 	onError?: ErrorListener;
 }
 
+/** The mouse went from the nodes of `before` to `deepest`: returns those it is over. */
+function hoverPath(
+	before: readonly NativeNode[],
+	deepest: NativeNode | null,
+): readonly NativeNode[] {
+	const now = new Set<NativeNode>();
+	for (let node = deepest; node; node = node.parent) now.add(node);
+	for (const node of before) if (!now.has(node)) node.hover?.set(false);
+	for (const node of now) node.hover?.set(true);
+	return [...now];
+}
+
 /** Mount a native tree; returns its root (`flush()` commits synchronously). */
 export function mountTree(tree: NativeNode, options: MountOptions): Root {
 	const host = options.host ?? currentHost();
@@ -388,9 +400,14 @@ export function mountTree(tree: NativeNode, options: MountOptions): Root {
 	mountedHost = host;
 	setDirtyListener(() => root.schedule());
 	host.setViewport(options.viewport.width, options.viewport.height);
+	let hovered: readonly NativeNode[] = [];
 	host.setEventHandler((tag, type, x, y, data) => {
 		if (type === "topScroll") {
 			for (const listener of byTag.get(tag)?.scrollListeners ?? []) listener(y);
+			return;
+		}
+		if (type === "topHover") {
+			hovered = hoverPath(hovered, byTag.get(tag) ?? null);
 			return;
 		}
 		if (type === "topViewport") {

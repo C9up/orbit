@@ -77,6 +77,8 @@ export interface StyledElement {
 	classes(): readonly string[];
 	/** The attribute's value, `""` when present without one, null when absent. */
 	attribute(name: string): string | null;
+	/** The mouse is over it or something in it; never, without the method. */
+	hovered?(): boolean;
 	readonly parent: StyledElement | null;
 	/** The element sibling just before this one, if any. */
 	readonly previous: StyledElement | null;
@@ -150,6 +152,38 @@ export function isStyleTable(v: unknown): v is StyleTable {
 	);
 }
 
+/** Whether `cond`, or a condition in it, is `:hover`. */
+function onHover(cond: StyleCondition): boolean {
+	if ("state" in cond) return cond.state === "hover";
+	if ("not" in cond) return cond.not.some(onHover);
+	if ("any" in cond) return cond.any.some(onHover);
+	if ("all" in cond) return cond.all.some(onHover);
+	if ("ancestor" in cond) return cond.ancestor.when.some(onHover);
+	if ("parent" in cond) return cond.parent.when.some(onHover);
+	if ("previous" in cond) return cond.previous.when.some(onHover);
+	if ("previousAdjacent" in cond)
+		return cond.previousAdjacent.when.some(onHover);
+	return false;
+}
+
+/**
+ * Tailwind's `hover:` asks for a device that hovers too, `@media (hover:
+ * hover)`, which the table writes as any media query orbit does not know. One
+ * beside a `:hover` is that one, and says no more than `:hover` does here; a
+ * second one (`motion-reduce:hover:`) still never holds.
+ */
+function withoutHoverMedia(rule: StyleRule): StyleRule {
+	const when = rule.when ?? [];
+	const media = when.findIndex((c) => "state" in c && c.state === "media");
+	if (media < 0) return rule;
+	const target =
+		typeof rule.target === "object" && "when" in rule.target
+			? rule.target.when
+			: [];
+	if (![...when, ...target].some(onHover)) return rule;
+	return { ...rule, when: when.filter((_, at) => at !== media) };
+}
+
 /** Give orbit the app's style table (`ream android:*` does it before the app runs). */
 export function useStyles(table: unknown): void {
 	if (!isStyleTable(table)) {
@@ -162,7 +196,8 @@ export function useStyles(table: unknown): void {
 	computedCache.clear();
 	known = new Set(table.inert);
 	properties = table.properties;
-	table.rules.forEach((rule, order) => {
+	table.rules.forEach((written, order) => {
+		const rule = withoutHoverMedia(written);
 		if (rule.class === undefined) {
 			const tag = rule.element ?? "*";
 			const list = elementRules.get(tag) ?? [];
@@ -240,7 +275,8 @@ function holds(cond: StyleCondition, el: StyledElement): boolean {
 	if ("previousAdjacent" in cond)
 		return el.previous !== null && matches(el.previous, cond.previousAdjacent);
 	if ("dir" in cond) return cond.dir === "ltr";
-	// A touch screen is never hovered; orbit does not see :has() or positions yet.
+	if ("state" in cond && cond.state === "hover") return el.hovered?.() ?? false;
+	// orbit does not see the other states, :has() or positions yet.
 	return false;
 }
 
@@ -1022,12 +1058,16 @@ function varsId(vars: ReadonlyMap<string, string> | undefined): number {
 	return id;
 }
 
+/** `:hover` among the attributes a shape reads: no attribute is named so. */
+const HOVER = ":hover";
+
 /** Whether `cond` looks at other elements; the attribute names it reads go to `attributes`. */
 function structural(cond: StyleCondition, attributes: Set<string>): boolean {
 	if ("attribute" in cond) {
 		if (cond.attribute !== "class") attributes.add(cond.attribute);
 		return false;
 	}
+	if ("state" in cond && cond.state === "hover") attributes.add(HOVER);
 	if ("not" in cond) return cond.not.some((c) => structural(c, attributes));
 	if ("any" in cond) return cond.any.some((c) => structural(c, attributes));
 	if ("all" in cond) return cond.all.some((c) => structural(c, attributes));
@@ -1074,6 +1114,10 @@ function cacheKey(el: StyledElement, inherited: Style): string | null {
 			for (const cls of a.classes()) if (relatedRules.has(cls)) return null;
 	let key = `${head}|${inherited.fontSize}|${inherited.color}|${inherited.fontWeight}|${varsId(el.parent?.vars)}`;
 	for (const name of shape.attributes) {
+		if (name === HOVER) {
+			if (el.hovered?.()) key += "|hovered";
+			continue;
+		}
 		const value = el.attribute(name);
 		// Quoted: a value holding `|` cannot pose as the next attribute.
 		key += value === null ? "|-" : `|${JSON.stringify(value)}`;

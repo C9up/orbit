@@ -13,7 +13,7 @@ fn scene(ops: &str) -> Scene {
 
 /// The tree as a platform's adapter reads it, which panics on a broken one.
 fn told(scene: &mut Scene) -> (Tree, TreeUpdate) {
-    let update = tree(scene, "app", 2.0);
+    let update = tree(scene, None, "app", 2.0);
     (Tree::new(update.clone(), true), update)
 }
 
@@ -134,4 +134,26 @@ fn an_open_modal_keeps_the_keyboard() {
     assert_eq!(scene.focusables(), [4]);
     // A click still reaches what Tab skips.
     assert!(scene.focusable(5));
+}
+
+#[test]
+fn an_open_menu_has_the_keyboard() {
+    let mut scene = scene(
+        r#"[["c",1,"RCTView",{}],["c",40,"OrbitTextInput",{"height":40}],["k",1,[40]],["r",1]]"#,
+    );
+    scene.focus = Some(40);
+    let field = scene.field(40).unwrap();
+    let mut menu = Menu::open(40, field, (10.0, 20.0), 0.0, (400.0, 800.0), "en");
+    let told = |scene: &mut Scene, menu: &Menu| {
+        let update = tree(scene, Some(menu), "app", 2.0);
+        Tree::new(update.clone(), true);
+        update
+    };
+    assert_eq!(told(&mut scene, &menu).focus, MENU);
+    menu.end(false);
+    let update = told(&mut scene, &menu);
+    let chosen = &update.nodes.iter().find(|(id, _)| *id == update.focus);
+    assert_eq!(chosen.unwrap().1.label(), Some("Paste"));
+    assert_eq!(menu_item_of(update.focus, &menu), menu.chosen);
+    assert_eq!(menu_item_of(node_of(40), &menu), None);
 }

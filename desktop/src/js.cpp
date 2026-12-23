@@ -294,6 +294,7 @@ void installHost(jsi::Runtime& rt) {
   });
   // src/semantics.ts: the keyboard and the screen reader need it.
   out.setProperty(rt, "semantics", true);
+  out.setProperty(rt, "hover", true);
   method(rt, out, "imageBytes", 2, imageBytes);
   method(rt, out, "layout", 1, [](jsi::Runtime& rt, const jsi::Value* a) {
     std::string tags = a[0].asString(rt).utf8(rt);

@@ -50,7 +50,7 @@ export const App = component(() => {
 					</svg>
 					<p class="text-lg font-semibold">orbit <span class="font-normal text-slate-500">desktop</span></p>
 				</div>
-				<div class="px-4 py-2 bg-blue-600 rounded-md" @click=${() => count((n) => n + 1)}>
+				<div class="px-4 py-2 bg-blue-600 hover:bg-blue-700 rounded-md" @click=${() => count((n) => n + 1)}>
 					<p class="text-sm font-medium text-white">Clicks: ${count}</p>
 				</div>
 			</div>
@@ -58,7 +58,7 @@ export const App = component(() => {
 				<div class="w-32 h-2 rounded-full bg-slate-200">
 					<div class="w-8 h-2 rounded-full bg-blue-600" motion=${{ translateX: shuttle }}></div>
 				</div>
-				<div class="px-3 py-1 border border-slate-300 rounded-md" @click=${block}>
+				<div class="px-3 py-1 border border-slate-300 hover:bg-slate-100 rounded-md" @click=${block}>
 					<p class="text-sm">Block JS for 2 s</p>
 				</div>
 			</div>
