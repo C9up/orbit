@@ -2,10 +2,11 @@
 
 use parley::{BoundingBox, Layout, PositionedLayoutItem};
 use vello::kurbo::{Affine, BezPath, Rect, RoundedRect, Shape as _, Stroke, Vec2};
-use vello::peniko::{BlendMode, Color, Fill};
+use vello::peniko::{BlendMode, Color, Fill, ImageBrush, ImageQuality};
 use vello::{Glyph, Scene as Canvas};
 
 use crate::field::Field;
+use crate::images::{Decoded, Props};
 use crate::scene::{Kind, Scene, View};
 use crate::text::Ink;
 
@@ -31,6 +32,7 @@ pub fn paint(scene: &mut Scene, canvas: &mut Canvas, scale: f64, width: f64, hei
         let window = Rect::new(0.0, 0.0, width, height);
         paint_view(scene, canvas, root, Affine::scale(scale), window);
     }
+    scene.images.frame_done();
 }
 
 /// `visible` is what clips have left of the window, in device px.
@@ -40,13 +42,14 @@ fn paint_view(scene: &mut Scene, canvas: &mut Canvas, tag: i32, parent: Affine, 
         return;
     };
     let focus = (scene.focus == Some(tag)).then_some(scene.caret);
-    paint_taken(scene, canvas, &mut view, focus, parent, visible);
+    paint_taken(scene, canvas, tag, &mut view, focus, parent, visible);
     scene.views.insert(tag, view);
 }
 
 fn paint_taken(
     scene: &mut Scene,
     canvas: &mut Canvas,
+    tag: i32,
     view: &mut View,
     focus: Option<bool>,
     parent: Affine,
@@ -94,6 +97,15 @@ fn paint_taken(
         }
         if !is_clear(view.look.background) {
             canvas.fill(Fill::NonZero, at, color(view.look.background), None, &shape);
+        }
+        if let Some(props) = &view.image {
+            // In device px, whatever scales the view.
+            let [a, b, c, d, _, _] = at.as_coeffs();
+            let px = |dp: f64, x: f64, y: f64| (dp * x.hypot(y) - 0.01).ceil().max(0.0) as u32;
+            let size = (px(w, a, b), px(h, c, d));
+            if let Some(image) = scene.images.show(tag, props, size) {
+                paint_image(canvas, props, &image, at, shape);
+            }
         }
         let border = f64::from(view.look.border_width);
         if border > 0.0 && !is_clear(view.look.border_color) {
@@ -150,6 +162,35 @@ fn paint_taken(
         canvas.fill(Fill::NonZero, at, PRESSED, None, &shape);
     }
     if layered {
+        canvas.pop_layer();
+    }
+}
+
+fn paint_image(
+    canvas: &mut Canvas,
+    props: &Props,
+    image: &Decoded,
+    at: Affine,
+    shape: RoundedRect,
+) {
+    let bounds = shape.rect();
+    let Some((part, to_view)) = props.place(image, bounds.width(), bounds.height()) else {
+        return;
+    };
+    let quality = if props.smooth {
+        ImageQuality::Medium
+    } else {
+        ImageQuality::Low
+    };
+    let brush = ImageBrush::new(image.data.clone()).with_quality(quality);
+    let on = to_view.transform_rect_bbox(part);
+    let inside = on.intersect(bounds) == on;
+    let clips = !inside || shape.radii().top_left > 0.0;
+    if clips {
+        canvas.push_clip_layer(Fill::NonZero, at, &shape);
+    }
+    canvas.fill(Fill::NonZero, at * to_view, &brush, None, &part);
+    if clips {
         canvas.pop_layer();
     }
 }

@@ -7,10 +7,13 @@
 //! happens there, and orbit-host's state is that thread's. Scrolling,
 //! gestures and animations never wait for it.
 
+mod assets;
 mod field;
 mod files;
 mod folders;
+mod images;
 mod js;
+mod memory;
 mod modules;
 mod paint;
 mod scene;
@@ -20,6 +23,7 @@ mod web;
 mod window;
 mod worker;
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// The app built into the executable (`ORBIT_APP`, see build.rs).
@@ -31,12 +35,14 @@ const APP: Option<&[u8]> = None;
 /// The built-in app's id, which names its folders (folders.rs).
 const APP_ID: Option<&str> = option_env!("ORBIT_APP_ID");
 
-const USAGE: &str = "usage: orbit-desktop [app.hbc] [--id=com.example.app] [--title=T] [--width=420] [--height=760] [--bench=600] [--uncapped]";
+const USAGE: &str = "usage: orbit-desktop [app.hbc] [--id=com.example.app] [--assets=DIR] [--title=T] [--width=420] [--height=760] [--bench=600] [--uncapped]";
 
 struct Args {
     /// Run this bytecode instead of the app built in.
     app: Option<String>,
     id: Option<String>,
+    /// Where the app's assets are, instead of in the executable.
+    assets: Option<PathBuf>,
     window: window::Options,
 }
 
@@ -44,6 +50,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut parsed = Args {
         app: None,
         id: None,
+        assets: None,
         window: window::Options {
             title: "orbit".to_owned(),
             width: 420.0,
@@ -58,6 +65,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
         let window = &mut parsed.window;
         match name {
             "--id" if folders::is_id(value) => parsed.id = Some(value.to_owned()),
+            "--assets" if !value.is_empty() => parsed.assets = Some(value.into()),
             "--title" => window.title = value.to_owned(),
             "--width" => window.width = value.parse().map_err(|_| bad())?,
             "--height" => window.height = value.parse().map_err(|_| bad())?,
@@ -76,6 +84,9 @@ fn run(started: Instant) -> Result<i32, String> {
     let own = APP_ID.filter(|_| args.app.is_none()).map(str::to_owned);
     if let Some(id) = args.id.clone().or(own) {
         folders::set_id(id);
+    }
+    if let Some(folder) = args.assets.clone() {
+        assets::set_folder(folder);
     }
     let (width, height) = (args.window.width as f32, args.window.height as f32);
     match (&args.app, APP) {
@@ -106,8 +117,8 @@ fn result(report: &window::Report, started: Instant) -> serde_json::Value {
         "frameMs": spread(&report.intervals),
         "windowThreadMs": spread(&report.busy),
         "processes": 1,
-        "rssMb": rss_mb(),
-        "pssMb": pss_mb(),
+        "rssMb": report.memory.0,
+        "pssMb": report.memory.1,
     })
 }
 
@@ -122,24 +133,21 @@ fn spread(samples: &[f64]) -> serde_json::Value {
     serde_json::json!({ "p50": at(0.5), "p95": at(0.95), "p99": at(0.99), "max": at(1.0) })
 }
 
-fn rss_mb() -> Option<u64> {
-    use sysinfo::{Pid, ProcessesToUpdate, System};
-    let me = Pid::from_u32(std::process::id());
-    let mut system = System::new().ok()?;
-    system.refresh_processes(ProcessesToUpdate::Some(&[me]), true);
-    Some(system.process(me)?.memory() / 1_000_000)
+/// glibc raises by itself the size from which a block is given back to the
+/// system once freed, up to 32 MB: an image decoded once would stay for good.
+/// Set, it stays as it is.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn give_memory_back() {
+    // SAFETY: called before any other thread starts.
+    unsafe { libc::mallopt(libc::M_MMAP_THRESHOLD, 1 << 20) };
 }
 
-/// Linux: shared pages divided among the processes that share them.
-fn pss_mb() -> Option<u64> {
-    let rollup = std::fs::read_to_string("/proc/self/smaps_rollup").ok()?;
-    let line = rollup.lines().find(|line| line.starts_with("Pss:"))?;
-    let kb: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
-    Some(kb * 1024 / 1_000_000)
-}
+#[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+const fn give_memory_back() {}
 
 fn main() {
     let started = Instant::now();
+    give_memory_back();
     let code = run(started).unwrap_or_else(|error| {
         eprintln!("{error}");
         1

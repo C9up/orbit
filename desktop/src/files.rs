@@ -38,6 +38,18 @@ const METHODS: [&str; 9] = [
 ];
 
 impl Module for Files {
+    /// `path(root, path)`: where it is on the disk.
+    fn methods(&self) -> &'static [&'static str] {
+        &["path"]
+    }
+
+    fn call(&self, _method: usize, args: &[Value]) -> Result<Value, String> {
+        Root::named(args.first().and_then(Value::as_str))
+            .and_then(|root| root.entry(text(args, 1)))
+            .map(|path| json!(path.to_string_lossy()))
+            .map_err(|failure| failure.to_string())
+    }
+
     fn promises(&self) -> &'static [&'static str] {
         &METHODS
     }

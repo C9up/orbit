@@ -9,6 +9,7 @@ use vello::kurbo::{BezPath, Cap, Join, Point};
 use vello::peniko::Fill;
 
 use crate::field::Field;
+use crate::images::{Images, Props};
 use crate::text::{self, Ink};
 
 /// Little-endian reads that end instead of panicking on a short buffer.
@@ -122,6 +123,8 @@ pub struct View {
     pub pressed: bool,
     /// A `Kind::Input`'s text.
     pub field: Option<Box<Field>>,
+    /// A `Kind::Image`'s source, and how it is shown.
+    pub image: Option<Box<Props>>,
     /// A scroll view's offset, and where a wheel notch is taking it.
     pub scroll: f32,
     pub scroll_target: f32,
@@ -145,6 +148,7 @@ impl View {
             drawing: Drawing::default(),
             pressed: false,
             field: (kind == Kind::Input).then(Box::default),
+            image: None,
             scroll: 0.0,
             scroll_target: 0.0,
             encoded: Vec::new(),
@@ -173,6 +177,7 @@ pub struct Scene {
     pub focus: Option<i32>,
     /// Whether its caret shows now, as it blinks.
     pub caret: bool,
+    pub images: Images,
     /// Motion values that reached a view before its creation.
     early: HashMap<i32, Vec<(u8, f32)>>,
     scrolls: Vec<i32>,
@@ -223,7 +228,9 @@ impl Scene {
             }
             2 => {
                 self.forget(tag);
-                self.views.remove(&tag);
+                if let Some(View { image: Some(_), .. }) = self.views.remove(&tag) {
+                    self.images.release(tag);
+                }
                 self.scrolls.retain(|t| *t != tag);
                 self.early.remove(&tag);
             }
@@ -258,9 +265,9 @@ impl Scene {
                 let field = serde_json::from_slice(r.blob()?).ok()?;
                 self.views.get_mut(&tag)?.field.as_mut()?.apply(&field);
             }
-            // Images are not drawn yet: the box keeps its place.
             9 => {
-                r.blob()?;
+                let image = serde_json::from_slice(r.blob()?).ok()?;
+                self.views.get_mut(&tag)?.image = Some(Box::new(Props::read(&image)));
             }
             10 => {
                 let shadow = [r.f32()?, r.f32()?, r.f32()?, r.f32()?];

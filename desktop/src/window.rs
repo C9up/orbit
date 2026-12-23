@@ -20,7 +20,9 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Window, WindowId};
 
 use crate::field::{Clipboard, Pressed};
+use crate::images::{Decoded, Key as ImageKey};
 use crate::js;
+use crate::memory;
 use crate::paint;
 use crate::scene::{Kind, Reader, Scene};
 
@@ -35,7 +37,16 @@ const DOUBLE_CLICK: (Duration, f32) = (Duration::from_millis(400), 4.0);
 /// What JS posts, applied in the order it came.
 pub enum Post {
     Ops(Vec<u8>),
-    Scroll { tag: i32, by: f32, to_end: bool },
+    Scroll {
+        tag: i32,
+        by: f32,
+        to_end: bool,
+    },
+    /// An image a view waits for (images.rs).
+    Image {
+        key: ImageKey,
+        image: Result<Decoded, String>,
+    },
     Quit(i32),
 }
 
@@ -132,6 +143,9 @@ pub struct Options {
 
 #[derive(Default)]
 pub struct Report {
+    /// `rssMb` and `pssMb` at the benchmark's end, the window still open: what
+    /// the GPU's driver holds goes with it.
+    pub memory: (Option<u64>, Option<u64>),
     pub code: i32,
     pub adapter: String,
     /// When the app's first views reached the screen.
@@ -671,6 +685,7 @@ impl App {
                     }
                 }
                 Post::Scroll { tag, by, to_end } => self.scene.scroll_by(tag, by, to_end),
+                Post::Image { key, image } => self.scene.images.loaded(&key, image),
                 Post::Quit(code) => {
                     self.report.code = code;
                     event_loop.exit();
@@ -741,6 +756,7 @@ impl App {
             self.redraw();
         }
         if self.bench_left == Some(0) {
+            self.report.memory = (memory::rss_mb(), memory::pss_mb());
             event_loop.exit();
         }
     }
