@@ -6,6 +6,7 @@
     "build:hermes": "node scripts/build-hermes.mjs",
     "build:demo": "node scripts/build-demo.mjs",
     "demo": "./target/release/orbit-desktop --title=\"orbit desktop\"",
+    "demo:form": "./target/release/orbit-desktop demo/dist/form.hbc --title=\"orbit form\"",
     "bench": "./target/release/orbit-desktop --bench=600",
     "test": "cargo test",
     "test:web": "node scripts/test-web.mjs",
