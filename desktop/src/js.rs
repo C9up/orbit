@@ -1,0 +1,119 @@
+//! The app's thread: Hermes (js.cpp), and what it asks of the window.
+
+use orbit_host::OrbitBuf;
+
+use crate::text;
+use crate::window::{self, Event, Post};
+
+extern "C" {
+    fn orbit_js_event(
+        tag: i32,
+        kind: *const u8,
+        kind_len: usize,
+        x: f64,
+        y: f64,
+        data: *const u8,
+        data_len: usize,
+    );
+    fn orbit_js_frame();
+    fn orbit_js_runs(bundle: *const u8, len: usize) -> bool;
+    fn orbit_js_run(bundle: *const u8, len: usize, width: f32, height: f32);
+}
+
+/// Hermes reads bytecode in place, 8-byte aligned.
+fn aligned(bundle: &[u8]) -> &'static [u8] {
+    let mut words = vec![0u64; bundle.len().div_ceil(8)];
+    // SAFETY: `words` holds at least as many bytes as `bundle`.
+    unsafe {
+        std::ptr::copy_nonoverlapping(bundle.as_ptr(), words.as_mut_ptr().cast(), bundle.len());
+        std::slice::from_raw_parts(Vec::leak(words).as_ptr().cast(), bundle.len())
+    }
+}
+
+/// Start the app's thread on `bundle`, Hermes bytecode.
+pub fn start(bundle: &[u8], width: f32, height: f32) -> Result<(), String> {
+    let bundle = aligned(bundle);
+    // SAFETY: live, aligned bytes.
+    if !unsafe { orbit_js_runs(bundle.as_ptr(), bundle.len()) } {
+        return Err("the app is not bytecode of this version of Hermes".to_owned());
+    }
+    std::thread::Builder::new()
+        .name("js".to_owned())
+        // What a process's main thread has: deep recursion is JS's to report.
+        .stack_size(8 << 20)
+        .spawn(move || {
+            orbit_host::orbit_set_measure(text::measure_c);
+            // SAFETY: aligned bytes that are never freed.
+            unsafe { orbit_js_run(bundle.as_ptr(), bundle.len(), width, height) };
+            window::post(Post::Quit(1));
+        })
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+pub fn event(event: &Event) {
+    // SAFETY: live strings, copied before it returns.
+    unsafe {
+        orbit_js_event(
+            event.tag,
+            event.kind.as_ptr(),
+            event.kind.len(),
+            event.x,
+            event.y,
+            event.data.as_ptr(),
+            event.data.len(),
+        );
+    }
+}
+
+pub fn frame() {
+    // SAFETY: callable from any thread.
+    unsafe { orbit_js_frame() }
+}
+
+#[no_mangle]
+extern "C" fn desktop_ops(ops: OrbitBuf) {
+    // SAFETY: orbit-host filled it from a Vec with these parts, and js.cpp
+    // hands it over once.
+    let ops = unsafe { Vec::from_raw_parts(ops.ptr, ops.len, ops.cap) };
+    if !ops.is_empty() {
+        window::post(Post::Ops(ops));
+    }
+}
+
+#[no_mangle]
+extern "C" fn desktop_scroll(tag: i32, by: f32, to_end: bool) {
+    window::post(Post::Scroll { tag, by, to_end });
+}
+
+#[no_mangle]
+extern "C" fn desktop_wake() {
+    window::wake();
+}
+
+#[no_mangle]
+extern "C" fn desktop_request_frame() {
+    window::request_js_frame();
+}
+
+#[no_mangle]
+extern "C" fn desktop_listening() {
+    window::listen();
+}
+
+/// `console`: levels 2 and 3 (warn, error) to stderr.
+///
+/// # Safety
+/// `text` must point to `len` readable bytes.
+#[no_mangle]
+unsafe extern "C" fn desktop_log(level: i32, text: *const u8, len: usize) {
+    use std::io::Write;
+    // SAFETY: the caller's contract.
+    let text = String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(text, len) });
+    // A closed terminal is no reason to stop the app.
+    let _ = if level >= 2 {
+        writeln!(std::io::stderr(), "{text}")
+    } else {
+        writeln!(std::io::stdout(), "{text}")
+    };
+}

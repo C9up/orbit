@@ -9,24 +9,21 @@ version = "0.0.0"
 edition = "2021"
 license = "MIT"
 publish = false
-description = "Prototype: orbit's mount operations drawn in a desktop window (winit, vello, parley)"
-
-[lib]
-crate-type = ["cdylib", "rlib"]
+description = "Prototype: orbit's mount operations drawn in a desktop window (Hermes, winit, vello, parley)"
 
 [dependencies]
 orbit-host = { path = "../crates/orbit-host" }
-napi = { version = "3", default-features = false, features = ["napi8"] }
-napi-derive = "3"
 parley = "0.14"
 serde_json = "1"
+sysinfo = "0.40"
 vello = "0.12"
 winit = "0.30"
 pollster = "0.4"
 
 [build-dependencies]
-napi-build = "2"
+cc = "1"
 
 [profile.release]
 opt-level = 3
 lto = "thin"
+strip = true

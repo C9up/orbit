@@ -5,24 +5,28 @@ Android, in a desktop window. Only the platform layer is new: the host's mount
 operations are drawn on the GPU by [vello](https://github.com/linebender/vello)
 in a [winit](https://github.com/rust-windowing/winit) window, with text by
 [parley](https://github.com/linebender/parley), instead of being applied to
-Android views. No webview, no React Native.
+Android views. The app's JS runs in Hermes, compiled to bytecode, as on
+Android. No webview, no Node, no React Native: one executable.
 
 It answers one question: is this worth it against a webview? It is not part of
 the published package, and changes nothing outside this folder.
 
 ## Try it
 
-Needs Rust, Node 22, and the `ream` CLI (or `REAM=/path/to/ream`) for the
-style table.
+Building needs Rust, Node 22, CMake, Ninja, a C++ compiler, and the `ream` CLI
+(or `REAM=/path/to/ream`) for the style table; on Linux, ICU's headers too
+(`libicu-dev`). Running needs none of them.
 
 ```sh
-pnpm install                                         # in orbit's root, once
+pnpm install                             # in orbit's root, once
 cd desktop
 pnpm install --ignore-workspace
-pnpm build:native && pnpm build:demo
-pnpm demo                                            # 10,000 messages
-pnpm bench                                           # scrolls 600 frames, prints JSON
-node js/launch.mjs demo/dist/app.mjs --bench=600 --uncapped   # without vsync
+pnpm build:hermes                        # once, a few minutes
+pnpm build:demo                          # target/release/orbit-desktop
+pnpm demo                                # 10,000 messages
+pnpm bench                               # scrolls 600 frames, prints JSON
+./target/release/orbit-desktop --bench=600 --uncapped    # without vsync
+./target/release/orbit-desktop other.hbc                 # another app's bytecode
 ```
 
 "Block JS for 2 s" shows what the design buys: the list still scrolls and the
@@ -31,7 +35,7 @@ animation still plays while the app's thread is busy.
 ## How it works
 
 ```
-Node, main thread                     Node, worker
+main thread                           JS thread, Hermes
 winit window, input, vello            the app: aurora, orbit's JS, taffy layout
 scroll, gestures, animations   <----  mount operations, motion values
                                ---->  clicks, scroll offsets, window size
@@ -41,13 +45,16 @@ scroll, gestures, animations   <----  mount operations, motion values
 - `src/scene.rs`: the mounted views, hit-testing, scrolling (`OrbitHost.kt`'s job).
 - `src/paint.rs`: views to vello. `src/text.rs`: measure and layout.
 - `src/window.rs`: the loop, the GPU surface, the mouse, the benchmark.
-- `js/launch.mjs` starts both threads; `js/run.ts` is the app's `run()`.
+- `src/js.cpp`: Hermes, its event loop, orbit's host in JSI. `src/js.rs`: its
+  Rust side. `src/main.rs`: the options, the app's bytecode built in.
+- `js/run.ts` is the app's `run()`.
 
 Sizes are laid out in dp and scaled when drawn, so text stays sharp on HiDPI.
 
 ## What the benchmark prints
 
-- `launchToFirstFrameMs`: from the start of Node to the app's first views.
+- `launchToFirstFrameMs`: from the start of the process to the app's
+  first views.
 - `frameMs`: time between frames. With vsync it sits at the screen's period;
   what matters is how far p99 strays from it.
 - `windowThreadMs`: the window thread's work per frame, waiting for the screen
@@ -79,4 +86,8 @@ A webview always follows the screen's refresh, so compare `frameMs` without
 - Accessibility (AccessKit), keyboard focus, hover, cursors.
 - Images (the box keeps its place), backdrop blur.
 - Dragging the scrollbar, text selection, several windows, menus, dialogs.
-- Packaging: it runs from Node; no installer, no signature.
+- Native modules: `fetch`, `WebSocket` and `crypto` need one, and there are no
+  files, no database. npm packages that need Node do not run.
+- `Intl`: Hermes is built without it.
+- Packaging: no installer, no signature. On Linux the executable needs the
+  major version of ICU it was built with.

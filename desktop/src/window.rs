@@ -16,6 +16,7 @@ use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
 use winit::window::{Window, WindowId};
 
+use crate::js;
 use crate::paint;
 use crate::scene::{Kind, Reader, Scene};
 
@@ -38,12 +39,13 @@ pub struct Event {
     pub data: String,
 }
 
-pub type Listener = Box<dyn Fn(Event) + Send>;
-
 static POSTS: Mutex<Vec<Post>> = Mutex::new(Vec::new());
 static PROXY: OnceLock<EventLoopProxy<()>> = OnceLock::new();
 static AWAKE: AtomicBool = AtomicBool::new(false);
-static LISTENER: Mutex<Option<Listener>> = Mutex::new(None);
+/// JS set its event handler.
+static LISTENING: AtomicBool = AtomicBool::new(false);
+/// JS waits for a frame (`requestAnimationFrame`).
+static JS_FRAME: AtomicBool = AtomicBool::new(false);
 /// The viewport before JS could hear of it.
 static MISSED_VIEWPORT: Mutex<Option<(f32, f32)>> = Mutex::new(None);
 
@@ -68,11 +70,29 @@ pub fn wake() {
     }
 }
 
-pub fn listen(listener: Listener) {
-    if let Some((width, height)) = lock(&MISSED_VIEWPORT).take() {
-        listener(viewport_event(width, height));
+/// JS hears events from now on.
+pub fn listen() {
+    // Under the lock `viewport_changed` takes: no size falls in between.
+    let mut missed = lock(&MISSED_VIEWPORT);
+    LISTENING.store(true, Ordering::Release);
+    if let Some((width, height)) = missed.take() {
+        dispatch(viewport_event(width, height));
     }
-    *lock(&LISTENER) = Some(listener);
+}
+
+/// Tell JS of the next frame, once.
+pub fn request_js_frame() {
+    JS_FRAME.store(true, Ordering::Release);
+    wake();
+}
+
+fn viewport_changed(width: f32, height: f32) {
+    let mut missed = lock(&MISSED_VIEWPORT);
+    if LISTENING.load(Ordering::Acquire) {
+        dispatch(viewport_event(width, height));
+    } else {
+        *missed = Some((width, height));
+    }
 }
 
 fn viewport_event(width: f32, height: f32) -> Event {
@@ -86,8 +106,8 @@ fn viewport_event(width: f32, height: f32) -> Event {
 }
 
 fn dispatch(event: Event) {
-    if let Some(listener) = &*lock(&LISTENER) {
-        listener(event);
+    if LISTENING.load(Ordering::Acquire) {
+        js::event(&event);
     }
 }
 
@@ -296,11 +316,7 @@ impl App {
         gpu.context
             .resize_surface(&mut gpu.surface, size.width, size.height);
         let size = size.to_logical::<f32>(gpu.window.scale_factor());
-        if lock(&LISTENER).is_some() {
-            dispatch(viewport_event(size.width, size.height));
-        } else {
-            *lock(&MISSED_VIEWPORT) = Some((size.width, size.height));
-        }
+        viewport_changed(size.width, size.height);
         self.redraw();
     }
 
@@ -386,6 +402,9 @@ impl App {
         let began = Instant::now();
         if !self.take_posts(event_loop) {
             return;
+        }
+        if JS_FRAME.swap(false, Ordering::AcqRel) {
+            js::frame();
         }
         let interval = self.last_frame.map(ms_since);
         let benching = self.bench_step();
