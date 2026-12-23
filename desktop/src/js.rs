@@ -116,6 +116,11 @@ extern "C" fn desktop_scroll(tag: i32, by: f32, to_end: bool) {
     window::post(Post::Scroll { tag, by, to_end });
 }
 
+#[no_mangle]
+extern "C" fn desktop_key_answer(id: i32, prevented: bool) {
+    window::post(Post::KeyAnswer { id, prevented });
+}
+
 /// # Safety
 /// `data` must point to `len` readable bytes.
 #[no_mangle]

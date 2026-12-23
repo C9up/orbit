@@ -1,5 +1,6 @@
 import { effect, type Signal, signal } from "@c9up/aurora/core";
 import { colorToArgb } from "./color.js";
+import type { KeyHandlers } from "./keys.js";
 
 /**
  * The tree orbit keeps in JS: one node per native element, with the props
@@ -109,6 +110,8 @@ export class NativeNode {
 	/** Something below this node changed since the last commit. */
 	childrenDirty = false;
 	onEvent: Handler | null = null;
+	/** `@keydown`, `@keyup`. */
+	keys: KeyHandlers | null = null;
 	/** Told when the mouse comes over the node, or something in it, and leaves. */
 	hover: Hover | null = null;
 	/** An image's bytes, sent to the host's memory with the next commit. */

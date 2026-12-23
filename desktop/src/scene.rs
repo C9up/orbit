@@ -384,6 +384,32 @@ impl Scene {
     /// What Tab goes through, in the tree's order: all the window holds, or
     /// what the last modal opened does.
     pub fn focusables(&self) -> Vec<i32> {
+        let skipped = |tag: &i32| {
+            let says = self.views.get(tag).and_then(|view| view.says.as_ref());
+            says.is_some_and(|says| says.tabindex.is_some_and(|index| index < 0))
+        };
+        let mut all = self.reachable();
+        all.retain(|tag| !skipped(tag));
+        all
+    }
+
+    /// What Tab goes to from the focus, which it may itself skip.
+    pub fn after_focus(&self, back: bool) -> Option<i32> {
+        let stops = self.focusables();
+        let all = self.reachable();
+        let at = self.focus.and_then(|on| all.iter().position(|t| *t == on));
+        let is_stop = |tag: &&i32| stops.contains(tag);
+        let next = match (at, back) {
+            (Some(at), false) => all[at + 1..].iter().find(is_stop),
+            (Some(at), true) => all[..at].iter().rev().find(is_stop),
+            (None, _) => None,
+        };
+        next.or(if back { stops.last() } else { stops.first() })
+            .copied()
+    }
+
+    /// What the keyboard can be given to now, `tabindex="-1"` included.
+    pub fn reachable(&self) -> Vec<i32> {
         let Some(root) = self.root else {
             return Vec::new();
         };
@@ -395,17 +421,46 @@ impl Scene {
         });
         let mut out = Vec::new();
         self.shown(from, &mut |tag, view| {
-            let skipped = view
-                .says
-                .as_ref()
-                .is_some_and(|says| says.tabindex.is_some_and(|index| index < 0));
             // `hidden` lays a view out in no space.
             let laid_out = view.frame[2] > 0.0 && view.frame[3] > 0.0;
-            if !skipped && laid_out && self.focusable(tag) {
+            if laid_out && self.focusable(tag) {
                 out.push(tag);
             }
         });
         out
+    }
+
+    /// The app's own root, in the one orbit makes: it hears the keys typed
+    /// while nothing has the keyboard.
+    pub fn page(&self) -> Option<i32> {
+        let root = self.root?;
+        match self.views.get(&root)?.children[..] {
+            [page] => Some(page),
+            _ => Some(root),
+        }
+    }
+
+    /// Whether a key typed in `focus`, or anywhere when it is None, is heard.
+    pub fn hears_keys(&self, focus: Option<i32>) -> bool {
+        let Some(path) = focus.or_else(|| self.page()).and_then(|t| self.path_to(t)) else {
+            return false;
+        };
+        path.iter().any(|tag| {
+            let says = self.views.get(tag).and_then(|view| view.says.as_ref());
+            says.is_some_and(|says| says.keys)
+        })
+    }
+
+    /// The view shown with this `id`, if the keyboard can go to it.
+    pub fn focusable_named(&self, id: &str) -> Option<i32> {
+        let mut found = None;
+        self.shown(self.root?, &mut |tag, view| {
+            let named = view.says.as_ref().is_some_and(|says| says.id == id);
+            if found.is_none() && named && self.focusable(tag) {
+                found = Some(tag);
+            }
+        });
+        found
     }
 
     /// Whether the keyboard can go to something in this view.
@@ -853,5 +908,54 @@ mod tests {
     #[test]
     fn a_truncated_batch_is_refused() {
         assert_eq!(Scene::default().apply(&[1, 0, 0]), Err(BadOps));
+    }
+
+    #[test]
+    fn a_key_is_heard_from_the_focus_up_to_the_root() {
+        let (mut host, mut scene) = (Host::default(), Scene::default());
+        commit(
+            &mut host,
+            &mut scene,
+            r#"[["c",1,"RCTView",{}],["c",2,"RCTView",{"height":40,"semantics":{"keys":true}}],
+            ["c",3,"RCTView",{"height":20,"semantics":{"tabindex":-1,"id":"in"}}],
+            ["c",4,"RCTView",{"height":40,"semantics":{"id":"out"}}],
+            ["k",2,[3]],["k",1,[2,4]],["r",1]]"#,
+        );
+        assert!(scene.hears_keys(Some(3)) && scene.hears_keys(Some(2)));
+        assert!(!scene.hears_keys(Some(4)) && !scene.hears_keys(None));
+        // What Tab skips, the app can still go to; not what takes no focus.
+        assert_eq!(scene.focusable_named("in"), Some(3));
+        assert_eq!(scene.focusable_named("out"), None);
+    }
+
+    #[test]
+    fn tab_goes_on_from_what_it_skips() {
+        let (mut host, mut scene) = (Host::default(), Scene::default());
+        commit(
+            &mut host,
+            &mut scene,
+            r#"[["c",1,"RCTView",{}],
+            ["c",2,"RCTView",{"height":20,"semantics":{"tabindex":0}}],
+            ["c",3,"RCTView",{"height":20,"semantics":{"tabindex":-1,"press":true}}],
+            ["c",4,"RCTView",{"height":20,"semantics":{"tabindex":0}}],
+            ["k",1,[2,3,4]],["r",1]]"#,
+        );
+        assert_eq!(
+            (scene.focusables(), scene.reachable()),
+            (vec![2, 4], vec![2, 3, 4])
+        );
+        let mut after = |focus, back| {
+            scene.focus = focus;
+            scene.after_focus(back)
+        };
+        assert_eq!(
+            (after(Some(3), false), after(Some(3), true)),
+            (Some(4), Some(2))
+        );
+        assert_eq!(
+            (after(Some(4), false), after(Some(2), true)),
+            (Some(2), Some(4))
+        );
+        assert_eq!((after(None, false), after(None, true)), (Some(2), Some(4)));
     }
 }

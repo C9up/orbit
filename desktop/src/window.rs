@@ -1,6 +1,7 @@
 //! The window: winit's loop on the process's main thread, the GPU surface,
 //! the mouse. JS runs on another thread and only ever posts here.
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -24,6 +25,7 @@ use crate::access;
 use crate::field::{Clipboard, Pressed};
 use crate::images::{Decoded, Key as ImageKey};
 use crate::js;
+use crate::keyboard;
 use crate::memory;
 use crate::menu::Menu;
 use crate::paint;
@@ -57,10 +59,39 @@ pub enum Post {
     /// A screen reader listens from now on, or what its user asks for.
     Listened,
     Asked(ActionRequest),
+    /// The app heard a key: whether it leaves it to do what it does.
+    KeyAnswer {
+        id: i32,
+        prevented: bool,
+    },
+    /// Give the keyboard to the element with this `id`, or to none.
+    Focus(Option<String>),
     /// Open or Save As (picker.rs).
     Dialog(Dialog),
     Quit(i32),
 }
+
+/// What was typed, with the modifiers held then.
+struct Typed {
+    input: Input,
+    modifiers: ModifiersState,
+}
+
+enum Input {
+    Key(KeyEvent),
+    Ime(Ime),
+}
+
+/// A key the app is hearing of, and may keep from doing what it does.
+struct Heard {
+    id: i32,
+    event: KeyEvent,
+    modifiers: ModifiersState,
+    focus: Option<i32>,
+}
+
+/// How long `Post::Focus` waits for its element to show.
+const FOCUS_WAIT: Duration = Duration::from_secs(1);
 
 /// An event for JS (`OrbitHost.setEventHandler`).
 pub struct Event {
@@ -261,6 +292,14 @@ struct App {
     /// The last click, and how many there were in a row.
     clicked: Option<(Instant, (f32, f32), u32)>,
     modifiers: ModifiersState,
+    heard: Option<Heard>,
+    last_heard: i32,
+    /// Typed while the app hears of a key: taken after it, in order.
+    queue: VecDeque<Typed>,
+    /// The keyboard was used last, not the mouse.
+    keyed: bool,
+    /// What the app gives the keyboard to once it shows, and since when.
+    wanted: Option<(String, Instant)>,
     /// What Space holds down, pressed when it is released.
     held: Option<i32>,
     /// Something a screen reader has not been told, and when it last was.
@@ -304,6 +343,11 @@ pub fn run(options: Options) -> Result<Report, String> {
         menu: None,
         clicked: None,
         modifiers: ModifiersState::empty(),
+        heard: None,
+        last_heard: 0,
+        queue: VecDeque::new(),
+        keyed: false,
+        wanted: None,
         held: None,
         untold: true,
         told: Instant::now(),
@@ -728,7 +772,101 @@ impl App {
         Some(held)
     }
 
-    fn key(&mut self, event: &KeyEvent) {
+    /// Something was typed.
+    fn typed(&mut self, input: Input) {
+        self.keyed = true;
+        self.queue.push_back(Typed {
+            input,
+            modifiers: self.modifiers,
+        });
+        self.take_typed();
+    }
+
+    /// What was typed, up to a key the app has to answer for.
+    fn take_typed(&mut self) {
+        while self.heard.is_none() {
+            let Some(Typed { input, modifiers }) = self.queue.pop_front() else {
+                return;
+            };
+            match input {
+                Input::Key(event) => self.hear(event, modifiers),
+                Input::Ime(event) => self.compose(event),
+            }
+        }
+    }
+
+    /// A key: a shortcut's, or first the app's, then what it does.
+    fn hear(&mut self, event: KeyEvent, modifiers: ModifiersState) {
+        let pressed = event.state == ElementState::Pressed;
+        let focus = self.scene.focus;
+        let field = focus.and_then(|tag| self.scene.field(tag));
+        let (in_field, multiline) = field
+            .as_ref()
+            .map_or((false, false), |f| (true, f.multiline));
+        let value = field.map(|field| field.value());
+        if self.menu.is_none() {
+            if pressed && keyboard::take(&event, modifiers, in_field) {
+                return;
+            }
+            // Enter held down sends a form, or presses a button, once.
+            let enter = event.logical_key == Key::Named(NamedKey::Enter);
+            if pressed && event.repeat && enter && focus.is_some() && !multiline {
+                return;
+            }
+            if self.scene.hears_keys(focus) {
+                let waits = pressed && keyboard::waits(&event.logical_key, in_field);
+                if waits {
+                    self.last_heard = self.last_heard.wrapping_add(1).max(1);
+                }
+                let id = if waits { self.last_heard } else { 0 };
+                let data = keyboard::describe(&event, modifiers, id, value.as_deref());
+                let kind = if pressed { "topKeyDown" } else { "topKeyUp" };
+                let to = focus.or_else(|| self.scene.page()).unwrap_or(0);
+                Self::tell(to, kind, data);
+                if waits {
+                    self.heard = Some(Heard {
+                        id,
+                        event,
+                        modifiers,
+                        focus,
+                    });
+                    return;
+                }
+            }
+        }
+        self.key(&event, modifiers);
+    }
+
+    fn answered(&mut self, id: i32, prevented: bool) {
+        let Some(heard) = self.heard.take_if(|heard| heard.id == id) else {
+            return;
+        };
+        // Not in what the app, or the mouse, gave the keyboard to since.
+        if !prevented && self.scene.focus == heard.focus {
+            self.key(&heard.event, heard.modifiers);
+        }
+        self.take_typed();
+        self.redraw();
+    }
+
+    /// Give the keyboard to what the app wants, once it shows.
+    fn focus_wanted(&mut self) {
+        let Some((id, since)) = &self.wanted else {
+            return;
+        };
+        if since.elapsed() > FOCUS_WAIT {
+            self.wanted = None;
+        } else if let Some(tag) = self.scene.focusable_named(id) {
+            self.wanted = None;
+            self.focus(Some(tag), self.keyed);
+            self.scene.reveal(tag);
+            self.untold = true;
+            self.redraw();
+        }
+    }
+
+    /// What a key does.
+    fn key(&mut self, event: &KeyEvent, modifiers: ModifiersState) {
         let space = event.logical_key == Key::Named(NamedKey::Space);
         if event.state != ElementState::Pressed {
             if let Some(held) = self.held.filter(|_| space) {
@@ -740,53 +878,45 @@ impl App {
         if self.menu.is_some() {
             return self.menu_takes(&event.logical_key);
         }
-        let shift_f10 =
-            event.logical_key == Key::Named(NamedKey::F10) && self.modifiers.shift_key();
+        let shift_f10 = event.logical_key == Key::Named(NamedKey::F10) && modifiers.shift_key();
         if event.logical_key == Key::Named(NamedKey::ContextMenu) || shift_f10 {
             return self.menu_key();
         }
-        let command =
-            self.modifiers.control_key() || self.modifiers.alt_key() || self.modifiers.super_key();
+        let command = modifiers.control_key() || modifiers.alt_key() || modifiers.super_key();
         if event.logical_key == Key::Named(NamedKey::Tab) && !command {
-            return self.tab(self.modifiers.shift_key());
+            return self.tab(modifiers.shift_key());
         }
         let focus = self.scene.focus;
         let field = focus.and_then(|tag| self.scene.field(tag));
-        let (Some(tag), Some(field)) = (focus, field) else {
+        let Some(field) = field else {
             if !command {
-                self.command(&event.logical_key, event.repeat);
+                self.command(&event.logical_key, modifiers.shift_key(), event.repeat);
             }
             return;
         };
         let pressed = field.key(
             &event.logical_key,
             event.text.as_deref(),
-            self.modifiers,
+            modifiers,
             &mut self.clipboard,
         );
         match pressed {
             Pressed::Ignored => {}
             Pressed::Done => self.changed(),
-            Pressed::Submit => {
-                let text = field.value();
-                // A key held down submits once.
-                if !event.repeat {
-                    Self::tell(tag, "topSubmit", text);
-                }
-            }
+            // The app has heard the key, if it listens.
+            Pressed::Submit => {}
         }
     }
 
     /// A key while no field has the keyboard: it presses what does, or
     /// scrolls.
-    fn command(&mut self, key: &Key, repeat: bool) {
+    fn command(&mut self, key: &Key, back: bool, repeat: bool) {
         let Key::Named(key) = key else { return };
         // It may have been disabled or covered since it got the keyboard.
         let on = self.scene.focus.filter(|focus| {
             let says = self.scene.views.get(focus).and_then(|v| v.says.as_ref());
-            says.is_some_and(|says| says.press) && self.scene.focusables().contains(focus)
+            says.is_some_and(|says| says.press) && self.scene.reachable().contains(focus)
         });
-        let back = self.modifiers.shift_key();
         let (pages, by) = match (key, on) {
             (NamedKey::Enter, Some(tag)) => {
                 if !repeat {
@@ -823,22 +953,9 @@ impl App {
     /// The next thing the keyboard can go to, or the previous one; a field
     /// with its text selected.
     fn tab(&mut self, back: bool) {
-        let all = self.scene.focusables();
-        if all.is_empty() {
-            return;
+        if let Some(next) = self.scene.after_focus(back) {
+            self.go_to(next);
         }
-        let last = all.len() - 1;
-        let at = self
-            .scene
-            .focus
-            .and_then(|focus| all.iter().position(|tag| *tag == focus));
-        let next = match (at, back) {
-            (None, false) => 0,
-            (Some(at), false) => (at + 1) % all.len(),
-            (None | Some(0), true) => last,
-            (Some(at), true) => at - 1,
-        };
-        self.go_to(all[next]);
     }
 
     fn go_to(&mut self, tag: i32) {
@@ -943,6 +1060,8 @@ impl App {
 
     /// The mouse went down. True when a field took it.
     fn click(&mut self) -> bool {
+        self.keyed = false;
+        self.wanted = None;
         let field = self.field_under();
         let (x, y) = self.cursor;
         self.focus(field.or_else(|| self.scene.focusable_at(x, y)), false);
@@ -1048,6 +1167,12 @@ impl App {
                 Post::Image { key, image } => self.scene.images.loaded(&key, image),
                 Post::Listened => self.untold = true,
                 Post::Asked(request) => self.asked(request),
+                Post::KeyAnswer { id, prevented } => self.answered(id, prevented),
+                Post::Focus(Some(id)) => self.wanted = Some((id, Instant::now())),
+                Post::Focus(None) => {
+                    self.wanted = None;
+                    self.focus(None, false);
+                }
                 Post::Dialog(dialog) => {
                     let window = self.gpu.as_ref().map(|gpu| &*gpu.window);
                     dialog.show(window, &self.options.title);
@@ -1058,6 +1183,8 @@ impl App {
                     return false;
                 }
             }
+            // Before the key that comes next.
+            self.focus_wanted();
         }
         true
     }
@@ -1309,13 +1436,13 @@ impl ApplicationHandler<()> for App {
             WindowEvent::KeyboardInput { event, .. } => {
                 if self.take_posts(event_loop) {
                     self.redraw();
-                    self.key(&event);
+                    self.typed(Input::Key(event));
                 }
             }
             WindowEvent::Ime(event) => {
                 if self.take_posts(event_loop) {
                     self.redraw();
-                    self.compose(event);
+                    self.typed(Input::Ime(event));
                 }
             }
             WindowEvent::MouseWheel { delta, .. } => {

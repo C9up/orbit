@@ -2,6 +2,7 @@
 @source "./conversation.ts";
 @source "./form.ts";
 @source "./gallery.ts";
+@source "./keys.ts";
 @source "./notes.ts";
 
 @layer base {

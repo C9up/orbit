@@ -29,7 +29,7 @@ run(process.env.REAM ?? "ream", [
 	...["css:compile", file("app.css"), "-o", file("styles.json")],
 ]);
 
-for (const app of ["app", "form", "notes", "gallery"]) {
+for (const app of ["app", "form", "notes", "gallery", "keys"]) {
 	await bytecode({
 		entryPoints: [join(root, "demo", `${app}.ts`)],
 		outfile: file(`${app}.js`),

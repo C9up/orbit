@@ -34,6 +34,7 @@ void desktop_wake();
 void desktop_image_bytes(int32_t tag, const uint8_t* data, size_t len);
 void desktop_request_frame();
 void desktop_listening();
+void desktop_key_answer(int32_t id, bool prevented);
 void desktop_log(int32_t level, const uint8_t* text, size_t len);
 // modules.rs. False: the app has no such module.
 bool desktop_module_describe(const uint8_t* name, size_t len, OrbitBuf* out);
@@ -295,6 +296,10 @@ void installHost(jsi::Runtime& rt) {
   // src/semantics.ts: the keyboard and the screen reader need it.
   out.setProperty(rt, "semantics", true);
   out.setProperty(rt, "hover", true);
+  method(rt, out, "answerKey", 2, [](jsi::Runtime&, const jsi::Value* a) {
+    desktop_key_answer(i32(a[0]), a[1].asBool());
+    return jsi::Value::undefined();
+  });
   method(rt, out, "imageBytes", 2, imageBytes);
   method(rt, out, "layout", 1, [](jsi::Runtime& rt, const jsi::Value* a) {
     std::string tags = a[0].asString(rt).utf8(rt);

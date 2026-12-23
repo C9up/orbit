@@ -53,6 +53,7 @@ import {
 	E_ORBIT_UNSUPPORTED_ELEMENT,
 } from "./errors.js";
 import { currentHost } from "./host.js";
+import type { KeyHandlers, KeyPress } from "./keys.js";
 import {
 	bindMotion,
 	bindScrollY,
@@ -884,6 +885,7 @@ type Attrs = {
 	gestures: Map<GestureName, GestureHandler>;
 	motion: MotionStyle | null;
 	scrollY: MotionValue | null;
+	keys: KeyHandlers | null;
 	/** On a host with a mouse: what `hover:` tests. */
 	hover: Hover | null;
 	/** The others (`data-*`, `aria-*`, `disabled`…), as written: what styles may test. */
@@ -896,6 +898,7 @@ function readAttrs(el: TElement, values: readonly unknown[]): Attrs {
 		gestures: new Map(),
 		motion: null,
 		scrollY: null,
+		keys: null,
 		hover: currentHost().hover === true ? new Hover() : null,
 		attributes: new Map(),
 	};
@@ -920,6 +923,16 @@ function readAttrs(el: TElement, values: readonly unknown[]): Attrs {
 			const handler = typeof slot === "number" ? values[slot] : undefined;
 			if (typeof handler === "function")
 				attrs.gestures.set(attr.name, (event) => void handler(event));
+		} else if (attr.name === "@keydown" || attr.name === "@keyup") {
+			const slot = attr.parts[0];
+			const handler = typeof slot === "number" ? values[slot] : undefined;
+			if (typeof handler === "function") {
+				const type = attr.name === "@keydown" ? "keydown" : "keyup";
+				attrs.keys = {
+					...attrs.keys,
+					[type]: (event: KeyPress) => void handler(event),
+				};
+			}
 		} else if (attr.name === "motion" || attr.name === "scroll-y") {
 			const slot = attr.parts[0];
 			const value = typeof slot === "number" ? values[slot] : undefined;
@@ -1180,10 +1193,12 @@ function withSemantics(
 	attrs: Attrs,
 ): NativeNode {
 	node.hover = attrs.hover;
+	node.keys = attrs.keys;
 	bindSemantics(
 		node,
 		el.tag,
 		attrs.gestures.has("@click"),
+		attrs.keys !== null,
 		attrs.attributes.keys(),
 		(name) => attributeOf(attrs, name),
 	);
@@ -1993,6 +2008,7 @@ export function mount(result: TemplateResult, options: MountOptions): Root {
 			gestures: new Map(),
 			motion: null,
 			scrollY: null,
+			keys: null,
 			hover: null,
 			attributes: new Map(),
 		},
