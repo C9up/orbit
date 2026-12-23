@@ -46,7 +46,8 @@ export interface OrbitHost {
 	 * with `x`/`y` the new size in dp. A host with `states` sends `topHover` with
 	 * the deepest view under the mouse each time it is another one, 0 for none;
 	 * so it does `topActive` with the one held down, and `topFocused` with the
-	 * one that has the keyboard, `data` being `visible` when it shows it.
+	 * one that has the keyboard, `data` being `visible` when it shows it,
+	 * and `topDown` with the view a mouse button goes down on, disabled or not.
 	 * `topKeyDown` and `topKeyUp`, from a host that takes `semantics.keys`, go
 	 * to the view with the keyboard, or to the app's root when none has it, the
 	 * key as JSON in `data`.

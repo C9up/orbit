@@ -35,10 +35,10 @@ const Form = component(() => {
 		<label for="message" class="text-sm font-medium">Message</label>
 		<textarea id="message" class=${FIELD} rows="4" .value=${message}
 			@input=${(e: never) => message(value(e))}></textarea>
-		<div role="checkbox" aria-checked=${() => String(copy())} class="flex items-center gap-2 rounded-sm" @click=${() => copy(!copy())}>
-			<div class=${() => `size-4 border border-slate-400 rounded-sm ${copy() ? "bg-blue-600" : "bg-white"}`}></div>
-			<p class="text-sm">Send me a copy</p>
-		</div>
+		<label class="flex items-center gap-2 text-sm">
+			<input type="checkbox" class="rounded-sm" .checked=${copy} @change=${(e: { target: { checked: boolean } }) => copy(e.target.checked)} />
+			Send me a copy
+		</label>
 		<button class="px-4 py-2 bg-blue-600 hover:bg-blue-700 active:bg-blue-900 cursor-pointer disabled:cursor-not-allowed disabled:bg-slate-400 rounded-md" ?disabled=${() => email() === ""} @click=${send}>
 			<p class="text-sm font-medium text-white">Send</p>
 		</button>

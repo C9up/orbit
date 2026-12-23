@@ -1,4 +1,4 @@
-import { effect, signal } from "@c9up/aurora/core";
+import { effect, signal, untrack } from "@c9up/aurora/core";
 import {
 	E_ORBIT_COMMIT_FAILED,
 	E_ORBIT_NATIVE,
@@ -124,6 +124,8 @@ export function serialise(ops: readonly unknown[]): string {
 	return json.includes("\\ud") ? JSON.stringify(ops, wellFormed) : json;
 }
 
+/** The mounted nodes that have an `id`. */
+const named = new Set<NativeNode>();
 const created = new WeakSet<NativeNode>();
 const byTag = new Map<number, NativeNode>();
 const lastChildren = new WeakMap<NativeNode, number[]>();
@@ -135,6 +137,33 @@ let mountedHost: OrbitHost | null = null;
 export function onEveryCommit(listener: () => void): () => void {
 	commitListeners.add(listener);
 	return () => commitListeners.delete(listener);
+}
+
+type Attentive = (target: NativeNode | null) => void;
+const attentive = {
+	scroll: new Set<Attentive>(),
+	down: new Set<Attentive>(),
+};
+
+/** Run `listener` after a scroll, or a mouse button going down on `target`. */
+export function attentionTo(
+	what: keyof typeof attentive,
+	listener: Attentive,
+): () => void {
+	attentive[what].add(listener);
+	return () => attentive[what].delete(listener);
+}
+
+function attend(what: keyof typeof attentive, target: NativeNode | null): void {
+	for (const listener of [...attentive[what]]) listener(target);
+}
+
+/** The mounted node with this `id`, the first of them. */
+export function namedNode(id: string): NativeNode | null {
+	for (const node of named)
+		if (byTag.get(node.tag) === node && untrack(() => node.id?.()) === id)
+			return node;
+	return null;
 }
 
 /** The host the mounted tree commits to (layout reads, scrolling). */
@@ -212,6 +241,7 @@ function visit(
 		ops.push(["c", node.tag, node.viewName, node.props]);
 		created.add(node);
 		byTag.set(node.tag, node);
+		if (node.id) named.add(node);
 		sent.created.push(node);
 		node.pendingProps = null;
 		const kids = childrenAt(node, depth, sent);
@@ -250,6 +280,7 @@ function unsend(sent: Sent): void {
 	for (const node of sent.created) {
 		created.delete(node);
 		byTag.delete(node.tag);
+		named.delete(node);
 		lastChildren.delete(node);
 		node.childrenDirty = true;
 	}
@@ -355,6 +386,7 @@ export class Root {
 			const node = byTag.get(tag);
 			if (!node) continue;
 			byTag.delete(tag);
+			named.delete(node);
 			created.delete(node);
 			lastChildren.delete(node);
 		}
@@ -468,7 +500,15 @@ export function mountTree(tree: NativeNode, options: MountOptions): Root {
 	const attention = new Attention(host);
 	host.setEventHandler((tag, type, x, y, data) => {
 		if (type === "topScroll") {
-			for (const listener of byTag.get(tag)?.scrollListeners ?? []) listener(y);
+			const view = byTag.get(tag);
+			if (!view) return;
+			view.scrollTop = y;
+			for (const listener of view.scrollListeners) listener(y);
+			attend("scroll", view);
+			return;
+		}
+		if (type === "topDown") {
+			attend("down", byTag.get(tag) ?? null);
 			return;
 		}
 		if (type === "topHover") {

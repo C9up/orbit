@@ -4,7 +4,7 @@
  * to the keyboard and to the system's screen reader. Other hosts are sent
  * nothing.
  */
-import { effect } from "@c9up/aurora/core";
+import { effect, untrack } from "@c9up/aurora/core";
 import { currentHost } from "./host.js";
 import type { NativeNode } from "./node.js";
 
@@ -20,6 +20,10 @@ export type Semantics = {
 	keys?: true;
 	disabled?: true;
 	hidden?: true;
+	/** `pointer-events: none`: the mouse goes through it. */
+	through?: true;
+	/** It floats above the app: an `overlay()`. */
+	layer?: true;
 	modal?: true;
 	tabindex?: number;
 	/** `aria-label`: said instead of its text. */
@@ -54,6 +58,9 @@ const ROLES: { [tag: string]: string } = {
 	aside: "complementary",
 	form: "form",
 	dialog: "dialog",
+	// `<input type>`: asked by that.
+	checkbox: "checkbox",
+	radio: "radio",
 };
 
 /** The attributes read here, besides `role`, `id` and `tabindex`. */
@@ -66,6 +73,7 @@ function semanticsOf(
 	press: boolean,
 	keys: boolean,
 	read: Read,
+	through: boolean,
 ): Semantics {
 	const out: Semantics = {};
 	const bool = (name: string): boolean | undefined => {
@@ -86,6 +94,7 @@ function semanticsOf(
 	if (keys) out.keys = true;
 	if (read("disabled") !== null || bool("aria-disabled")) out.disabled = true;
 	if (bool("aria-hidden")) out.hidden = true;
+	if (through) out.through = true;
 	if (bool("aria-modal")) out.modal = true;
 	const tabindex = read("tabindex");
 	if (tabindex !== null && Number.isInteger(Number(tabindex)))
@@ -129,15 +138,22 @@ export function bindSemantics(
 	keys: boolean,
 	names: Iterable<string>,
 	read: Read,
+	through: () => boolean = () => false,
 ): void {
 	if (currentHost().semantics !== true) return;
 	const own = ROLES[tag] !== undefined;
-	if (!press && !keys && !own && ![...names].some((name) => READ.test(name)))
+	if (
+		!press &&
+		!keys &&
+		!own &&
+		!untrack(through) &&
+		![...names].some((name) => READ.test(name))
+	)
 		return;
 	let sent = "{}";
 	let first = true;
 	effect(() => {
-		const next = semanticsOf(tag, press, keys, read);
+		const next = semanticsOf(tag, press, keys, read, through());
 		const text = JSON.stringify(next);
 		if (text !== sent) {
 			sent = text;

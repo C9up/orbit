@@ -1,0 +1,136 @@
+/**
+ * What floats above the app: a layer over everything, where an element is on
+ * screen, and a press outside. Enough to build a menu, a popover, a tooltip
+ * or a dialog:
+ *
+ *     const at = signal(null);
+ *     const stop = watchBox("more", (box) => at(box && { x: box.x, y: box.y + box.height }));
+ *     const close = overlay(() => html`<div id="menu" role="menu">…</div>`, { at });
+ *     const off = onPressOutside(["menu", "more"], () => { off(); stop(); close(); });
+ */
+import type { TemplateResult } from "@c9up/aurora/renderer";
+import { attentionTo, namedNode, onEveryCommit, treeHost } from "./commit.js";
+import { E_ORBIT_NOT_MOUNTED } from "./errors.js";
+import type { NativeNode } from "./node.js";
+
+/** A box in the window, in dp. */
+export interface Box {
+	x: number;
+	y: number;
+	width: number;
+	height: number;
+}
+
+/** Where a layer goes, in the window. */
+export interface Place {
+	x: number;
+	y: number;
+	/** As wide as this, instead of as its content. */
+	width?: number;
+}
+
+export interface OverlayOptions {
+	/**
+	 * Where the layer's corner is (reactive). `null` while it is not known:
+	 * the layer is laid out, so `boxOf` measures it, and does not show. Without
+	 * `at` the layer covers the window, and takes every press: a dialog's.
+	 */
+	at?: () => Place | null;
+}
+
+export type OpenLayer = (
+	content: () => TemplateResult,
+	options: OverlayOptions,
+) => () => void;
+
+let open: OpenLayer | null = null;
+
+/** @internal The mounted tree's layers. */
+export function setLayers(next: OpenLayer): void {
+	open = next;
+}
+
+/**
+ * Show `content` above the app and the layers already open, outside of any
+ * scroll or clipping, until the function returned is called. It does not
+ * close with the component that opened it: call that from its `onUnmount`.
+ */
+export function overlay(
+	content: () => TemplateResult,
+	options: OverlayOptions = {},
+): () => void {
+	if (!open) throw new E_ORBIT_NOT_MOUNTED();
+	return open(content, options);
+}
+
+function boxesOf(node: NativeNode | null): Box | null {
+	if (!node) return null;
+	const boxes: unknown = JSON.parse(treeHost().layout(`[${node.tag}]`));
+	const box: unknown = Array.isArray(boxes) ? boxes[0] : null;
+	if (!Array.isArray(box)) return null;
+	const [x, y, width, height] = box.map(Number);
+	if (
+		x === undefined ||
+		y === undefined ||
+		width === undefined ||
+		height === undefined
+	)
+		return null;
+	let scrolled = 0;
+	for (let at = node.parent; at; at = at.parent) scrolled += at.scrollTop;
+	return { x, y: y - scrolled, width, height };
+}
+
+/**
+ * Where the element with this `id` is in the window as of the last commit,
+ * what scrolled around it counted, a `motion` that moves it not; null when
+ * there is none.
+ */
+export function boxOf(id: string): Box | null {
+	return boxesOf(namedNode(id));
+}
+
+/**
+ * Tell `listener` where the element with this `id` is: now, and each time it
+ * is elsewhere (a commit, a scroll, a window resized), or gone (null). Until
+ * the function returned is called.
+ */
+export function watchBox(
+	id: string,
+	listener: (box: Box | null) => void,
+): () => void {
+	let told: string | null = null;
+	let stopped = false;
+	const look = () => {
+		if (stopped) return;
+		const box = boxOf(id);
+		const now = JSON.stringify(box);
+		if (now === told) return;
+		told = now;
+		listener(box);
+	};
+	const stops = [onEveryCommit(look), attentionTo("scroll", look)];
+	look();
+	return () => {
+		stopped = true;
+		for (const stop of stops) stop();
+	};
+}
+
+/**
+ * Call `listener` when a mouse button goes down anywhere but in the elements
+ * with these `ids`: a menu's panel, and the button that opened it. What is
+ * under the mouse is pressed all the same. Until the function returned is
+ * called. Only a host with a mouse says so (`OrbitHost.states`): on a phone,
+ * put a layer that covers the window behind the menu, with a `@click`.
+ */
+export function onPressOutside(
+	ids: readonly string[],
+	listener: () => void,
+): () => void {
+	return attentionTo("down", (target) => {
+		for (let at = target; at; at = at.parent)
+			if (ids.includes(at.id?.() ?? "")) return;
+		listener();
+	});
+}

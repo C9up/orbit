@@ -36,6 +36,16 @@ export {
 	type SpringOptions,
 	type TimingOptions,
 } from "./motion.js";
+/** What floats above the app: menus, popovers, dialogs. */
+export {
+	type Box,
+	boxOf,
+	type OverlayOptions,
+	onPressOutside,
+	overlay,
+	type Place,
+	watchBox,
+} from "./overlay.js";
 /** The app's ream server, one connection for pages, comet and relay. */
 export {
 	type ConnectOptions,
