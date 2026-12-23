@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use accesskit::{Action, ActionData, ActionRequest, TreeUpdate};
 use orbit_host::{gesture, motion};
 use vello::peniko::color::palette::css::WHITE;
 use vello::util::{RenderContext, RenderSurface};
@@ -19,6 +20,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy}
 use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Window, WindowId};
 
+use crate::access;
 use crate::field::{Clipboard, Pressed};
 use crate::images::{Decoded, Key as ImageKey};
 use crate::js;
@@ -29,6 +31,8 @@ use crate::scene::{Kind, Reader, Scene};
 
 /// How far one wheel notch scrolls, in dp (what Chromium does on Linux).
 const NOTCH: f32 = 53.0;
+/// What Page Down keeps of the page: a tenth of it.
+const PAGE: f32 = 0.9;
 
 /// How long the caret shows, then hides.
 const BLINK: Duration = Duration::from_millis(530);
@@ -48,6 +52,9 @@ pub enum Post {
         key: ImageKey,
         image: Result<Decoded, String>,
     },
+    /// A screen reader listens from now on, or what its user asks for.
+    Listened,
+    Asked(ActionRequest),
     Quit(i32),
 }
 
@@ -163,6 +170,7 @@ struct Gpu {
     surface: RenderSurface<'static>,
     renderer: Renderer,
     room: Room,
+    access: accesskit_winit::Adapter,
     /// The target's texture has never been drawn on: it is new, or resized.
     blank: bool,
 }
@@ -207,6 +215,29 @@ const fn below_the_point(_: &ActiveEventLoop) -> bool {
     false
 }
 
+/// How long a screen reader waits for what changes while the window moves.
+const ACCESS_EVERY: Duration = Duration::from_millis(100);
+
+/// accesskit calls these from the threads of its own.
+struct Access;
+
+impl accesskit::ActivationHandler for Access {
+    fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
+        post(Post::Listened);
+        None
+    }
+}
+
+impl accesskit::ActionHandler for Access {
+    fn do_action(&mut self, request: ActionRequest) {
+        post(Post::Asked(request));
+    }
+}
+
+impl accesskit::DeactivationHandler for Access {
+    fn deactivate_accessibility(&mut self) {}
+}
+
 struct App {
     options: Options,
     gpu: Option<Gpu>,
@@ -222,6 +253,11 @@ struct App {
     /// The last click, and how many there were in a row.
     clicked: Option<(Instant, (f32, f32), u32)>,
     modifiers: ModifiersState,
+    /// What Space holds down, pressed when it is released.
+    held: Option<i32>,
+    /// Something a screen reader has not been told, and when it last was.
+    untold: bool,
+    told: Instant,
     clipboard: SystemClipboard,
     /// The window has the keyboard.
     active: bool,
@@ -258,6 +294,9 @@ pub fn run(options: Options) -> Result<Report, String> {
         selecting: None,
         clicked: None,
         modifiers: ModifiersState::empty(),
+        held: None,
+        untold: true,
+        told: Instant::now(),
         clipboard: SystemClipboard::default(),
         active: true,
         blink: Instant::now(),
@@ -281,12 +320,18 @@ impl Gpu {
     fn open(event_loop: &ActiveEventLoop, options: &Options) -> Result<(Gpu, String), String> {
         let attributes = Window::default_attributes()
             .with_title(&options.title)
+            // Shown once a screen reader can see it.
+            .with_visible(false)
             .with_inner_size(LogicalSize::new(options.width, options.height));
         let window = Arc::new(
             event_loop
                 .create_window(attributes)
                 .map_err(|e| e.to_string())?,
         );
+        let access = accesskit_winit::Adapter::with_direct_handlers(
+            event_loop, &window, Access, Access, Access,
+        );
+        window.set_visible(true);
         let size = window.inner_size();
         let mode = if options.uncapped {
             PresentMode::AutoNoVsync
@@ -322,6 +367,7 @@ impl Gpu {
             surface,
             renderer,
             room,
+            access,
             blank: true,
         };
         Ok((gpu, format!("{} ({:?})", info.name, info.backend)))
@@ -448,7 +494,7 @@ impl App {
 
     fn touch(&mut self, action: u8) {
         let (x, y) = self.cursor;
-        let hit = if action == gesture::DOWN {
+        let hit = if action == gesture::DOWN && !self.scene.disabled_at(x, y) {
             self.scene.path_at(x, y).last().copied().unwrap_or(0)
         } else {
             0
@@ -511,8 +557,10 @@ impl App {
         });
     }
 
-    /// Give the keyboard to a field, or to none.
-    fn focus(&mut self, tag: Option<i32>) {
+    /// Give the keyboard to a view, or to none.
+    fn focus(&mut self, tag: Option<i32>, ring: bool) {
+        self.scene.ring = ring;
+        self.let_go();
         if self.scene.focus == tag {
             return;
         }
@@ -536,6 +584,7 @@ impl App {
     /// hears of its new text.
     fn changed(&mut self) {
         self.blink = Instant::now();
+        self.untold = true;
         if let Some(tag) = self.scene.focus {
             if let Some(text) = self.scene.field(tag).and_then(|field| field.take_change()) {
                 Self::tell(tag, "topChange", text);
@@ -544,19 +593,45 @@ impl App {
         self.redraw();
     }
 
+    /// A press of `tag`, from the keyboard or from a screen reader.
+    fn press(&mut self, tag: i32) {
+        let origin = self.scene.origin_of(tag);
+        let size = self.scene.views.get(&tag).map(|view| view.frame);
+        let (Some((x, y)), Some([_, _, w, h])) = (origin, size) else {
+            return;
+        };
+        let middle = serde_json::json!({ "pageX": x + w / 2.0, "pageY": y + h / 2.0 });
+        Self::tell(tag, "topPress", middle.to_string());
+    }
+
+    /// Space no longer holds anything down. Returns what it did.
+    fn let_go(&mut self) -> Option<i32> {
+        let held = self.held.take()?;
+        self.set_pressed(held, false);
+        self.redraw();
+        Some(held)
+    }
+
     fn key(&mut self, event: &KeyEvent) {
+        let space = event.logical_key == Key::Named(NamedKey::Space);
         if event.state != ElementState::Pressed {
+            if let Some(held) = self.held.filter(|_| space) {
+                self.let_go();
+                self.press(held);
+            }
             return;
         }
-        if event.logical_key == Key::Named(NamedKey::Tab)
-            && !self.modifiers.control_key()
-            && !self.modifiers.alt_key()
-            && !self.modifiers.super_key()
-        {
+        let command =
+            self.modifiers.control_key() || self.modifiers.alt_key() || self.modifiers.super_key();
+        if event.logical_key == Key::Named(NamedKey::Tab) && !command {
             return self.tab(self.modifiers.shift_key());
         }
-        let Some(tag) = self.scene.focus else { return };
-        let Some(field) = self.scene.field(tag) else {
+        let focus = self.scene.focus;
+        let field = focus.and_then(|tag| self.scene.field(tag));
+        let (Some(tag), Some(field)) = (focus, field) else {
+            if !command {
+                self.command(&event.logical_key, event.repeat);
+            }
             return;
         };
         let pressed = field.key(
@@ -578,30 +653,129 @@ impl App {
         }
     }
 
-    /// The next field, or the previous one, its text selected.
+    /// A key while no field has the keyboard: it presses what does, or
+    /// scrolls.
+    fn command(&mut self, key: &Key, repeat: bool) {
+        let Key::Named(key) = key else { return };
+        // It may have been disabled or covered since it got the keyboard.
+        let on = self.scene.focus.filter(|focus| {
+            let says = self.scene.views.get(focus).and_then(|v| v.says.as_ref());
+            says.is_some_and(|says| says.press) && self.scene.focusables().contains(focus)
+        });
+        let back = self.modifiers.shift_key();
+        let (pages, by) = match (key, on) {
+            (NamedKey::Enter, Some(tag)) => {
+                if !repeat {
+                    self.scene.ring = true;
+                    self.press(tag);
+                    self.redraw();
+                }
+                return;
+            }
+            (NamedKey::Space, Some(tag)) => {
+                if !repeat {
+                    self.scene.ring = true;
+                    self.held = Some(tag);
+                    self.set_pressed(tag, true);
+                    self.redraw();
+                }
+                return;
+            }
+            (NamedKey::Space, None) if back => (-PAGE, 0.0),
+            (NamedKey::PageUp, _) => (-PAGE, 0.0),
+            (NamedKey::Space | NamedKey::PageDown, _) => (PAGE, 0.0),
+            (NamedKey::ArrowUp, _) => (0.0, -NOTCH),
+            (NamedKey::ArrowDown, _) => (0.0, NOTCH),
+            (NamedKey::Home, _) => (0.0, f32::MIN),
+            (NamedKey::End, _) => (0.0, f32::MAX),
+            _ => return,
+        };
+        if let Some(tag) = self.scene.scroll_view() {
+            self.scene.glide_by(tag, pages, by);
+            self.redraw();
+        }
+    }
+
+    /// The next thing the keyboard can go to, or the previous one; a field
+    /// with its text selected.
     fn tab(&mut self, back: bool) {
-        let fields = self.scene.fields();
-        if fields.is_empty() {
+        let all = self.scene.focusables();
+        if all.is_empty() {
             return;
         }
-        let last = fields.len() - 1;
+        let last = all.len() - 1;
         let at = self
             .scene
             .focus
-            .and_then(|focus| fields.iter().position(|tag| *tag == focus));
+            .and_then(|focus| all.iter().position(|tag| *tag == focus));
         let next = match (at, back) {
             (None, false) => 0,
-            (Some(at), false) => (at + 1) % fields.len(),
+            (Some(at), false) => (at + 1) % all.len(),
             (None | Some(0), true) => last,
             (Some(at), true) => at - 1,
         };
-        let tag = fields[next];
-        self.focus(Some(tag));
+        self.go_to(all[next]);
+    }
+
+    fn go_to(&mut self, tag: i32) {
+        self.focus(Some(tag), true);
         if let Some(field) = self.scene.field(tag).filter(|field| !field.multiline) {
             field.select_all();
         }
         self.scene.reveal(tag);
+        self.untold = true;
         self.redraw();
+    }
+
+    /// What a screen reader's user asks for.
+    fn asked(&mut self, request: ActionRequest) {
+        let Some((tag, line)) = access::view_of(request.target_node) else {
+            return;
+        };
+        self.untold = true;
+        match (request.action, request.data) {
+            (Action::ScrollIntoView, _) => self.scene.reveal(tag),
+            (Action::ScrollDown, _) => self.scene.glide_by(tag, PAGE, 0.0),
+            (Action::ScrollUp, _) => self.scene.glide_by(tag, -PAGE, 0.0),
+            (Action::Blur, _) => self.focus(None, false),
+            // The rest is for what can be used.
+            _ if !self.scene.focusable(tag) => {}
+            (Action::Focus, _) if line.is_none() => self.go_to(tag),
+            (Action::Click, _) => self.press(tag),
+            (action, Some(data)) => self.edit(tag, action, data),
+            _ => {}
+        }
+    }
+
+    fn edit(&mut self, tag: i32, action: Action, data: ActionData) {
+        let Some(field) = self.scene.field(tag) else {
+            return;
+        };
+        match (action, data) {
+            (Action::SetValue, ActionData::Value(text)) => {
+                field.select_all();
+                field.insert(&text);
+            }
+            (Action::ReplaceSelectedText, ActionData::Value(text)) => field.insert(&text),
+            (Action::SetTextSelection, ActionData::SetTextSelection(selection)) => {
+                let lines = field.lines();
+                let byte = |at: accesskit::TextPosition| {
+                    let (of, line) = access::view_of(at.node)?;
+                    let line = lines.get(line?).filter(|_| of == tag)?;
+                    Some(line.byte_at(at.character_index))
+                };
+                if let (Some(anchor), Some(focus)) = (byte(selection.anchor), byte(selection.focus))
+                {
+                    field.select(anchor, focus);
+                }
+            }
+            _ => return,
+        }
+        // JS hears of it even when the keyboard is elsewhere.
+        if let Some(text) = self.scene.field(tag).and_then(|f| f.take_change()) {
+            Self::tell(tag, "topChange", text);
+        }
+        self.changed();
     }
 
     fn compose(&mut self, event: Ime) {
@@ -630,9 +804,9 @@ impl App {
     /// The mouse went down. True when a field took it.
     fn click(&mut self) -> bool {
         let field = self.field_under();
-        self.focus(field);
-        self.selecting = field;
         let (x, y) = self.cursor;
+        self.focus(field.or_else(|| self.scene.focusable_at(x, y)), false);
+        self.selecting = field;
         let Some((tag, origin)) = field.and_then(|tag| Some((tag, self.scene.origin_of(tag)?)))
         else {
             self.clicked = None;
@@ -672,11 +846,11 @@ impl App {
         let focus = self.scene.focus;
         let editable = focus.and_then(|tag| Some(self.scene.field(tag)?.editable));
         if editable == Some(false) {
-            self.focus(None);
+            self.focus(None, false);
         }
         let blinks = self.blink.elapsed().as_millis() / BLINK.as_millis();
         self.scene.caret = self.active && blinks.is_multiple_of(2);
-        event_loop.set_control_flow(if self.scene.focus.is_some() && self.active {
+        event_loop.set_control_flow(if editable == Some(true) && self.active {
             ControlFlow::WaitUntil(self.blink + BLINK * (blinks as u32 + 1))
         } else {
             ControlFlow::Wait
@@ -720,6 +894,7 @@ impl App {
         for post in posts {
             match post {
                 Post::Ops(ops) => {
+                    self.untold = true;
                     if self.scene.apply(&ops).is_err() {
                         self.fail(event_loop, "unreadable mount operations".to_owned());
                         return false;
@@ -727,6 +902,8 @@ impl App {
                 }
                 Post::Scroll { tag, by, to_end } => self.scene.scroll_by(tag, by, to_end),
                 Post::Image { key, image } => self.scene.images.loaded(&key, image),
+                Post::Listened => self.untold = true,
+                Post::Asked(request) => self.asked(request),
                 Post::Quit(code) => {
                     self.report.code = code;
                     event_loop.exit();
@@ -754,6 +931,7 @@ impl App {
         let offsets = self.scene.offsets();
         for (tag, y) in &offsets {
             if !self.offsets.contains(&(*tag, *y)) {
+                self.untold = true;
                 dispatch(Event {
                     tag: *tag,
                     kind: "topScroll".to_owned(),
@@ -802,9 +980,25 @@ impl App {
             Ok(_) => {}
             Err(failure) => return self.fail(event_loop, failure),
         }
+        self.tell_reader(moving);
         if self.bench_left == Some(0) {
             self.report.memory = (memory::rss_mb(), memory::pss_mb());
             event_loop.exit();
+        }
+    }
+
+    /// After a frame: what changed, to the screen reader if there is one.
+    fn tell_reader(&mut self, moving: bool) {
+        if !self.untold || (moving && self.told.elapsed() < ACCESS_EVERY) {
+            return;
+        }
+        self.untold = false;
+        self.told = Instant::now();
+        let (scale, title) = (self.scale(), &self.options.title);
+        if let Some(gpu) = &mut self.gpu {
+            let scene = &mut self.scene;
+            gpu.access
+                .update_if_active(|| access::tree(scene, title, scale));
         }
     }
 
@@ -868,6 +1062,9 @@ impl ApplicationHandler<()> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
+        if let Some(gpu) = &mut self.gpu {
+            gpu.access.process_event(&gpu.window, &event);
+        }
         match event {
             WindowEvent::CloseRequested => event_loop.exit(),
             WindowEvent::RedrawRequested => self.frame(event_loop),
@@ -921,6 +1118,7 @@ impl ApplicationHandler<()> for App {
                 self.blink = Instant::now();
                 self.redraw();
                 if !active {
+                    self.let_go();
                     self.selecting = None;
                     if std::mem::take(&mut self.mouse_down) {
                         self.touch(gesture::CANCEL);

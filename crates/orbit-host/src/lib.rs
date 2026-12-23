@@ -50,6 +50,8 @@ const OP_INPUT: u8 = 8;
 const OP_IMAGE: u8 = 9;
 const OP_EFFECTS: u8 = 10;
 const OP_VECTOR: u8 = 11;
+/// Sent only where JS sends `semantics`: a desktop (src/semantics.ts).
+const OP_SEMANTICS: u8 = 12;
 
 const KIND_VIEW: u8 = 0;
 const KIND_TEXT: u8 = 1;
@@ -162,6 +164,7 @@ struct Mounted {
     frame: [f32; 4],
     visual: Option<Visual>,
     effects: Option<Effects>,
+    semantics: Option<Value>,
     text: Vec<u8>,
     children: Vec<i32>,
 }
@@ -1213,6 +1216,15 @@ impl Host {
                 attrs.push(u8::from(effects.clip));
                 mounted.effects = Some(effects);
             }
+            let semantics = node.props.get("semantics").filter(|s| !s.is_null());
+            if semantics != mounted.semantics.as_ref() {
+                let encoded = semantics.map_or_else(|| "{}".to_owned(), Value::to_string);
+                attrs.push(OP_SEMANTICS);
+                put_i32(&mut attrs, tag);
+                put_i32(&mut attrs, encoded.len() as i32);
+                attrs.extend_from_slice(encoded.as_bytes());
+                mounted.semantics = semantics.cloned();
+            }
             if node.kind == Kind::Vector {
                 if node.vector != mounted.text {
                     attrs.push(OP_VECTOR);
@@ -1625,7 +1637,7 @@ mod tests {
                 OP_FRAME => 16,
                 OP_VIEW_STYLE => 20,
                 OP_EFFECTS => 25,
-                OP_TEXT | OP_INPUT | OP_IMAGE | OP_VECTOR => 4 + i32_at(i),
+                OP_TEXT | OP_INPUT | OP_IMAGE | OP_VECTOR | OP_SEMANTICS => 4 + i32_at(i),
                 _ => panic!("unknown op {code}"),
             };
         }
@@ -1979,6 +1991,24 @@ mod tests {
         assert_eq!(frames[1], Some([10.0, 14.0, 280.0, 30.0]));
         assert_eq!(frames[2], Some([10.0, 44.0, 280.0, 40.0]));
         assert_eq!(frames[3], None);
+    }
+
+    #[test]
+    fn semantics_are_sent_when_js_sends_them_and_when_they_change() {
+        let mut host = Host::default();
+        let (first, _) = commit(
+            &mut host,
+            r#"[["c",1,"RCTView",{}],["c",3,"RCTView",{"semantics":{"role":"button","press":true}}],
+                ["k",1,[3]],["r",1]]"#,
+        );
+        let sent = |ops: &[u8]| codes(ops).iter().filter(|c| **c == OP_SEMANTICS).count();
+        assert_eq!(sent(&first), 1);
+        let said = br#"{"press":true,"role":"button"}"#;
+        assert!(first.windows(said.len()).any(|w| w == said));
+        let (same, _) = commit(&mut host, r#"[["u",3,{"height":50}]]"#);
+        assert_eq!(sent(&same), 0);
+        let (none, _) = commit(&mut host, r#"[["u",3,{"semantics":null}]]"#);
+        assert_eq!(codes(&none), vec![OP_SEMANTICS]);
     }
 
     #[test]

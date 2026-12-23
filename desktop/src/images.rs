@@ -64,6 +64,8 @@ pub struct Props {
     fit: Fit,
     pub smooth: bool,
     view_box: Option<ViewBox>,
+    /// What a screen reader says.
+    pub alt: String,
 }
 
 impl Props {
@@ -92,6 +94,7 @@ impl Props {
             },
             smooth: text("rendering") != "pixelated",
             view_box,
+            alt: text("alt").to_owned(),
         }
     }
 

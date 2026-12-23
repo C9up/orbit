@@ -40,6 +40,25 @@ pub fn argb(color: u32) -> Ink {
     color.to_be_bytes()
 }
 
+/// The text of encoded runs, without its styles.
+pub fn plain(encoded: &[u8]) -> String {
+    let mut text = String::new();
+    let mut read = || {
+        let mut r = Reader::new(encoded);
+        r.u8()?;
+        r.f32()?;
+        for _ in 0..r.i32()? {
+            r.i32()?;
+            r.f32()?;
+            r.i32()?;
+            text.push_str(r.str()?);
+        }
+        Some(())
+    };
+    read();
+    text
+}
+
 /// Lay out encoded runs no wider than `max_width`, nor narrower than the
 /// widest word (CSS min-content). Without a `max_width`, on natural lines.
 /// None for a malformed encoding.

@@ -69,6 +69,7 @@ import {
 	type Style,
 } from "./node.js";
 import { report, setErrorListener } from "./report.js";
+import { bindSemantics } from "./semantics.js";
 import { Stack } from "./stack.js";
 import {
 	type Computed,
@@ -1166,6 +1167,21 @@ function withEvents(node: NativeNode, attrs: Attrs): NativeNode {
 	return node;
 }
 
+function withSemantics(
+	node: NativeNode,
+	el: TElement,
+	attrs: Attrs,
+): NativeNode {
+	bindSemantics(
+		node,
+		el.tag,
+		attrs.gestures.has("@click"),
+		attrs.attributes.keys(),
+		(name) => attributeOf(attrs, name),
+	);
+	return node;
+}
+
 function withMotion(node: NativeNode, attrs: Attrs): NativeNode {
 	const { motion } = attrs;
 	if (motion) afterCommit(() => bindMotion(node.tag, motion));
@@ -1207,7 +1223,7 @@ function scrollElement(
 	node.props = flatten(bindStyle(node, () => split(s.computed()).outer));
 	const { scrollY } = attrs;
 	if (scrollY) afterCommit(() => bindScrollY(node.tag, scrollY));
-	return withMotion(node, attrs);
+	return withMotion(withSemantics(node, el, attrs), attrs);
 }
 
 // On the web a scrolling element's padding, gap and flow lay out its content;
@@ -1360,7 +1376,7 @@ function inputElement(
 			call(raw.get("@keydown"), fieldEvent("keydown", value, "Enter"));
 		}
 	};
-	return withMotion(node, attrs);
+	return withMotion(withSemantics(node, el, attrs), attrs);
 }
 
 // ─── Images ──────────────────────────────────────────────────────
@@ -1481,6 +1497,7 @@ function imgElement(
 			node.setProps({ src: source(next) });
 		});
 	}
+	withSemantics(node, el, attrs);
 	return withMotion(withEvents(node, attrs), attrs);
 }
 
@@ -1666,6 +1683,7 @@ function svgElement(
 		}
 	});
 	node.props = { ...flatten({ ...sized, ...box }), vector: initial };
+	withSemantics(node, el, attrs);
 	return withMotion(withEvents(node, attrs), attrs);
 }
 
@@ -1702,7 +1720,7 @@ function element(
 				);
 			}),
 		);
-		return withEvents(node, attrs);
+		return withEvents(withSemantics(node, el, attrs), attrs);
 	}
 	// What the element is (a scroll view, a flex container) is read once.
 	const first = untrack(s.computed);
@@ -1713,6 +1731,7 @@ function element(
 		viewChildren(el.children, values, childCtx(s, ctx, own), first.flex),
 	);
 	node.props = flatten(bindStyle(node, () => boxOf(s.computed(), ctx)));
+	withSemantics(node, el, attrs);
 	return withMotion(withEvents(node, attrs), attrs);
 }
 

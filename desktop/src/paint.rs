@@ -22,6 +22,7 @@ const fn is_clear(argb: u32) -> bool {
 /// How dark a pressed view gets: the ripple's stand-in.
 const PRESSED: Color = Color::from_rgba8(0, 0, 0, 24);
 const SELECTION: Color = Color::from_rgba8(59, 130, 246, 90);
+const RING: Color = Color::from_rgb8(37, 99, 235);
 const THUMB: Color = Color::from_rgba8(120, 120, 120, 140);
 const THUMB_WIDTH: f64 = 6.0;
 
@@ -43,6 +44,9 @@ fn paint_view(scene: &mut Scene, canvas: &mut Canvas, tag: i32, parent: Affine, 
     };
     let focus = (scene.focus == Some(tag)).then_some(scene.caret);
     paint_taken(scene, canvas, tag, &mut view, focus, parent, visible);
+    if focus.is_some() && scene.ring {
+        paint_ring(canvas, &view, parent);
+    }
     scene.views.insert(tag, view);
 }
 
@@ -224,6 +228,20 @@ fn paint_shadow(canvas: &mut Canvas, view: &View, at: Affine, shape: RoundedRect
         );
     }
     canvas.pop_layer();
+}
+
+/// Around what has the keyboard: blue, with white on both sides of it so that
+/// it shows on any colour.
+fn paint_ring(canvas: &mut Canvas, view: &View, parent: Affine) {
+    let [x, y, w, h] = view.frame.map(f64::from);
+    let (dx, dy) = view.animated.translate;
+    let at = parent * Affine::translate((x + f64::from(dx), y + f64::from(dy)));
+    let around = |gap: f64| {
+        let radius = f64::from(view.look.radius).min(w.min(h) / 2.0) + gap;
+        Rect::new(-gap, -gap, w + gap, h + gap).to_rounded_rect(radius)
+    };
+    canvas.stroke(&Stroke::new(4.0), at, Color::WHITE, None, &around(2.0));
+    canvas.stroke(&Stroke::new(2.0), at, RING, None, &around(2.0));
 }
 
 /// `focus`: it has the keyboard, and whether its caret shows now.

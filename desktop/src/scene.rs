@@ -8,6 +8,7 @@ use parley::Layout;
 use vello::kurbo::{BezPath, Cap, Join, Point};
 use vello::peniko::Fill;
 
+use crate::access::Says;
 use crate::field::Field;
 use crate::images::{Images, Props};
 use crate::text::{self, Ink};
@@ -125,9 +126,14 @@ pub struct View {
     pub field: Option<Box<Field>>,
     /// A `Kind::Image`'s source, and how it is shown.
     pub image: Option<Box<Props>>,
+    /// What it is, for the keyboard and for a screen reader.
+    pub says: Option<Box<Says>>,
     /// A scroll view's offset, and where a wheel notch is taking it.
     pub scroll: f32,
     pub scroll_target: f32,
+    /// Asked to go to its end: for how many more seconds it follows it, once
+    /// there. A list learns its height as its rows are laid out.
+    to_end: f32,
     encoded: Vec<u8>,
     /// Laid out when first drawn: a text never shown costs its measure alone.
     laid: Option<Layout<Ink>>,
@@ -149,8 +155,10 @@ impl View {
             pressed: false,
             field: (kind == Kind::Input).then(Box::default),
             image: None,
+            says: None,
             scroll: 0.0,
             scroll_target: 0.0,
+            to_end: 0.0,
             encoded: Vec::new(),
             laid: None,
         }
@@ -163,6 +171,11 @@ impl View {
         self.laid.as_ref()
     }
 
+    /// A text's content.
+    pub fn plain(&self) -> String {
+        text::plain(&self.encoded)
+    }
+
     fn set_text(&mut self, encoded: Vec<u8>) {
         self.encoded = encoded;
         self.laid = None;
@@ -173,8 +186,10 @@ impl View {
 pub struct Scene {
     pub views: HashMap<i32, View>,
     pub root: Option<i32>,
-    /// The field that has the keyboard.
+    /// The field, or what can be pressed, that has the keyboard.
     pub focus: Option<i32>,
+    /// It got it from the keyboard: a ring shows where it is.
+    pub ring: bool,
     /// Whether its caret shows now, as it blinks.
     pub caret: bool,
     pub images: Images,
@@ -191,6 +206,8 @@ pub struct BadOps;
 const SCROLL_DONE: f32 = 0.4;
 /// The time constant of a wheel notch's glide, in seconds.
 const SCROLL_GLIDE: f32 = 0.055;
+/// How long the end is followed once reached, in seconds.
+const END_FOLLOWED: f32 = 0.3;
 
 impl Scene {
     pub fn apply(&mut self, ops: &[u8]) -> Result<(), BadOps> {
@@ -285,6 +302,10 @@ impl Scene {
                 let drawing = read_drawing(r.blob()?)?;
                 self.views.get_mut(&tag)?.drawing = drawing;
             }
+            12 => {
+                let said = serde_json::from_slice(r.blob()?).ok()?;
+                self.views.get_mut(&tag)?.says = Some(Box::new(Says::read(&said)));
+            }
             _ => return None,
         }
         Some(())
@@ -331,27 +352,112 @@ impl Scene {
         Some(origin)
     }
 
-    /// The fields Tab goes through, in the tree's order.
-    pub fn fields(&self) -> Vec<i32> {
-        fn walk(scene: &Scene, at: i32, out: &mut Vec<i32>) {
-            let Some(view) = scene.views.get(&at) else {
-                return;
-            };
-            if !view.animated.visible {
-                return;
-            }
-            if view.field.as_ref().is_some_and(|field| field.editable) {
-                out.push(at);
-            }
-            for child in &view.children {
-                walk(scene, *child, out);
-            }
+    /// Whether the keyboard can go to this view, wherever it is.
+    pub fn focusable(&self, tag: i32) -> bool {
+        let Some(view) = self.views.get(&tag) else {
+            return false;
+        };
+        let says = view.says.as_deref();
+        if says.is_some_and(|says| says.disabled) {
+            return false;
         }
+        match &view.field {
+            Some(field) => field.editable,
+            None => says.is_some_and(|says| says.press || says.tabindex.is_some()),
+        }
+    }
+
+    /// Calls `each` on the shown views from `at` down, in the tree's order.
+    fn shown(&self, at: i32, each: &mut impl FnMut(i32, &View)) {
+        let Some(view) = self.views.get(&at) else {
+            return;
+        };
+        if !view.animated.visible || view.says.as_ref().is_some_and(|says| says.hidden) {
+            return;
+        }
+        each(at, view);
+        for child in &view.children {
+            self.shown(*child, each);
+        }
+    }
+
+    /// What Tab goes through, in the tree's order: all the window holds, or
+    /// what the last modal opened does.
+    pub fn focusables(&self) -> Vec<i32> {
+        let Some(root) = self.root else {
+            return Vec::new();
+        };
+        let mut from = root;
+        self.shown(root, &mut |tag, view| {
+            if view.says.as_ref().is_some_and(|says| says.modal) {
+                from = tag;
+            }
+        });
         let mut out = Vec::new();
-        if let Some(root) = self.root {
-            walk(self, root, &mut out);
-        }
+        self.shown(from, &mut |tag, view| {
+            let skipped = view
+                .says
+                .as_ref()
+                .is_some_and(|says| says.tabindex.is_some_and(|index| index < 0));
+            // `hidden` lays a view out in no space.
+            let laid_out = view.frame[2] > 0.0 && view.frame[3] > 0.0;
+            if !skipped && laid_out && self.focusable(tag) {
+                out.push(tag);
+            }
+        });
         out
+    }
+
+    /// Whether the keyboard can go to something in this view.
+    pub fn holds_focusable(&self, tag: i32) -> bool {
+        let mut holds = false;
+        self.shown(tag, &mut |at, _| holds |= at != tag && self.focusable(at));
+        holds
+    }
+
+    /// What a click at (x, y) gives the keyboard to.
+    pub fn focusable_at(&self, x: f32, y: f32) -> Option<i32> {
+        let path = self.path_at(x, y);
+        path.into_iter().rev().find(|tag| self.focusable(*tag))
+    }
+
+    /// Whether something disabled is under (x, y): it takes no press.
+    pub fn disabled_at(&self, x: f32, y: f32) -> bool {
+        self.path_at(x, y).iter().any(|tag| {
+            let says = self.views.get(tag).and_then(|view| view.says.as_ref());
+            says.is_some_and(|says| says.disabled)
+        })
+    }
+
+    /// The scroll view the keyboard moves: the one around the focus, or the
+    /// largest shown.
+    pub fn scroll_view(&self) -> Option<i32> {
+        let scrolls = |tag: &i32| {
+            let kind = self.views.get(tag).map(|view| view.kind);
+            kind == Some(Kind::Scroll) && self.scroll_range(*tag) > 0.0
+        };
+        let around = self.focus.and_then(|focus| self.path_to(focus));
+        if let Some(tag) = around.and_then(|path| path.into_iter().rev().find(scrolls)) {
+            return Some(tag);
+        }
+        let mut largest = (0.0, None);
+        self.shown(self.root?, &mut |tag, view| {
+            let area = view.frame[2] * view.frame[3];
+            if area > largest.0 && scrolls(&tag) {
+                largest = (area, Some(tag));
+            }
+        });
+        largest.1
+    }
+
+    /// Glide by `pages` of its height and `by` dp.
+    pub fn glide_by(&mut self, tag: i32, pages: f32, by: f32) {
+        let range = self.scroll_range(tag);
+        if let Some(view) = self.views.get_mut(&tag) {
+            view.to_end = if by == f32::MAX { END_FOLLOWED } else { 0.0 };
+            let by = by + pages * view.frame[3];
+            view.scroll_target = (view.scroll_target + by).clamp(0.0, range);
+        }
     }
 
     /// Scroll what `tag` is in so that it shows.
@@ -452,6 +558,7 @@ impl Scene {
                 continue;
             }
             view.scroll_target = target;
+            view.to_end = 0.0;
             if !smooth {
                 view.scroll = target;
             }
@@ -463,9 +570,17 @@ impl Scene {
     pub fn glide(&mut self, dt: f32) -> bool {
         let mut moving = false;
         for tag in &self.scrolls {
+            let range = self.scroll_range(*tag);
             let Some(view) = self.views.get_mut(tag) else {
                 continue;
             };
+            if view.to_end > 0.0 {
+                view.scroll_target = range;
+                if view.scroll == range {
+                    view.to_end -= dt;
+                }
+                moving = true;
+            }
             let left = view.scroll_target - view.scroll;
             if left.abs() <= SCROLL_DONE {
                 view.scroll = view.scroll_target;
@@ -652,6 +767,27 @@ mod tests {
     }
 
     #[test]
+    fn the_end_is_followed_while_it_moves_away() {
+        let (mut host, mut scene) = page();
+        assert_eq!(scene.scroll_view(), Some(3));
+        scene.glide_by(3, 0.0, f32::MAX);
+        for _ in 0..10 {
+            scene.glide(1.0 / 60.0);
+        }
+        commit(&mut host, &mut scene, r#"[["u",5,{"height":3000}]]"#);
+        let mut frames = 0;
+        while scene.glide(1.0 / 60.0) {
+            frames += 1;
+            assert!(frames < 240);
+        }
+        assert_eq!(scene.offsets(), [(3, 2800.0)]);
+        // Then what is added below stays below.
+        commit(&mut host, &mut scene, r#"[["u",5,{"height":4000}]]"#);
+        assert!(!scene.glide(1.0 / 60.0));
+        assert_eq!(scene.offsets(), [(3, 2800.0)]);
+    }
+
+    #[test]
     fn content_that_shrinks_pulls_the_offset_back() {
         let (mut host, mut scene) = page();
         scene.scroll_by(3, 0.0, true);
@@ -690,7 +826,7 @@ mod tests {
     #[test]
     fn a_field_out_of_sight_is_scrolled_to() {
         let (_, mut scene) = form();
-        assert_eq!(scene.fields(), [4, 6]);
+        assert_eq!(scene.focusables(), [4, 6]);
         assert_eq!(scene.origin_of(6), Some((0.0, 1090.0)));
         scene.reveal(6);
         // At the bottom of the 800 dp window, and no further.

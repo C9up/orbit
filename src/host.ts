@@ -7,6 +7,8 @@ import { useNativeMotion } from "./motion.js";
  * Structural on purpose: orbit's core imports nothing from React Native.
  */
 export interface OrbitHost {
+	/** It wants each node's `semantics` prop (see `semantics.ts`): a desktop. */
+	readonly semantics?: boolean;
 	/** The root's size in dp. */
 	setViewport(width: number, height: number): void;
 	/** Apply a JSON batch of tree operations; returns the host's JSON report. */
