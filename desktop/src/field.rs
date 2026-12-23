@@ -6,6 +6,8 @@
 //! parley's editor holds the text, the selection and the IME's composition.
 //! A password's editor holds dots alone, and `secret` what they stand for.
 
+use std::ops::Range;
+
 use parley::editing::PlainEditorDriver;
 use parley::{
     Alignment, BoundingBox, FontFamily, FontStyle, FontWeight, GenericFamily, Layout, PlainEditor,
@@ -593,6 +595,83 @@ impl Field {
         ]
     }
 
+    /// The placeholder.
+    pub fn hint(&self) -> String {
+        text::plain(&self.placeholder)
+    }
+
+    /// The selection's anchor and focus, in bytes of the shown text.
+    pub fn selection(&self) -> (usize, usize) {
+        let selection = self.editor.raw_selection();
+        (selection.anchor().index(), selection.focus().index())
+    }
+
+    /// Selects from a byte of the shown text to another.
+    pub fn select(&mut self, anchor: usize, focus: usize) {
+        self.settle();
+        let text = self.editor.raw_text();
+        if text.is_char_boundary(anchor) && text.is_char_boundary(focus) {
+            self.go(|d| {
+                d.move_to_byte(anchor);
+                d.extend_selection_to_byte(focus);
+            });
+        }
+    }
+
+    /// The shown text line by line, after `arrange`: one at least.
+    pub fn lines(&self) -> Vec<Line> {
+        let text = self.editor.raw_text();
+        let (left, top) = self.origin();
+        let mut out: Vec<Line> = Vec::new();
+        if let Some(layout) = self.editor.try_layout() {
+            for line in layout.lines() {
+                let metrics = line.metrics();
+                let mut clusters: Vec<_> = line
+                    .runs()
+                    .flat_map(|run| run.clusters().collect::<Vec<_>>())
+                    .map(|c| {
+                        (
+                            c.text_range(),
+                            c.advance(),
+                            c.is_word_boundary(),
+                            c.is_rtl(),
+                        )
+                    })
+                    .collect();
+                let rtl = clusters.iter().any(|(_, _, _, rtl)| *rtl);
+                clusters.sort_by_key(|(range, ..)| range.start);
+                let mut described = Line::new(line.text_range(), text);
+                let (mut at, mut x) = (described.range.start, 0.0);
+                for (range, advance, word, _) in clusters {
+                    // What has no glyph, as a line break, is a character too.
+                    described.push(&text[at..range.start.max(at)], x);
+                    if range.start < at || range.is_empty() {
+                        continue;
+                    }
+                    let blank = text[range.clone()].trim().is_empty();
+                    described.character(range.len(), x, advance, word && !blank);
+                    at = range.end;
+                    x += advance;
+                }
+                described.push(&text[at..described.range.end.max(at)], x);
+                if rtl {
+                    described.places = None;
+                }
+                described.area = [
+                    left + metrics.offset,
+                    top + metrics.block_min_coord,
+                    x,
+                    metrics.block_max_coord - metrics.block_min_coord,
+                ];
+                out.push(described);
+            }
+        }
+        if out.is_empty() {
+            out.push(Line::new(0..0, ""));
+        }
+        out
+    }
+
     /// What to draw, after `arrange`.
     pub fn picture(&mut self) -> Picture<'_> {
         let clip = self.content();
@@ -637,6 +716,69 @@ impl Field {
                 .collect(),
             caret: self.editor.cursor_geometry(CARET_WIDTH),
         }
+    }
+}
+
+/// A line of text as a screen reader follows it.
+pub struct Line {
+    /// In the shown text.
+    pub range: Range<usize>,
+    pub text: String,
+    /// Of each character, in bytes.
+    pub lengths: Vec<u8>,
+    /// The characters that start a word. accesskit counts to 255: past that a
+    /// line has no more words.
+    pub words: Vec<u8>,
+    /// Where each character is, and its width; not for right-to-left text.
+    pub places: Option<(Vec<f32>, Vec<f32>)>,
+    /// x, y, width, height in the view.
+    pub area: [f32; 4],
+}
+
+impl Line {
+    fn new(range: Range<usize>, text: &str) -> Line {
+        Line {
+            text: text[range.clone()].to_owned(),
+            range,
+            lengths: Vec::new(),
+            words: Vec::new(),
+            places: Some((Vec::new(), Vec::new())),
+            area: [0.0; 4],
+        }
+    }
+
+    fn character(&mut self, len: usize, x: f32, width: f32, word: bool) {
+        if let (true, Ok(index)) = (word, u8::try_from(self.lengths.len())) {
+            self.words.push(index);
+        }
+        self.lengths.push(u8::try_from(len).unwrap_or(u8::MAX));
+        if let Some((positions, widths)) = &mut self.places {
+            positions.push(x);
+            widths.push(width);
+        }
+    }
+
+    /// Characters without a glyph.
+    fn push(&mut self, text: &str, x: f32) {
+        for c in text.chars() {
+            self.character(c.len_utf8(), x, 0.0, false);
+        }
+    }
+
+    /// The character at a byte of the shown text.
+    pub fn character_at(&self, byte: usize) -> usize {
+        let mut at = self.range.start;
+        let before = self.lengths.iter().take_while(|len| {
+            at += usize::from(**len);
+            at <= byte
+        });
+        before.count()
+    }
+
+    /// And back.
+    pub fn byte_at(&self, character: usize) -> usize {
+        let before = self.lengths.iter().take(character);
+        self.range.start + before.map(|len| usize::from(*len)).sum::<usize>()
     }
 }
 

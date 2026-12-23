@@ -1,0 +1,470 @@
+//! What the system's screen reader is told, through accesskit: the mounted
+//! views as a tree of roles, names and states. Built only while one listens.
+//!
+//! `Says` is what src/semantics.ts sends with a node. A view that says nothing
+//! is not in the tree: what it holds is its parent's.
+
+use std::collections::HashMap;
+
+use accesskit::{
+    Action, Affine, Live, Node, NodeId, Rect, Role, TextPosition, TextSelection, Toggled, TreeId,
+    TreeInfo, TreeUpdate,
+};
+use serde_json::Value;
+
+use crate::scene::{Kind, Scene, View};
+
+#[derive(Clone, Default, PartialEq, Debug)]
+pub struct Says {
+    role: String,
+    level: usize,
+    /// It can be pressed.
+    pub press: bool,
+    pub disabled: bool,
+    pub hidden: bool,
+    pub modal: bool,
+    pub tabindex: Option<i64>,
+    label: String,
+    id: String,
+    labelled_by: String,
+    described_by: String,
+    names: String,
+    checked: Option<Toggled>,
+    expanded: Option<bool>,
+    selected: Option<bool>,
+    value: Option<[f64; 3]>,
+    live: Option<Live>,
+}
+
+impl Says {
+    pub fn read(said: &Value) -> Says {
+        let text = |key: &str| said[key].as_str().unwrap_or("").to_owned();
+        let flag = |key: &str| said[key].as_bool().unwrap_or(false);
+        let number = |at: usize| said["value"][at].as_f64();
+        Says {
+            role: text("role"),
+            level: said["level"].as_u64().unwrap_or(0) as usize,
+            press: flag("press"),
+            disabled: flag("disabled"),
+            hidden: flag("hidden"),
+            modal: flag("modal"),
+            tabindex: said["tabindex"].as_i64(),
+            label: text("label"),
+            id: text("id"),
+            labelled_by: text("labelledby"),
+            described_by: text("describedby"),
+            names: text("for"),
+            checked: match said["checked"].as_str() {
+                Some("true") => Some(Toggled::True),
+                Some("false") => Some(Toggled::False),
+                Some("mixed") => Some(Toggled::Mixed),
+                _ => None,
+            },
+            expanded: said["expanded"].as_bool(),
+            selected: said["selected"].as_bool(),
+            value: number(0).and_then(|now| Some([now, number(1)?, number(2)?])),
+            live: match said["live"].as_str() {
+                Some("polite") => Some(Live::Polite),
+                Some("assertive") => Some(Live::Assertive),
+                _ => None,
+            },
+        }
+    }
+
+    /// ARIA's roles that a view may have, as accesskit names them.
+    fn role(&self) -> Option<Role> {
+        Some(match self.role.as_str() {
+            "alert" => Role::Alert,
+            "alertdialog" => Role::AlertDialog,
+            "article" => Role::Article,
+            "banner" => Role::Banner,
+            "button" => Role::Button,
+            "checkbox" => Role::CheckBox,
+            "combobox" => Role::ComboBox,
+            "complementary" => Role::Complementary,
+            "contentinfo" => Role::ContentInfo,
+            "dialog" => Role::Dialog,
+            "figure" => Role::Figure,
+            "form" => Role::Form,
+            "group" => Role::Group,
+            "heading" => Role::Heading,
+            "img" | "image" => Role::Image,
+            "link" => Role::Link,
+            "list" => Role::List,
+            "listbox" => Role::ListBox,
+            "listitem" => Role::ListItem,
+            "log" => Role::Log,
+            "main" => Role::Main,
+            "menu" => Role::Menu,
+            "menubar" => Role::MenuBar,
+            "menuitem" => Role::MenuItem,
+            "menuitemcheckbox" => Role::MenuItemCheckBox,
+            "menuitemradio" => Role::MenuItemRadio,
+            "navigation" => Role::Navigation,
+            "option" => Role::ListBoxOption,
+            "progressbar" => Role::ProgressIndicator,
+            "radio" => Role::RadioButton,
+            "radiogroup" => Role::RadioGroup,
+            "region" => Role::Region,
+            "search" => Role::Search,
+            "separator" => Role::Splitter,
+            "slider" => Role::Slider,
+            "status" => Role::Status,
+            "switch" => Role::Switch,
+            "tab" => Role::Tab,
+            "table" => Role::Table,
+            "row" => Role::Row,
+            "cell" => Role::Cell,
+            "columnheader" => Role::ColumnHeader,
+            "rowheader" => Role::RowHeader,
+            "tablist" => Role::TabList,
+            "tabpanel" => Role::TabPanel,
+            "toolbar" => Role::Toolbar,
+            "tooltip" => Role::Tooltip,
+            _ => return None,
+        })
+    }
+}
+
+/// Named by what they hold, which is then not read a second time.
+const fn named_by_content(role: Role) -> bool {
+    matches!(
+        role,
+        Role::Button
+            | Role::CheckBox
+            | Role::Heading
+            | Role::Link
+            | Role::ListBoxOption
+            | Role::MenuItem
+            | Role::MenuItemCheckBox
+            | Role::MenuItemRadio
+            | Role::RadioButton
+            | Role::Switch
+            | Role::Tab
+            | Role::Tooltip
+    )
+}
+
+const WINDOW: NodeId = NodeId(0);
+
+const fn node_of(tag: i32) -> NodeId {
+    NodeId(tag as u32 as u64)
+}
+
+/// A line of a field's text.
+const fn line_of(tag: i32, line: usize) -> NodeId {
+    NodeId(((line as u64 + 1) << 32) | tag as u32 as u64)
+}
+
+/// The view a node is, or is a line of; and which line.
+pub fn view_of(node: NodeId) -> Option<(i32, Option<usize>)> {
+    let tag = node.0 as u32 as i32;
+    let line = (node.0 >> 32).checked_sub(1).map(|line| line as usize);
+    (tag != 0).then_some((tag, line))
+}
+
+/// What a view and those it holds say, in reading order.
+fn text_in(scene: &Scene, tag: i32, out: &mut Vec<String>) {
+    let Some(view) = scene.views.get(&tag) else {
+        return;
+    };
+    let says = view.says.as_deref();
+    if !view.animated.visible || says.is_some_and(|says| says.hidden) {
+        return;
+    }
+    if let Some(says) = says.filter(|says| !says.label.is_empty()) {
+        return out.push(says.label.clone());
+    }
+    let own = match view.kind {
+        Kind::Text => view.plain(),
+        Kind::Image => view
+            .image
+            .as_ref()
+            .map_or_else(String::new, |i| i.alt.clone()),
+        _ => String::new(),
+    };
+    if !own.is_empty() {
+        out.push(own);
+    }
+    for child in &view.children {
+        text_in(scene, *child, out);
+    }
+}
+
+fn content(scene: &Scene, tag: i32) -> String {
+    let mut out = Vec::new();
+    text_in(scene, tag, &mut out);
+    out.join(" ")
+}
+
+struct Builder<'a> {
+    scene: &'a mut Scene,
+    ids: HashMap<String, i32>,
+    /// `<label for>`: the label of each id.
+    labels: HashMap<String, i32>,
+    nodes: Vec<(NodeId, Node)>,
+    /// The focused view was met.
+    focused: bool,
+}
+
+impl Builder<'_> {
+    /// The text of the elements an `aria-labelledby` lists.
+    fn named(&self, ids: &str) -> String {
+        let texts = ids
+            .split_whitespace()
+            .filter_map(|id| self.ids.get(id))
+            .map(|tag| content(self.scene, *tag));
+        texts.collect::<Vec<_>>().join(" ")
+    }
+
+    /// Nodes for `tag` and what it holds, those directly under its parent in
+    /// `out`. `x`, `y`: where its parent's content starts, in dp.
+    fn add(&mut self, tag: i32, x: f64, y: f64, out: &mut Vec<NodeId>) {
+        let Some(view) = self.scene.views.get(&tag) else {
+            return;
+        };
+        let says = view.says.as_deref().cloned();
+        let none = Says::default();
+        let said = says.as_ref().unwrap_or(&none);
+        if !view.animated.visible || said.hidden {
+            return;
+        }
+        let [left, top, w, h] = view.frame.map(f64::from);
+        let (dx, dy) = view.animated.translate;
+        let (x, y) = (x + left + f64::from(dx), y + top + f64::from(dy));
+        let (kind, scroll) = (view.kind, f64::from(view.scroll));
+        let children = view.children.clone();
+
+        let Some(role) = role_of(view, said) else {
+            for child in children {
+                self.add(child, x, y - scroll, out);
+            }
+            return;
+        };
+        let mut node = Node::new(role);
+        node.set_bounds(Rect::new(x, y, x + w, y + h));
+        let label = if !said.labelled_by.is_empty() {
+            self.named(&said.labelled_by)
+        } else if !said.label.is_empty() {
+            said.label.clone()
+        } else if let Some(label) = self.labels.get(&said.id).filter(|_| !said.id.is_empty()) {
+            content(self.scene, *label)
+        } else if named_by_content(role) || matches!(role, Role::Image) {
+            content(self.scene, tag)
+        } else {
+            String::new()
+        };
+        describe(&mut node, said);
+        if !said.described_by.is_empty() {
+            node.set_description(self.named(&said.described_by));
+        }
+        if self.scene.focusable(tag) {
+            node.add_action(Action::Focus);
+            node.add_action(Action::ScrollIntoView);
+        }
+
+        let mut inside = Vec::new();
+        match kind {
+            Kind::Text if role == Role::Label => node.set_value(content(self.scene, tag)),
+            Kind::Input => inside = self.field(&mut node, tag, x, y),
+            Kind::Scroll => {
+                let range = f64::from(self.scene.scroll_range(tag));
+                node.set_scroll_y(scroll);
+                node.set_scroll_y_min(0.0);
+                node.set_scroll_y_max(range);
+                node.set_clips_children();
+                if scroll < range {
+                    node.add_action(Action::ScrollDown);
+                }
+                if scroll > 0.0 {
+                    node.add_action(Action::ScrollUp);
+                }
+            }
+            _ => {}
+        }
+        // What named it is not read again; what can be reached in it is.
+        if !named_by_content(role) || self.scene.holds_focusable(tag) {
+            for child in children {
+                self.add(child, x, y - scroll, &mut inside);
+            }
+        }
+        if !label.is_empty() {
+            node.set_label(label);
+        }
+        node.set_children(inside);
+        self.focused |= self.scene.focus == Some(tag);
+        out.push(node_of(tag));
+        self.nodes.push((node_of(tag), node));
+    }
+
+    /// A field's text: a run per line, and the selection in them.
+    fn field(&mut self, node: &mut Node, tag: i32, x: f64, y: f64) -> Vec<NodeId> {
+        let Some(view) = self.scene.views.get_mut(&tag) else {
+            return Vec::new();
+        };
+        let [_, _, w, h] = view.frame;
+        let Some(field) = view.field.as_deref_mut() else {
+            return Vec::new();
+        };
+        field.arrange(w, h);
+        let hint = field.hint();
+        if !hint.is_empty() {
+            node.set_placeholder(hint);
+        }
+        if field.editable {
+            node.add_action(Action::SetValue);
+            node.add_action(Action::ReplaceSelectedText);
+            node.add_action(Action::SetTextSelection);
+        } else {
+            node.set_disabled();
+        }
+        let lines = field.lines();
+        let at = |byte: usize| {
+            let line = lines
+                .iter()
+                .position(|line| byte < line.range.end)
+                .unwrap_or(lines.len() - 1);
+            TextPosition {
+                node: line_of(tag, line),
+                character_index: lines[line].character_at(byte),
+            }
+        };
+        let (anchor, focus) = field.selection();
+        node.set_text_selection(TextSelection {
+            anchor: at(anchor),
+            focus: at(focus),
+        });
+        let mut ids = Vec::new();
+        for (index, line) in lines.iter().enumerate() {
+            let mut run = Node::new(Role::TextRun);
+            let [left, top, width, height] = line.area.map(f64::from);
+            run.set_bounds(Rect::new(
+                x + left,
+                y + top,
+                x + left + width,
+                y + top + height,
+            ));
+            run.set_value(line.text.clone());
+            run.set_character_lengths(line.lengths.clone());
+            run.set_word_starts(line.words.clone());
+            if let Some((positions, widths)) = &line.places {
+                run.set_text_direction(accesskit::TextDirection::LeftToRight);
+                run.set_character_positions(positions.clone());
+                run.set_character_widths(widths.clone());
+            }
+            let id = line_of(tag, index);
+            ids.push(id);
+            self.nodes.push((id, run));
+        }
+        ids
+    }
+}
+
+/// None for a view nobody needs to know about.
+fn role_of(view: &View, says: &Says) -> Option<Role> {
+    let labelled = !says.label.is_empty() || !says.labelled_by.is_empty();
+    if let Some(field) = &view.field {
+        return Some(if field.is_secret() {
+            Role::PasswordInput
+        } else if field.multiline {
+            Role::MultilineTextInput
+        } else {
+            Role::TextInput
+        });
+    }
+    let own = match view.kind {
+        Kind::Scroll => Role::ScrollView,
+        Kind::Image if labelled || view.image.as_ref().is_some_and(|i| !i.alt.is_empty()) => {
+            Role::Image
+        }
+        Kind::Vector if labelled => Role::Image,
+        Kind::Text => Role::Label,
+        _ if labelled || says.live.is_some() => Role::Group,
+        _ => Role::GenericContainer,
+    };
+    let presentational = matches!(says.role.as_str(), "none" | "presentation");
+    match says.role() {
+        Some(role) => Some(role),
+        None if says.press => Some(Role::Button),
+        None if own == Role::GenericContainer || (presentational && own != Role::Label) => None,
+        None => Some(own),
+    }
+}
+
+fn describe(node: &mut Node, says: &Says) {
+    // Disabled too, when it does nothing: AT-SPI's clients keep what a view
+    // could do when they first met it.
+    if says.press {
+        node.add_action(Action::Click);
+    }
+    if says.disabled {
+        node.set_disabled();
+    }
+    if says.modal {
+        node.set_modal();
+    }
+    if says.level > 0 {
+        node.set_level(says.level);
+    }
+    if let Some(checked) = says.checked {
+        node.set_toggled(checked);
+    }
+    if let Some(expanded) = says.expanded {
+        node.set_expanded(expanded);
+    }
+    if let Some(selected) = says.selected {
+        node.set_selected(selected);
+    }
+    if let Some([now, least, most]) = says.value {
+        node.set_numeric_value(now);
+        node.set_min_numeric_value(least);
+        node.set_max_numeric_value(most);
+    }
+    if let Some(live) = says.live {
+        node.set_live(live);
+    }
+}
+
+/// The whole tree. `scale`: the window's px per dp.
+pub fn tree(scene: &mut Scene, title: &str, scale: f64) -> TreeUpdate {
+    let (mut ids, mut labels) = (HashMap::new(), HashMap::new());
+    for (tag, view) in &scene.views {
+        if let Some(says) = &view.says {
+            for (key, map) in [(&says.id, &mut ids), (&says.names, &mut labels)] {
+                if !key.is_empty() {
+                    map.insert(key.clone(), *tag);
+                }
+            }
+        }
+    }
+    let root = scene.root;
+    let mut builder = Builder {
+        scene,
+        ids,
+        labels,
+        nodes: Vec::new(),
+        focused: false,
+    };
+    let mut children = Vec::new();
+    if let Some(root) = root {
+        builder.add(root, 0.0, 0.0, &mut children);
+    }
+    let focus = builder.scene.focus.filter(|_| builder.focused);
+    let mut window = Node::new(Role::Window);
+    window.set_label(title);
+    window.set_transform(Affine::scale(scale));
+    window.set_children(children);
+    let mut nodes = builder.nodes;
+    nodes.push((WINDOW, window));
+    let mut info = TreeInfo::new(WINDOW);
+    info.toolkit_name = Some("orbit".to_owned());
+    TreeUpdate {
+        nodes,
+        tree: Some(info),
+        tree_id: TreeId::ROOT,
+        focus: focus.map_or(WINDOW, node_of),
+    }
+}
+
+#[cfg(test)]
+mod tests;

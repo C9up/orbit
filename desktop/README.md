@@ -58,6 +58,7 @@ scroll, gestures, animations   <----  mount operations, motion values
   `crypto`, with the system's proxy and trusted certificates.
 - `src/images.rs`: `<img>`, loaded and decoded on threads of their own, at the
   size shown. `src/assets.rs`: the files bundled with the app.
+- `src/access.rs`: what a screen reader is told.
 - `src/files.rs`, `src/sqlite.rs`: files and databases, each on a thread of its
   own (`src/worker.rs`), in the app's folders (`src/folders.rs`).
 - `js/run.ts` is the app's `run()`, `js/files.ts` and `js/sqlite.ts` the API
@@ -102,6 +103,20 @@ Those are in the folder `ORBIT_ASSETS` names when the app is built, or in
 
 A photo is decoded to the size it shows at, large ones one at a time. Images
 that leave the screen stay in a 32 MB cache, then go.
+
+## Keyboard and screen readers
+
+Tab goes through the fields and through everything with a `@click`, Enter and
+Space press, the arrows, Page Up, Page Down, Home and End scroll. A blue ring
+shows where the keyboard is, once it has been used. `tabindex="-1"` skips an
+element, `disabled` turns it off, and an `aria-modal` keeps Tab inside it.
+
+Screen readers are told what the template says, through
+[accesskit](https://accesskit.dev): the tag (`<button>`, `<h1>`, `<li>`…), the
+`role`, `aria-label`, `aria-labelledby`, `aria-describedby`, `<label for>`,
+`alt`, and the states (`aria-checked`, `aria-expanded`, `aria-live`…). A
+`@click` on a `<div>` is told as a button. orbit sends all that to hosts that
+ask for it (`src/semantics.ts`): phones do not yet.
 
 ## Tests
 
@@ -152,8 +167,8 @@ one on screen and is drawn again with more.
 
 ## Not there
 
-- Accessibility (AccessKit), hover. Tab goes through the fields only: buttons
-  do not take the keyboard.
+- Hover. The arrows inside a tab list or a menu: the app cannot listen to keys
+  outside a field.
 - What is typed between Enter and an app's late answer goes when that answer
   sets the field's value. Seen once, on a first launch that was still compiling
   its shaders.
