@@ -16,6 +16,7 @@ mod js;
 mod memory;
 mod modules;
 mod paint;
+mod room;
 mod scene;
 mod sqlite;
 mod text;

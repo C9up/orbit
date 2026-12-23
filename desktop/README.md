@@ -141,10 +141,14 @@ pnpm bench:webview
 A webview always follows the screen's refresh, so compare `frameMs` without
 `--uncapped`. On macOS its processes are found by name: close Safari first.
 
-On one Linux machine without a GPU, the 10,000 messages took 355 MB here and
-376 MB in the webview (3 processes), and showed after 0.4 s and 1.1 s. About
-150 MB of ours is buffers that vello sizes for much larger scenes: with smaller
-ones the same demo took 201 MB, at the same speed.
+On one Linux machine without a GPU, the 10,000 messages took 185 MB here and
+370 MB in the webview (3 processes), and showed after 0.3 to 0.4 s and 1.0 to
+1.4 s.
+
+vello alone would add 170 MB, for buffers as large as its largest test scenes
+need. `vendor/vello` is a copy with one addition, which lets `src/room.rs` size
+them by what the last frames used. A frame that lacks room leaves the previous
+one on screen and is drawn again with more.
 
 ## Not there
 

@@ -24,6 +24,7 @@ use crate::images::{Decoded, Key as ImageKey};
 use crate::js;
 use crate::memory;
 use crate::paint;
+use crate::room::{Outcome, Room};
 use crate::scene::{Kind, Reader, Scene};
 
 /// How far one wheel notch scrolls, in dp (what Chromium does on Linux).
@@ -161,6 +162,9 @@ struct Gpu {
     context: RenderContext,
     surface: RenderSurface<'static>,
     renderer: Renderer,
+    room: Room,
+    /// The target's texture has never been drawn on: it is new, or resized.
+    blank: bool,
 }
 
 /// The system's clipboard, opened when first used and kept: on Linux what was
@@ -302,6 +306,8 @@ impl Gpu {
         context.configure_surface(&surface);
         let device = &context.devices[surface.dev_id];
         let info = device.adapter().get_info();
+        let limits = device.device.limits();
+        let room = Room::new(limits.max_storage_buffer_binding_size);
         let renderer = Renderer::new(
             &device.device,
             RendererOptions {
@@ -315,6 +321,8 @@ impl Gpu {
             context,
             surface,
             renderer,
+            room,
+            blank: true,
         };
         Ok((gpu, format!("{} ({:?})", info.name, info.backend)))
     }
@@ -338,20 +346,42 @@ impl Gpu {
         };
         let waited = ms_since(asked);
         let device = &self.context.devices[self.surface.dev_id];
-        self.renderer
-            .render_to_texture(
-                &device.device,
-                &device.queue,
-                canvas,
-                &self.surface.target_view,
-                &RenderParams {
-                    base_color: WHITE,
-                    width,
-                    height,
-                    antialiasing_method: AaConfig::Area,
-                },
-            )
-            .map_err(|e| e.to_string())?;
+        // What earlier frames needed: known by now, and never waited for.
+        self.room.collect();
+        loop {
+            if self.room.resized() {
+                self.renderer.forget_buffers();
+            }
+            let usage = self
+                .renderer
+                .render_in_room(
+                    &device.device,
+                    &device.queue,
+                    canvas,
+                    &self.surface.target_view,
+                    &RenderParams {
+                        base_color: WHITE,
+                        width,
+                        height,
+                        antialiasing_method: AaConfig::Area,
+                    },
+                    &self.room.sizes(),
+                )
+                .map_err(|e| e.to_string())?;
+            self.room.sent(usage);
+            // A frame that lacked room shows the one before; there must be one.
+            if !self.blank {
+                break;
+            }
+            device
+                .device
+                .poll(wgpu::PollType::wait_indefinitely())
+                .map_err(|e| e.to_string())?;
+            if self.room.collect() != Some(Outcome::Again) {
+                self.blank = false;
+                break;
+            }
+        }
         let target = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
@@ -366,6 +396,16 @@ impl Gpu {
         self.window.pre_present_notify();
         device.queue.present(frame);
         Ok(Some(waited))
+    }
+
+    /// After the last frame for a while: true if it has to be drawn again,
+    /// with the room it lacked.
+    fn settle(&mut self) -> Result<bool, String> {
+        self.context.devices[self.surface.dev_id]
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| e.to_string())?;
+        Ok(self.room.collect() == Some(Outcome::Again))
     }
 }
 
@@ -400,6 +440,7 @@ impl App {
         let Some(gpu) = &mut self.gpu else { return };
         gpu.context
             .resize_surface(&mut gpu.surface, size.width, size.height);
+        gpu.blank = true;
         let size = size.to_logical::<f32>(gpu.window.scale_factor());
         viewport_changed(size.width, size.height);
         self.redraw();
@@ -752,8 +793,14 @@ impl App {
         // A held press is ticked until it is a long press.
         let moving = gliding || animating || self.mouse_down || self.options.bench_frames > 0;
         self.last_frame = moving.then_some(began);
-        if moving {
-            self.redraw();
+        let again = match &mut self.gpu {
+            Some(gpu) if !moving => gpu.settle(),
+            _ => Ok(false),
+        };
+        match again {
+            Ok(again) if moving || again => self.redraw(),
+            Ok(_) => {}
+            Err(failure) => return self.fail(event_loop, failure),
         }
         if self.bench_left == Some(0) {
             self.report.memory = (memory::rss_mb(), memory::pss_mb());
