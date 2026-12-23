@@ -24,8 +24,9 @@ class DesktopHost extends FakeHost {
 		this.cursors.push(name);
 	}
 
-	over(tag: number): void {
-		this.handler?.(tag, "topHover", 0, 0, "");
+	/** The mouse is over `tag`; `moved` unless the view slid under it. */
+	over(tag: number, moved = true): void {
+		this.handler?.(tag, "topHover", 0, 0, moved ? "moved" : "");
 	}
 }
 
@@ -194,5 +195,71 @@ describe("cursor-*", () => {
 		busy(true);
 		host.over(at(30));
 		expect(host.cursors).toEqual(["pointer", "wait", ""]);
+	});
+
+	it("tells an element when the mouse comes and goes, not its insides", () => {
+		const told: string[] = [];
+		const on = (name: string) => () => void told.push(name);
+		const { host, at } = show(
+			html`<div class="w-10" @mouseenter=${on("in a")} @mouseleave=${on("out a")}>
+				<div class="w-20" @mouseenter=${on("in b")} @mouseleave=${on("out b")}></div>
+				<div class="w-30"></div>
+			</div>`,
+			new DesktopHost(),
+		);
+		host.over(at(20));
+		host.over(at(20));
+		host.over(at(30));
+		host.over(0);
+		expect(told).toEqual(["in a", "in b", "out b", "out a"]);
+	});
+
+	it("says whether it is the mouse that moved, or the element", () => {
+		const moved: boolean[] = [];
+		const { host, at } = show(
+			html`<div><div class="w-10" @mouseenter=${(event: { moved: boolean }) => void moved.push(event.moved)}></div></div>`,
+			new DesktopHost(),
+		);
+		host.over(at(10));
+		host.over(0);
+		host.over(at(10), false);
+		expect(moved).toEqual([true, false]);
+	});
+});
+
+describe("translate and fit-content", () => {
+	it("reach the host, and leave with their classes", () => {
+		const rules = [
+			["over", "translate", "calc(100% - 2px) -50%"],
+			["none", "translate", "0px 0px"],
+			["fit", "width", "fit-content"],
+		].map(([name, property, value]) => ({
+			class: name,
+			specificity: 10,
+			declarations: [[property, value]],
+		}));
+		useStyles({ version: 1, properties: {}, inert: [], rules });
+		const classes = signal("over fit");
+		const { host, root } = show(
+			html`<div class=${classes}></div>`,
+			new DesktopHost(),
+		);
+		const props = () => {
+			root.flush();
+			return host
+				.all("RCTView")
+				.map(([, node]) => node.props)
+				.find((p) => "shiftXPercent" in p || p.width === "fit-content");
+		};
+		expect(props()).toMatchObject({
+			shiftX: -2,
+			shiftXPercent: 100,
+			shiftYPercent: -50,
+			width: "fit-content",
+		});
+		classes("none fit");
+		const after = props();
+		expect(after?.shiftX ?? null).toBeNull();
+		expect(after?.shiftXPercent ?? null).toBeNull();
 	});
 });

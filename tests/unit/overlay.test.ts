@@ -6,8 +6,10 @@ import {
 	onPressOutside,
 	overlay,
 	type Place,
+	textOf,
 	useHost,
 	watchBox,
+	windowSize,
 } from "../../src/index.js";
 import { FakeHost } from "./fakeHost.js";
 
@@ -119,5 +121,15 @@ describe("onPressOutside", () => {
 		stop();
 		down(0);
 		expect(heard).toBe(2);
+	});
+});
+
+describe("textOf and windowSize", () => {
+	it("read what an element shows, and the window", () => {
+		const name = signal("Ana");
+		show(html`<div id="greeting">Hello <b>${name}</b></div>`);
+		expect(textOf("greeting").replace(/\s+/g, " ")).toBe("Hello Ana");
+		expect(textOf("none")).toBe("");
+		expect(windowSize()).toEqual(viewport);
 	});
 });

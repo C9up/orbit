@@ -50,6 +50,7 @@ mount(Counter({}), { viewport: Dimensions.get("window") });
 | `input`, `textarea` | the platform's text field (`EditText`): typing never waits for JS |
 | `@input`, `@change`, `@focus`, `@blur`, Enter as `@keydown` | the field's events, `event.target.value` carrying the text |
 | `.value=${() => text()}` | sets the field only when the app changes it, never over what is being typed |
+| `input type="hidden"` | nothing on screen |
 | `field-sizing-content` (+ `max-h-*`) | a `textarea` that grows with its lines, up to its maximum |
 | `img` | an image view, decoded off the UI thread at the size it is shown |
 | `each(items, key, render)` | one row per key: a kept row keeps its views and moves, a new key builds one row, a key that left deletes its row |

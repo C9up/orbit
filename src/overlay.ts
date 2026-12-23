@@ -12,6 +12,7 @@ import type { TemplateResult } from "@c9up/aurora/renderer";
 import { attentionTo, namedNode, onEveryCommit, treeHost } from "./commit.js";
 import { E_ORBIT_NOT_MOUNTED } from "./errors.js";
 import type { NativeNode } from "./node.js";
+import { viewportSize } from "./styles.js";
 
 /** A box in the window, in dp. */
 export interface Box {
@@ -27,6 +28,8 @@ export interface Place {
 	y: number;
 	/** As wide as this, instead of as its content. */
 	width?: number;
+	/** At most this high: what it holds shrinks, and scrolls if it can. */
+	maxHeight?: number;
 }
 
 export interface OverlayOptions {
@@ -88,6 +91,21 @@ function boxesOf(node: NativeNode | null): Box | null {
  */
 export function boxOf(id: string): Box | null {
 	return boxesOf(namedNode(id));
+}
+
+/** The text an element shows, and what it holds; "" when there is none. */
+export function textOf(id: string): string {
+	const read = (node: NativeNode): string =>
+		typeof node.props.text === "string"
+			? node.props.text
+			: node.flatChildren().map(read).join("");
+	const node = namedNode(id);
+	return node ? read(node) : "";
+}
+
+/** The window's size, in dp (reactive). */
+export function windowSize(): { width: number; height: number } {
+	return viewportSize();
 }
 
 /**

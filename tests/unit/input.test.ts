@@ -21,6 +21,16 @@ function field(host: FakeHost) {
 }
 
 describe("text fields", () => {
+	it("shows nothing for a hidden input", () => {
+		const host = setup();
+		mount(
+			html`<div><input type="hidden" name="plan" .value=${"pro"} /></div>`,
+			{ viewport },
+		);
+		expect(host.all("OrbitTextInput")).toEqual([]);
+		expect(host.all("RCTView").at(-1)?.[1].props.display).toBe("none");
+	});
+
 	it("maps an input with its attributes, classes and inherited text style", () => {
 		const host = setup();
 		mount(
