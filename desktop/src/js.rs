@@ -23,6 +23,7 @@ extern "C" {
         payload: *const u8,
         payload_len: usize,
     );
+    fn orbit_js_settle(call: f64, failed: bool, text: *const u8, len: usize);
     fn orbit_js_frame();
     fn orbit_js_runs(bundle: *const u8, len: usize) -> bool;
     fn orbit_js_run(bundle: *const u8, len: usize, width: f32, height: f32);
@@ -86,6 +87,12 @@ pub fn emit(module: i32, event: &str, payload: &str) {
             payload.len(),
         );
     }
+}
+
+/// The answer to a `callAsync`: its value or its error, as JSON.
+fn settle(call: f64, failed: bool, json: &str) {
+    // SAFETY: a live string, copied before it returns.
+    unsafe { orbit_js_settle(call, failed, json.as_ptr(), json.len()) }
 }
 
 pub fn frame() {
@@ -173,6 +180,29 @@ unsafe extern "C" fn desktop_module_call(
     let result = modules::call(module as usize, method as usize, &args);
     // SAFETY: the caller's contract.
     unsafe { out.write(give(result)) };
+}
+
+/// # Safety
+/// `args` must point to `len` readable bytes.
+#[no_mangle]
+unsafe extern "C" fn desktop_module_start(
+    module: i32,
+    method: i32,
+    args: *const u8,
+    len: usize,
+    call: f64,
+) {
+    // SAFETY: the caller's contract.
+    let args = unsafe { read(args, len) };
+    modules::start(
+        module as usize,
+        method as usize,
+        &args,
+        Box::new(move |answer| match answer {
+            Ok(value) => settle(call, false, &value.to_string()),
+            Err(failure) => settle(call, true, &failure.to_string()),
+        }),
+    );
 }
 
 /// `console`: levels 2 and 3 (warn, error) to stderr.

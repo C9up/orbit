@@ -36,6 +36,8 @@ void desktop_log(int32_t level, const uint8_t* text, size_t len);
 // modules.rs. False: the app has no such module.
 bool desktop_module_describe(const uint8_t* name, size_t len, OrbitBuf* out);
 void desktop_module_call(int32_t module, int32_t method, const uint8_t* args, size_t len, OrbitBuf* out);
+// `orbit_js_settle` answers `call`, once.
+void desktop_module_start(int32_t module, int32_t method, const uint8_t* args, size_t len, double call);
 }
 
 namespace {
@@ -66,6 +68,9 @@ struct Host {
   int nesting = 0;
   std::unique_ptr<jsi::Function> handler;
   std::unique_ptr<jsi::Function> emitter;
+  // Who waits for the modules' answers.
+  std::map<double, std::shared_ptr<jsi::Function>> calls;
+  double nextCall = 1;
 };
 
 // Never freed: the process may exit while the JS thread is still running.
@@ -316,8 +321,7 @@ void installHost(jsi::Runtime& rt) {
   rt.global().setProperty(rt, "__orbitHost", out);
 }
 
-// What src/modules.ts finds the app's native modules on. The desktop's have
-// no method that returns a promise.
+// What src/modules.ts finds the app's native modules on.
 void installModules(jsi::Runtime& rt) {
   jsi::Object out(rt);
   method(rt, out, "describe", 1, [](jsi::Runtime& rt, const jsi::Value* a) {
@@ -334,8 +338,12 @@ void installModules(jsi::Runtime& rt) {
     desktop_module_call(i32(a[0]), i32(a[1]), reinterpret_cast<const uint8_t*>(args.data()), args.size(), &result);
     return jsi::Value(jsi::String::createFromUtf8(rt, takeString(result)));
   });
-  method(rt, out, "callAsync", 4, [](jsi::Runtime& rt, const jsi::Value*) -> jsi::Value {
-    throw jsi::JSError(rt, "[orbit] no native method returns a promise on a desktop");
+  method(rt, out, "callAsync", 4, [](jsi::Runtime& rt, const jsi::Value* a) {
+    std::string args = a[2].asString(rt).utf8(rt);
+    double call = host().nextCall++;
+    host().calls.emplace(call, std::make_shared<jsi::Function>(a[3].asObject(rt).asFunction(rt)));
+    desktop_module_start(i32(a[0]), i32(a[1]), reinterpret_cast<const uint8_t*>(args.data()), args.size(), call);
+    return jsi::Value::undefined();
   });
   method(rt, out, "setEmitter", 1, [](jsi::Runtime& rt, const jsi::Value* a) {
     host().emitter = std::make_unique<jsi::Function>(a[0].asObject(rt).asFunction(rt));
@@ -427,6 +435,25 @@ extern "C" void orbit_js_emit(
     if (host().emitter) {
       host().emitter->call(
           rt, jsi::Value(module), jsi::String::createFromUtf8(rt, name), jsi::String::createFromUtf8(rt, json));
+    }
+  });
+}
+
+// Any thread: the answer to a `callAsync`, its value or its error as JSON.
+extern "C" void orbit_js_settle(double call, bool failed, const uint8_t* text, size_t len) {
+  std::string json(reinterpret_cast<const char*>(text), len);
+  post([call, failed, json = std::move(json)](jsi::Runtime& rt) {
+    auto it = host().calls.find(call);
+    if (it == host().calls.end()) {
+      return;
+    }
+    std::shared_ptr<jsi::Function> settle = it->second;
+    host().calls.erase(it);
+    jsi::Value answer = jsi::String::createFromUtf8(rt, json);
+    if (failed) {
+      settle->call(rt, answer, jsi::Value::null());
+    } else {
+      settle->call(rt, jsi::Value::null(), answer);
     }
   });
 }

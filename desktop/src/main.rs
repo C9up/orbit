@@ -8,15 +8,19 @@
 //! gestures and animations never wait for it.
 
 mod field;
+mod files;
+mod folders;
 mod js;
 mod modules;
 mod paint;
 mod scene;
+mod sqlite;
 mod text;
 mod web;
 mod window;
+mod worker;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// The app built into the executable (`ORBIT_APP`, see build.rs).
 #[cfg(orbit_app)]
@@ -24,17 +28,22 @@ const APP: Option<&[u8]> = Some(include_bytes!(env!("ORBIT_APP")));
 #[cfg(not(orbit_app))]
 const APP: Option<&[u8]> = None;
 
-const USAGE: &str = "usage: orbit-desktop [app.hbc] [--title=T] [--width=420] [--height=760] [--bench=600] [--uncapped]";
+/// The built-in app's id, which names its folders (folders.rs).
+const APP_ID: Option<&str> = option_env!("ORBIT_APP_ID");
+
+const USAGE: &str = "usage: orbit-desktop [app.hbc] [--id=com.example.app] [--title=T] [--width=420] [--height=760] [--bench=600] [--uncapped]";
 
 struct Args {
     /// Run this bytecode instead of the app built in.
     app: Option<String>,
+    id: Option<String>,
     window: window::Options,
 }
 
 fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut parsed = Args {
         app: None,
+        id: None,
         window: window::Options {
             title: "orbit".to_owned(),
             width: 420.0,
@@ -48,6 +57,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
         let bad = || format!("{arg}?\n{USAGE}");
         let window = &mut parsed.window;
         match name {
+            "--id" if folders::is_id(value) => parsed.id = Some(value.to_owned()),
             "--title" => window.title = value.to_owned(),
             "--width" => window.width = value.parse().map_err(|_| bad())?,
             "--height" => window.height = value.parse().map_err(|_| bad())?,
@@ -62,6 +72,11 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
 
 fn run(started: Instant) -> Result<i32, String> {
     let args = parse(std::env::args().skip(1))?;
+    // Another app's bytecode does not get the built-in one's folders.
+    let own = APP_ID.filter(|_| args.app.is_none()).map(str::to_owned);
+    if let Some(id) = args.id.clone().or(own) {
+        folders::set_id(id);
+    }
     let (width, height) = (args.window.width as f32, args.window.height as f32);
     match (&args.app, APP) {
         (Some(path), _) => {
@@ -73,6 +88,8 @@ fn run(started: Instant) -> Result<i32, String> {
     }
     let benching = args.window.bench_frames > 0;
     let report = window::run(args.window).map_err(|e| format!("the window failed: {e}"))?;
+    // What the app asked to keep is kept, even asked right before closing.
+    worker::finish(Duration::from_secs(5));
     if benching && report.code == 0 {
         println!("{:#}", result(&report, started));
     }
@@ -140,8 +157,16 @@ mod tests {
 
     #[test]
     fn reads_the_app_and_the_options() {
-        let parsed = args(&["app.hbc", "--title=a=b", "--bench=60", "--uncapped"]).unwrap();
+        let parsed = args(&[
+            "app.hbc",
+            "--id=com.example.app",
+            "--title=a=b",
+            "--bench=60",
+            "--uncapped",
+        ])
+        .unwrap();
         assert_eq!(parsed.app.as_deref(), Some("app.hbc"));
+        assert_eq!(parsed.id.as_deref(), Some("com.example.app"));
         assert_eq!(parsed.window.title, "a=b");
         assert_eq!(parsed.window.bench_frames, 60);
         assert!(parsed.window.uncapped);
@@ -151,6 +176,7 @@ mod tests {
     fn refuses_what_it_does_not_know() {
         assert!(args(&["--bensh=60"]).is_err());
         assert!(args(&["--bench=many"]).is_err());
+        assert!(args(&["--id=../elsewhere"]).is_err());
         assert!(args(&["one.hbc", "two.hbc"]).is_err());
     }
 

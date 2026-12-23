@@ -865,8 +865,20 @@ impl ApplicationHandler<()> for App {
                 }
             }
             WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
-            WindowEvent::KeyboardInput { event, .. } => self.key(&event),
-            WindowEvent::Ime(event) => self.compose(event),
+            // On what the app has answered so far: a field it cleared is empty
+            // before the next letter, even when frames are late.
+            WindowEvent::KeyboardInput { event, .. } => {
+                if self.take_posts(event_loop) {
+                    self.redraw();
+                    self.key(&event);
+                }
+            }
+            WindowEvent::Ime(event) => {
+                if self.take_posts(event_loop) {
+                    self.redraw();
+                    self.compose(event);
+                }
+            }
             WindowEvent::MouseWheel { delta, .. } => {
                 let (dy, smooth) = match delta {
                     MouseScrollDelta::LineDelta(_, lines) => (-lines * NOTCH, true),

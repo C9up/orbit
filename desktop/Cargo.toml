@@ -14,11 +14,13 @@ description = "Prototype: orbit's mount operations drawn in a desktop window (He
 [dependencies]
 orbit-host = { path = "../crates/orbit-host" }
 parley = "0.14"
+rusqlite = { version = "0.44", features = ["bundled"] }
 serde_json = "1"
 sysinfo = "0.40"
 vello = "0.12"
 winit = "0.30"
 pollster = "0.4"
+dirs = "7"
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 
 # The network (web.rs). `reqwest` opens the WebSockets' connections too: one
