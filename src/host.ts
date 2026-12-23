@@ -11,6 +11,11 @@ export interface OrbitHost {
 	readonly semantics?: boolean;
 	/** It has a mouse and says what is under it (`topHover`): a desktop. */
 	readonly hover?: boolean;
+	/**
+	 * What the key numbered `id` does may be done, or not (`prevented`): the
+	 * answer to a `topKeyDown` with an `id` that is not 0.
+	 */
+	answerKey?(id: number, prevented: boolean): void;
 	/** The root's size in dp. */
 	setViewport(width: number, height: number): void;
 	/** Apply a JSON batch of tree operations; returns the host's JSON report. */
@@ -35,6 +40,9 @@ export interface OrbitHost {
 	 * (dp), and `topViewport` on tag 0 when the window resized (the keyboard),
 	 * with `x`/`y` the new size in dp. A host with `hover` sends `topHover` with
 	 * the deepest view under the mouse each time it is another one, 0 for none.
+	 * `topKeyDown` and `topKeyUp`, from a host that takes `semantics.keys`, go
+	 * to the view with the keyboard, or to the app's root when none has it, the
+	 * key as JSON in `data`.
 	 */
 	setEventHandler(
 		handler: (

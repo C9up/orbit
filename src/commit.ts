@@ -5,6 +5,7 @@ import {
 	E_ORBIT_TREE_TOO_DEEP,
 } from "./errors.js";
 import { currentHost, type OrbitHost } from "./host.js";
+import { dispatchKey } from "./keys.js";
 import { type NativeNode, type Props, setDirtyListener } from "./node.js";
 import { type ErrorListener, report } from "./report.js";
 import { viewportSize } from "./styles.js";
@@ -288,6 +289,11 @@ export class Root {
 		return this.commit();
 	}
 
+	/** Commit now what waits for the end of the turn, if anything does. */
+	settle(): void {
+		if (this.#scheduled) this.commitOrReport();
+	}
+
 	/**
 	 * A commit nobody waits on (scheduled, or after the window resized): a
 	 * refusal goes to `mount`'s `onError` instead of out of a microtask or a
@@ -408,6 +414,18 @@ export function mountTree(tree: NativeNode, options: MountOptions): Root {
 		}
 		if (type === "topHover") {
 			hovered = hoverPath(hovered, byTag.get(tag) ?? null);
+			return;
+		}
+		if (type === "topKeyDown" || type === "topKeyUp") {
+			const { id, prevented } = dispatchKey(
+				byTag.get(tag) ?? tree,
+				type === "topKeyDown" ? "keydown" : "keyup",
+				data,
+			);
+			if (id === 0) return;
+			// The keys typed since then wait too, for what this one changed.
+			root.settle();
+			host.answerKey?.(id, prevented);
 			return;
 		}
 		if (type === "topViewport") {

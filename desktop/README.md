@@ -58,6 +58,8 @@ scroll, gestures, animations   <----  mount operations, motion values
   focus, the benchmark.
 - `src/js.cpp`: Hermes, its event loop, orbit's host in JSI. `src/js.rs`: its
   Rust side. `src/main.rs`: the options, the app's bytecode built in.
+- `src/keyboard.rs`, `js/keyboard.ts`: the keys the app listens to, its
+  shortcuts, the focus it gives.
 - `src/modules.rs`: the native modules, as `@c9up/orbit/modules` finds them.
   `src/web.rs`: the network under `fetch`, `XMLHttpRequest`, `WebSocket` and
   `crypto`, with the system's proxy and trusted certificates.
@@ -140,6 +142,21 @@ Space press, the arrows, Page Up, Page Down, Home and End scroll. A blue ring
 shows where the keyboard is, once it has been used. `tabindex="-1"` skips an
 element, `disabled` turns it off, and an `aria-modal` keeps Tab inside it.
 
+`@keydown` and `@keyup` hear the keys as in a browser: from what has the
+keyboard up to the app's root, which hears them all, with `key`, `code`, `ctrlKey`…,
+`preventDefault()` and `stopPropagation()`. Enter, Tab and the arrows wait for
+the app's answer when it listens to them, and so do the keys typed after them:
+none is lost if the app is late. Letters show at once.
+
+```ts
+import { focus, shortcut } from "../js/keyboard.js";
+
+const remove = shortcut("Mod+S", save); // Command on a Mac, Ctrl elsewhere
+focus("search"); // the element with this id, as soon as it shows
+```
+
+`pnpm demo:keys` has tabs, a menu and a message box made with these.
+
 Screen readers are told what the template says, through
 [accesskit](https://accesskit.dev): the tag (`<button>`, `<h1>`, `<li>`…), the
 `role`, `aria-label`, `aria-labelledby`, `aria-describedby`, `<label for>`,
@@ -202,13 +219,10 @@ one on screen and is drawn again with more.
 
 ## Not there
 
-- The arrows inside a tab list or a menu: the app cannot listen to keys
-  outside a field.
 - The variants `focus:`, `focus-visible:` and `active:`, and `cursor-*`. An
   inline element inside a text is not hovered on its own.
-- What is typed between Enter and an app's late answer goes when that answer
-  sets the field's value. Seen once, on a first launch that was still compiling
-  its shaders.
+- `preventDefault()` on what is typed in a field, Enter, Tab and the up and
+  down arrows aside. `@focus` and `@blur` outside a field.
 - In a field: spell checking, scrolling while a selection is
   dragged past the edge, the middle click's paste on Linux. `inputmode` and
   `autocomplete` do nothing.

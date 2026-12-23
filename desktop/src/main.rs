@@ -17,6 +17,7 @@ mod files;
 mod folders;
 mod images;
 mod js;
+mod keyboard;
 mod memory;
 mod menu;
 mod modules;

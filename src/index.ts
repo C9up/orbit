@@ -26,6 +26,7 @@ export {
 import * as errors from "./errors.js";
 
 export { NATIVE_MODULE_NAME, type OrbitHost, useHost } from "./host.js";
+export type { KeyPress } from "./keys.js";
 export {
 	bindMotion,
 	bindScrollY,

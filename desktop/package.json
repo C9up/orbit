@@ -8,6 +8,7 @@
     "demo": "node scripts/run.mjs --title=\"orbit desktop\"",
     "demo:form": "node scripts/run.mjs demo/dist/form.hbc --title=\"orbit form\"",
     "demo:gallery": "node scripts/run.mjs demo/dist/gallery.hbc --id=com.c9up.orbit.gallery --title=\"orbit gallery\"",
+    "demo:keys": "node scripts/run.mjs demo/dist/keys.hbc --title=\"orbit keys\"",
     "demo:notes": "node scripts/run.mjs demo/dist/notes.hbc --id=com.c9up.orbit.notes --title=\"orbit notes\"",
     "bench": "node scripts/run.mjs --bench=600",
     "test": "cargo test",

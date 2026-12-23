@@ -21,12 +21,14 @@ pub struct Says {
     level: usize,
     /// It can be pressed.
     pub press: bool,
+    /// It hears the keys typed in it.
+    pub keys: bool,
     pub disabled: bool,
     pub hidden: bool,
     pub modal: bool,
     pub tabindex: Option<i64>,
     label: String,
-    id: String,
+    pub id: String,
     labelled_by: String,
     described_by: String,
     names: String,
@@ -46,6 +48,7 @@ impl Says {
             role: text("role"),
             level: said["level"].as_u64().unwrap_or(0) as usize,
             press: flag("press"),
+            keys: flag("keys"),
             disabled: flag("disabled"),
             hidden: flag("hidden"),
             modal: flag("modal"),

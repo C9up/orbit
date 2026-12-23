@@ -16,6 +16,8 @@ export type Semantics = {
 	level?: number;
 	/** `@click`: it can be pressed. */
 	press?: true;
+	/** `@keydown` or `@keyup`: it hears the keys typed in it. */
+	keys?: true;
 	disabled?: true;
 	hidden?: true;
 	modal?: true;
@@ -59,7 +61,12 @@ const READ = /^(aria-|role$|id$|tabindex$|disabled$|for$|href$)/;
 
 type Read = (name: string) => string | null;
 
-function semanticsOf(tag: string, press: boolean, read: Read): Semantics {
+function semanticsOf(
+	tag: string,
+	press: boolean,
+	keys: boolean,
+	read: Read,
+): Semantics {
 	const out: Semantics = {};
 	const bool = (name: string): boolean | undefined => {
 		const value = read(name);
@@ -76,6 +83,7 @@ function semanticsOf(tag: string, press: boolean, read: Read): Semantics {
 		out.level = Number.isInteger(level) && level > 0 ? level : 2;
 	}
 	if (press) out.press = true;
+	if (keys) out.keys = true;
 	if (read("disabled") !== null || bool("aria-disabled")) out.disabled = true;
 	if (bool("aria-hidden")) out.hidden = true;
 	if (bool("aria-modal")) out.modal = true;
@@ -118,16 +126,18 @@ export function bindSemantics(
 	node: NativeNode,
 	tag: string,
 	press: boolean,
+	keys: boolean,
 	names: Iterable<string>,
 	read: Read,
 ): void {
 	if (currentHost().semantics !== true) return;
 	const own = ROLES[tag] !== undefined;
-	if (!press && !own && ![...names].some((name) => READ.test(name))) return;
+	if (!press && !keys && !own && ![...names].some((name) => READ.test(name)))
+		return;
 	let sent = "{}";
 	let first = true;
 	effect(() => {
-		const next = semanticsOf(tag, press, read);
+		const next = semanticsOf(tag, press, keys, read);
 		const text = JSON.stringify(next);
 		if (text !== sent) {
 			sent = text;
