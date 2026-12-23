@@ -589,6 +589,27 @@ function length(v: string, fontSize: number): number | string | undefined {
 	}
 }
 
+const SHIFTS = ["shiftX", "shiftY", "shiftXPercent", "shiftYPercent"] as const;
+
+/**
+ * One side of a `translate`, in dp and in percents of the element's own size:
+ * a length, a percentage, or their sum (`calc(100% - 2px)`).
+ */
+function shift(v: string, fontSize: number): [dp: number, percent: number] {
+	const sum = /^calc\((\S+) ([+-]) (\S+)\)$/.exec(v);
+	if (sum) {
+		const [, a = "", sign, b = ""] = sum;
+		const [dp, percent] = shift(a, fontSize);
+		const [dp2, percent2] = shift(b, fontSize);
+		const by = sign === "-" ? -1 : 1;
+		return [dp + by * dp2, percent + by * percent2];
+	}
+	const n = length(v, fontSize);
+	if (typeof n === "number") return [n, 0];
+	const percent = Number.parseFloat(n ?? "");
+	return [0, Number.isFinite(percent) ? percent : 0];
+}
+
 const ALIGN: { [v: string]: string } = {
 	start: "flex-start",
 	"flex-start": "flex-start",
@@ -673,8 +694,25 @@ function apply(
 				delete out[key];
 				return;
 			}
+			// The host makes a stretched box as wide as its content.
+			if (key === "width" || key === "height")
+				if (v === "fit-content" || v === "max-content") {
+					out[key] = "fit-content";
+					return;
+				} else delete out[key];
 			if (/content$/.test(v)) return;
 			set(key, len(v));
+			return;
+		}
+		case "translate": {
+			for (const key of SHIFTS) delete out[key];
+			if (v === "none") return;
+			split(v, " ").forEach((part, i) => {
+				const [dp, percent] = shift(part, state.fontSize);
+				const axis = i === 0 ? "X" : "Y";
+				if (dp !== 0) out[`shift${axis}`] = dp;
+				if (percent !== 0) out[`shift${axis}Percent`] = percent;
+			});
 			return;
 		}
 		case "padding":

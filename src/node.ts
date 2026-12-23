@@ -119,6 +119,19 @@ export class States {
 	}
 }
 
+/** What `@mouseenter` and `@mouseleave` are given. */
+export interface MouseCrossing {
+	type: string;
+	/** False when the element moved (a scroll, a commit), not the mouse. */
+	moved: boolean;
+}
+
+/** `@mouseenter` and `@mouseleave`, on a host that has a mouse. */
+export interface MouseHandlers {
+	mouseenter?: (event: MouseCrossing) => void;
+	mouseleave?: (event: MouseCrossing) => void;
+}
+
 /** `@focus` and `@blur`, of an element that is no field. */
 export interface FocusHandlers {
 	focus?: (event: { type: string }) => void;
@@ -136,6 +149,7 @@ export class NativeNode {
 	/** `@keydown`, `@keyup`. */
 	keys: KeyHandlers | null = null;
 	focusing: FocusHandlers | null = null;
+	mouse: MouseHandlers | null = null;
 	/** Its `id` attribute (reactive), if it has one. */
 	id: (() => string | null) | null = null;
 	/** A checkbox or a radio button: what a press on it does. */

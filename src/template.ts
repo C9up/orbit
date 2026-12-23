@@ -66,6 +66,7 @@ import {
 	type Child,
 	type FocusHandlers,
 	flatten,
+	type MouseHandlers,
 	NativeNode,
 	type Props,
 	Region,
@@ -917,6 +918,7 @@ type Attrs = {
 	scrollY: MotionValue | null;
 	keys: KeyHandlers | null;
 	focusing: FocusHandlers | null;
+	mouse: MouseHandlers | null;
 	/** On a host that says them: what `hover:`, `focus:`… test. */
 	states: States | null;
 	/** The others (`data-*`, `aria-*`, `disabled`…), as written: what styles may test. */
@@ -931,6 +933,7 @@ function readAttrs(el: TElement, values: readonly unknown[]): Attrs {
 		scrollY: null,
 		keys: null,
 		focusing: null,
+		mouse: null,
 		states: currentHost().states === true ? new States() : null,
 		attributes: new Map(),
 	};
@@ -971,6 +974,14 @@ function readAttrs(el: TElement, values: readonly unknown[]): Attrs {
 			if (typeof handler === "function")
 				attrs.focusing = {
 					...attrs.focusing,
+					[attr.name.slice(1)]: (event: unknown) => void handler(event),
+				};
+		} else if (attr.name === "@mouseenter" || attr.name === "@mouseleave") {
+			const slot = attr.parts[0];
+			const handler = typeof slot === "number" ? values[slot] : undefined;
+			if (typeof handler === "function")
+				attrs.mouse = {
+					...attrs.mouse,
 					[attr.name.slice(1)]: (event: unknown) => void handler(event),
 				};
 		} else if (attr.name === "motion" || attr.name === "scroll-y") {
@@ -1244,6 +1255,7 @@ function withSemantics(
 	// A field says its own.
 	if (node.viewName !== "OrbitTextInput") node.focusing = attrs.focusing;
 	node.keys = attrs.keys;
+	node.mouse = attrs.mouse;
 	bindSemantics(
 		node,
 		el.tag,
@@ -1971,6 +1983,10 @@ function element(
 		const type = attributeOf(attrs, "type")?.toLowerCase();
 		if (type === "checkbox" || type === "radio")
 			return toggleElement(type, el, values, ctx, attrs);
+		// A form's value, never shown: no form posts here.
+		if (type === "hidden") {
+			return new NativeNode("RCTView", { display: "none" }, []);
+		}
 		if (type === "range")
 			throw new E_ORBIT_UNSUPPORTED_ELEMENT([
 				'input type="range"',
@@ -2274,7 +2290,8 @@ function layerNode(
 	const node = new NativeNode(
 		"RCTView",
 		{},
-		untrack(() => viewValue(content(), ctx)),
+		// What it holds shrinks to its `maxHeight`.
+		untrack(() => viewValue(content(), { ...ctx, flexParent: true })),
 	);
 	const place = memo(() => at?.() ?? null);
 	node.props = flatten(
@@ -2285,6 +2302,7 @@ function layerNode(
 			if (!to) return { ...style, opacity: 0 };
 			Object.assign(style, { left: to.x, top: to.y, opacity: 1 });
 			if (to.width !== undefined) style.width = to.width;
+			if (to.maxHeight !== undefined) style.maxHeight = to.maxHeight;
 			return style;
 		}),
 	);
@@ -2330,6 +2348,7 @@ export function mount(result: TemplateResult, options: MountOptions): Root {
 			scrollY: null,
 			keys: null,
 			focusing: null,
+			mouse: null,
 			states: null,
 			attributes: new Map(),
 		},

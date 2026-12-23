@@ -44,7 +44,9 @@ export {
 	onPressOutside,
 	overlay,
 	type Place,
+	textOf,
 	watchBox,
+	windowSize,
 } from "./overlay.js";
 /** The app's ream server, one connection for pages, comet and relay. */
 export {

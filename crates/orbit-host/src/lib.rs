@@ -465,6 +465,17 @@ fn style_of(props: &Map<String, Value>) -> Style {
     s
 }
 
+/// A node's CSS `translate`, in its parent: dp, and percents of its own size.
+/// It moves what is drawn and pressed, and nothing around it.
+fn shifted(props: &Map<String, Value>, layout: &taffy::Layout) -> (f32, f32) {
+    let read = |key: &str| props.get(key).and_then(num).unwrap_or(0.0);
+    let Size { width, height } = layout.size;
+    (
+        layout.location.x + read("shiftX") + width * read("shiftXPercent") / 100.0,
+        layout.location.y + read("shiftY") + height * read("shiftYPercent") / 100.0,
+    )
+}
+
 /// A scroll view does not grow to its content: its content child does, and
 /// the platform scrolls that child inside the view's frame.
 fn style_for(kind: Kind, props: &Map<String, Value>) -> Style {
@@ -790,9 +801,9 @@ impl Host {
     pub fn frames(&self, tags: &[i32]) -> Vec<Option<[f32; 4]>> {
         tags.iter()
             .map(|&tag| {
-                let id = self.nodes.get(&tag)?.taffy?;
-                let own = self.tree.layout(id).ok()?;
-                let (mut x, mut y) = (own.location.x, own.location.y);
+                let node = self.nodes.get(&tag)?;
+                let own = self.tree.layout(node.taffy?).ok()?;
+                let (mut x, mut y) = shifted(&node.props, own);
                 let mut at = tag;
                 let mut steps = 0;
                 while let Some(&parent) = self.parent.get(&at) {
@@ -801,16 +812,50 @@ impl Host {
                     if steps > self.nodes.len() {
                         return None;
                     }
-                    if let Some(id) = self.nodes.get(&parent).and_then(|n| n.taffy) {
-                        let layout = self.tree.layout(id).ok()?;
-                        x += layout.location.x;
-                        y += layout.location.y;
+                    if let Some((node, id)) =
+                        self.nodes.get(&parent).and_then(|n| Some((n, n.taffy?)))
+                    {
+                        let (dx, dy) = shifted(&node.props, self.tree.layout(id).ok()?);
+                        x += dx;
+                        y += dy;
                     }
                     at = parent;
                 }
                 Some([x, y, own.size.width, own.size.height])
             })
             .collect()
+    }
+
+    /// `width: fit-content` in a column that stretches its children, or
+    /// `height: fit-content` in such a row: aligned at the start, which leaves
+    /// the box as large as its content.
+    fn fit_contents(&mut self) -> Result<(), String> {
+        for node in self.nodes.values() {
+            let fits =
+                |key: &str| node.props.get(key).and_then(Value::as_str) == Some("fit-content");
+            let (wide, high) = (fits("width"), fits("height"));
+            let Some(id) = node.taffy.filter(|_| wide || high) else {
+                continue;
+            };
+            let mut style = style_for(node.kind, &node.props);
+            if let Some(parent) = self.tree.parent(id) {
+                let around = self.tree.style(parent).map_err(|e| e.to_string())?;
+                let row = matches!(
+                    around.flex_direction,
+                    FlexDirection::Row | FlexDirection::RowReverse
+                );
+                let align = style.align_self.unwrap_or(around.align_items);
+                if (if row { high } else { wide })
+                    && matches!(align, AlignItems::NORMAL | AlignItems::STRETCH)
+                {
+                    style.align_self = Some(AlignItems::FLEX_START);
+                }
+            }
+            if self.tree.style(id).map_err(|e| e.to_string())? != &style {
+                self.tree.set_style(id, style).map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
     }
 
     /// Refuse a tree taffy would recurse into deeper than `MAX_DEPTH`: the
@@ -1020,6 +1065,7 @@ impl Host {
             return Ok(info);
         };
         self.check_depth(root_id)?;
+        self.fit_contents()?;
         let t1 = Instant::now();
         let mut root_style = self.tree.style(root_id).map_err(|e| e.to_string())?.clone();
         root_style.size = Size {
@@ -1172,12 +1218,8 @@ impl Host {
                 }
             });
             let layout = self.tree.layout(id).map_err(|e| e.to_string())?;
-            let frame = [
-                layout.location.x,
-                layout.location.y,
-                layout.size.width,
-                layout.size.height,
-            ];
+            let (x, y) = shifted(&node.props, layout);
+            let frame = [x, y, layout.size.width, layout.size.height];
             if frame != mounted.frame {
                 attrs.push(OP_FRAME);
                 put_i32(&mut attrs, tag);
@@ -1991,6 +2033,50 @@ mod tests {
         assert_eq!(frames[1], Some([10.0, 14.0, 280.0, 30.0]));
         assert_eq!(frames[2], Some([10.0, 44.0, 280.0, 40.0]));
         assert_eq!(frames[3], None);
+    }
+
+    #[test]
+    fn a_translate_moves_a_view_and_what_it_holds_but_nothing_beside_it() {
+        let mut host = Host::default();
+        host.set_viewport(300.0, 600.0);
+        commit(
+            &mut host,
+            r#"[["c",1,"RCTView",{}],
+                ["c",3,"RCTView",{"width":40,"height":20,"shiftX":-2,"shiftXPercent":100,"shiftYPercent":-50}],
+                ["c",5,"RCTView",{"height":10}],["c",7,"RCTView",{"height":30}],
+                ["k",3,[5]],["k",1,[3,7]],["r",1]]"#,
+        );
+        let frames = host.frames(&[3, 5, 7]);
+        assert_eq!(frames[0], Some([38.0, -10.0, 40.0, 20.0]));
+        assert_eq!(frames[1], Some([38.0, -10.0, 40.0, 10.0]));
+        assert_eq!(frames[2], Some([0.0, 20.0, 300.0, 30.0]));
+        commit(
+            &mut host,
+            r#"[["u",3,{"shiftX":null,"shiftXPercent":null}]]"#,
+        );
+        assert_eq!(host.frames(&[3])[0], Some([0.0, -10.0, 40.0, 20.0]));
+    }
+
+    #[test]
+    fn a_box_that_fits_its_content_is_not_stretched() {
+        let mut host = Host::default();
+        host.set_viewport(300.0, 600.0);
+        commit(
+            &mut host,
+            r#"[["c",1,"RCTView",{}],["c",3,"RCTView",{"width":"fit-content"}],
+                ["c",5,"RCTView",{"width":50,"height":10}],
+                ["c",7,"RCTView",{"alignItems":"center"}],["c",9,"RCTView",{"width":"fit-content"}],
+                ["c",11,"RCTView",{"width":50,"height":10}],
+                ["c",13,"RCTView",{"flexDirection":"row","height":40}],["c",15,"RCTView",{"height":"fit-content"}],
+                ["c",17,"RCTView",{"width":50,"height":10}],
+                ["k",3,[5]],["k",9,[11]],["k",7,[9]],["k",15,[17]],["k",13,[15]],["k",1,[3,7,13]],["r",1]]"#,
+        );
+        let frames = host.frames(&[3, 9, 15]);
+        assert_eq!(frames[0], Some([0.0, 0.0, 50.0, 10.0]));
+        assert_eq!(frames[1], Some([125.0, 10.0, 50.0, 10.0]));
+        assert_eq!(frames[2], Some([0.0, 20.0, 50.0, 10.0]));
+        commit(&mut host, r#"[["u",3,{"width":null}]]"#);
+        assert_eq!(host.frames(&[3])[0], Some([0.0, 0.0, 300.0, 10.0]));
     }
 
     #[test]

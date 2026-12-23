@@ -173,13 +173,19 @@ ask for it (`src/semantics.ts`): phones do not yet.
 `overlay()` shows a template above the app, outside of any scroll or clipping;
 `boxOf()` and `watchBox()` say where an element is in the window, and
 `onPressOutside()` when the mouse goes down elsewhere (`src/overlay.ts`, in
-orbit itself). `pnpm demo:keys` builds its menu with them. On a phone the first
-three work the same, and nothing says `onPressOutside`.
+orbit itself). A layer's `maxHeight` makes what it holds scroll, `windowSize()`
+is the window's and `textOf()` what an element shows. `pnpm demo:keys` builds its
+menu with them. On a phone they work the same, but nothing says
+`onPressOutside`.
+
+`@mouseenter` and `@mouseleave` say, in `event.moved`, whether the mouse moved or
+the element did, by a scroll: a list walked by the keyboard under a resting
+mouse ignores the latter.
 
 `<input type="checkbox">` and `type="radio"` are pressed, by the mouse, the
 keyboard or their `<label>`; `checked:` and `peer-checked:` follow.
-`pointer-events-none` lets the mouse through. No transform is drawn: the knob of
-a switch that moves by `translate-x-*` stays where it is.
+`pointer-events-none` lets the mouse through. `translate-*` moves an element at
+once, without the transition; the other transforms are not drawn.
 
 ## Tests
 

@@ -644,7 +644,7 @@ impl App {
             }
         }
         self.scene.focus = tag;
-        self.tell_states();
+        self.tell_states(false);
         if let Some((tag, field)) = tag.and_then(|tag| Some((tag, self.scene.field(tag)?))) {
             Self::tell(tag, "topFocus", field.value());
         }
@@ -683,7 +683,8 @@ impl App {
     }
 
     /// Tell JS where the mouse and the keyboard are, when that changed.
-    fn tell_states(&mut self) {
+    /// `moved`: the mouse did, rather than what is under it.
+    fn tell_states(&mut self, moved: bool) {
         let (x, y) = self.cursor;
         let over = match self.menu {
             Some(_) => 0,
@@ -691,7 +692,8 @@ impl App {
         };
         if self.over != over {
             self.over = over;
-            Self::tell(over, "topHover", String::new());
+            let how = if moved { "moved" } else { "" };
+            Self::tell(over, "topHover", how.to_owned());
         }
         let down = self.held.or(self.down).unwrap_or(0);
         if self.told_down != down {
@@ -1263,7 +1265,7 @@ impl App {
                 });
             }
         }
-        self.tell_states();
+        self.tell_states(false);
         let mut commands = Vec::new();
         gesture::with(|g| g.tick(now, &mut commands));
         self.obey(&commands);
@@ -1416,14 +1418,14 @@ impl ApplicationHandler<()> for App {
                     return;
                 }
                 self.shape_cursor();
-                self.tell_states();
+                self.tell_states(true);
                 if self.mouse_down {
                     self.touch(gesture::MOVE);
                 }
             }
             WindowEvent::CursorLeft { .. } => {
                 self.cursor = (-1.0, -1.0);
-                self.tell_states();
+                self.tell_states(true);
             }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,

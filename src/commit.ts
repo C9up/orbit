@@ -447,19 +447,30 @@ class Attention {
 		});
 	}
 
-	/** `state` is now that of `deepest` and of what it is in. */
-	#move(state: State, deepest: NativeNode | null): void {
+	/** `state` is now that of `deepest` and of what it is in: what changed. */
+	#move(
+		state: State,
+		deepest: NativeNode | null,
+	): { left: NativeNode[]; entered: NativeNode[] } {
 		const now = new Set<NativeNode>();
 		for (let node = deepest; node; node = node.parent) now.add(node);
-		for (const node of this.#paths.get(state) ?? [])
-			if (!now.has(node)) node.states?.set(state, false);
+		const before = this.#paths.get(state) ?? [];
+		const left = before.filter((node) => !now.has(node));
+		const entered = [...now].filter((node) => !before.includes(node));
+		for (const node of left) node.states?.set(state, false);
 		for (const node of now) node.states?.set(state, true);
 		this.#paths.set(state, [...now]);
+		return { left, entered };
 	}
 
-	hover(node: NativeNode | null): void {
-		this.#move("hover", node);
+	hover(node: NativeNode | null, moved: boolean): void {
+		const { left, entered } = this.#move("hover", node);
 		this.#under(node);
+		// In a browser's order: out from the deepest, then in from the outside.
+		for (const at of left)
+			tell(at.mouse?.mouseleave, { type: "mouseleave", moved });
+		for (const at of entered.reverse())
+			tell(at.mouse?.mouseenter, { type: "mouseenter", moved });
 	}
 
 	press(node: NativeNode | null): void {
@@ -477,14 +488,14 @@ class Attention {
 		}
 		node?.states?.set("focus-visible", visible);
 		if (before === node) return;
-		tell(before, "blur");
-		tell(node, "focus");
+		tell(before?.focusing?.blur, { type: "blur" });
+		tell(node?.focusing?.focus, { type: "focus" });
 	}
 }
 
-function tell(node: NativeNode | null, type: "focus" | "blur"): void {
+function tell<E>(handler: ((event: E) => void) | undefined, event: E): void {
 	try {
-		node?.focusing?.[type]?.({ type });
+		handler?.(event);
 	} catch (error) {
 		report(error instanceof Error ? error : new Error(String(error)));
 	}
@@ -512,7 +523,7 @@ export function mountTree(tree: NativeNode, options: MountOptions): Root {
 			return;
 		}
 		if (type === "topHover") {
-			attention.hover(byTag.get(tag) ?? null);
+			attention.hover(byTag.get(tag) ?? null, data === "moved");
 			return;
 		}
 		if (type === "topActive") {
