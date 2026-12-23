@@ -8,6 +8,7 @@ use parley::Layout;
 use vello::kurbo::{BezPath, Cap, Join, Point};
 use vello::peniko::Fill;
 
+use crate::field::Field;
 use crate::text::{self, Ink};
 
 /// Little-endian reads that end instead of panicking on a short buffer.
@@ -119,8 +120,8 @@ pub struct View {
     pub animated: Animated,
     pub drawing: Drawing,
     pub pressed: bool,
-    /// A field's left padding, around its text.
-    pub inset: f32,
+    /// A `Kind::Input`'s text.
+    pub field: Option<Box<Field>>,
     /// A scroll view's offset, and where a wheel notch is taking it.
     pub scroll: f32,
     pub scroll_target: f32,
@@ -143,7 +144,7 @@ impl View {
             animated: Animated::default(),
             drawing: Drawing::default(),
             pressed: false,
-            inset: 0.0,
+            field: (kind == Kind::Input).then(Box::default),
             scroll: 0.0,
             scroll_target: 0.0,
             encoded: Vec::new(),
@@ -168,6 +169,10 @@ impl View {
 pub struct Scene {
     pub views: HashMap<i32, View>,
     pub root: Option<i32>,
+    /// The field that has the keyboard.
+    pub focus: Option<i32>,
+    /// Whether its caret shows now, as it blinks.
+    pub caret: bool,
     /// Motion values that reached a view before its creation.
     early: HashMap<i32, Vec<(u8, f32)>>,
     scrolls: Vec<i32>,
@@ -206,6 +211,7 @@ impl Scene {
                     5 => Kind::Vector,
                     _ => return None,
                 };
+                self.forget(tag);
                 self.views.insert(tag, View::new(kind));
                 self.scrolls.retain(|t| *t != tag);
                 if kind == Kind::Scroll {
@@ -216,6 +222,7 @@ impl Scene {
                 }
             }
             2 => {
+                self.forget(tag);
                 self.views.remove(&tag);
                 self.scrolls.retain(|t| *t != tag);
                 self.early.remove(&tag);
@@ -249,9 +256,7 @@ impl Scene {
             7 => self.root = Some(tag),
             8 => {
                 let field = serde_json::from_slice(r.blob()?).ok()?;
-                let view = self.views.get_mut(&tag)?;
-                view.set_text(field_text(&field));
-                view.inset = field["padding"][0].as_f64().unwrap_or(0.0) as f32;
+                self.views.get_mut(&tag)?.field.as_mut()?.apply(&field);
             }
             // Images are not drawn yet: the box keeps its place.
             9 => {
@@ -276,6 +281,94 @@ impl Scene {
             _ => return None,
         }
         Some(())
+    }
+
+    fn forget(&mut self, tag: i32) {
+        self.focus = self.focus.filter(|focus| *focus != tag);
+    }
+
+    pub fn field(&mut self, tag: i32) -> Option<&mut Field> {
+        self.views.get_mut(&tag)?.field.as_deref_mut()
+    }
+
+    /// The path from the root down to `tag`.
+    fn path_to(&self, tag: i32) -> Option<Vec<i32>> {
+        fn walk(scene: &Scene, at: i32, tag: i32, path: &mut Vec<i32>) -> bool {
+            path.push(at);
+            let found = at == tag
+                || scene.views.get(&at).is_some_and(|view| {
+                    view.children
+                        .iter()
+                        .any(|child| walk(scene, *child, tag, path))
+                });
+            if !found {
+                path.pop();
+            }
+            found
+        }
+        let mut path = Vec::new();
+        walk(self, self.root?, tag, &mut path).then_some(path)
+    }
+
+    /// Where a view's corner is in the window.
+    pub fn origin_of(&self, tag: i32) -> Option<(f32, f32)> {
+        let mut origin = (0.0, 0.0);
+        for at in self.path_to(tag)? {
+            let view = self.views.get(&at)?;
+            origin.0 += view.frame[0] + view.animated.translate.0;
+            origin.1 += view.frame[1] + view.animated.translate.1;
+            if at != tag {
+                origin.1 -= view.scroll;
+            }
+        }
+        Some(origin)
+    }
+
+    /// The fields Tab goes through, in the tree's order.
+    pub fn fields(&self) -> Vec<i32> {
+        fn walk(scene: &Scene, at: i32, out: &mut Vec<i32>) {
+            let Some(view) = scene.views.get(&at) else {
+                return;
+            };
+            if !view.animated.visible {
+                return;
+            }
+            if view.field.as_ref().is_some_and(|field| field.editable) {
+                out.push(at);
+            }
+            for child in &view.children {
+                walk(scene, *child, out);
+            }
+        }
+        let mut out = Vec::new();
+        if let Some(root) = self.root {
+            walk(self, root, &mut out);
+        }
+        out
+    }
+
+    /// Scroll what `tag` is in so that it shows.
+    pub fn reveal(&mut self, tag: i32) {
+        let Some(path) = self.path_to(tag) else {
+            return;
+        };
+        let height = self.views.get(&tag).map_or(0.0, |view| view.frame[3]);
+        // Its top, in the view the walk is at.
+        let mut top = 0.0;
+        for at in path.into_iter().rev() {
+            let range = self.scroll_range(at);
+            let Some(view) = self.views.get_mut(&at) else {
+                return;
+            };
+            if view.kind == Kind::Scroll {
+                let lowest = top + height - view.frame[3];
+                let scroll = view.scroll_target.max(lowest).min(top).clamp(0.0, range);
+                view.scroll = scroll;
+                view.scroll_target = scroll;
+                top -= scroll;
+            }
+            top += view.frame[1];
+        }
     }
 
     /// A bound motion value (`orbit_host::motion`'s records).
@@ -344,6 +437,9 @@ impl Scene {
             let Some(view) = self.views.get_mut(&tag) else {
                 continue;
             };
+            if view.field.as_mut().is_some_and(|field| field.wheel(dy)) {
+                return;
+            }
             let target = (view.scroll_target + dy).clamp(0.0, range);
             if view.kind != Kind::Scroll || target == view.scroll_target {
                 continue;
@@ -408,23 +504,6 @@ impl Scene {
             (x, y) = (inner_x, inner_y);
             candidates = &view.children;
         }
-    }
-}
-
-/// A field shows its text or its placeholder; it does not take typing yet.
-fn field_text(field: &serde_json::Value) -> Vec<u8> {
-    let text = |key: &str| field[key].as_str().unwrap_or("");
-    let color = |key: &str, or: u32| field[key].as_i64().map_or(or, |c| c as u32);
-    let ink = color("color", 0xff00_0000);
-    let size = field["fontSize"].as_f64().unwrap_or(14.0) as f32;
-    if text("text").is_empty() {
-        let muted = color("placeholderColor", (ink & 0x00ff_ffff) | 0x8000_0000);
-        text::encode(text("placeholder"), muted, size, 400, 0)
-    } else if field["secure"].as_bool() == Some(true) {
-        let dots = "•".repeat(text("text").chars().count());
-        text::encode(&dots, ink, size, 400, 0)
-    } else {
-        text::encode(text("text"), ink, size, 400, 0)
     }
 }
 
@@ -583,6 +662,49 @@ mod tests {
         assert_eq!(scene.views[&9].animated.opacity, Some(0.25));
         // Hidden: not touchable.
         assert!(scene.path_at(10.0, 10.0).is_empty());
+    }
+
+    /// Two fields in a scroll view, the second below what shows, and a
+    /// disabled one between them.
+    fn form() -> (Host, Scene) {
+        let (mut host, mut scene) = (Host::default(), Scene::default());
+        commit(
+            &mut host,
+            &mut scene,
+            r#"[["c",1,"RCTView",{"paddingTop":50}],["c",2,"RCTScrollView",{"flex":1}],
+            ["c",3,"RCTView",{}],["c",4,"OrbitTextInput",{"height":40,"text":"a","textVersion":0}],
+            ["c",5,"OrbitTextInput",{"height":1000,"editable":false,"text":"","textVersion":0}],
+            ["c",6,"OrbitTextInput",{"height":40,"text":"b","textVersion":0}],
+            ["k",3,[4,5,6]],["k",2,[3]],["k",1,[2]],["r",1]]"#,
+        );
+        (host, scene)
+    }
+
+    #[test]
+    fn a_field_out_of_sight_is_scrolled_to() {
+        let (_, mut scene) = form();
+        assert_eq!(scene.fields(), [4, 6]);
+        assert_eq!(scene.origin_of(6), Some((0.0, 1090.0)));
+        scene.reveal(6);
+        // At the bottom of the 800 dp window, and no further.
+        assert_eq!(scene.origin_of(6), Some((0.0, 760.0)));
+        scene.reveal(4);
+        assert_eq!(scene.origin_of(4), Some((0.0, 50.0)));
+    }
+
+    #[test]
+    fn a_field_that_goes_away_leaves_the_focus() {
+        let (mut host, mut scene) = form();
+        scene.focus = Some(4);
+        commit(
+            &mut host,
+            &mut scene,
+            r#"[["u",6,{"text":"c","textVersion":1}]]"#,
+        );
+        assert_eq!(scene.field(6).unwrap().value(), "c");
+        assert_eq!(scene.focus, Some(4));
+        commit(&mut host, &mut scene, r#"[["k",3,[5,6]]]"#);
+        assert_eq!(scene.focus, None);
     }
 
     #[test]

@@ -19,6 +19,7 @@ sysinfo = "0.40"
 vello = "0.12"
 winit = "0.30"
 pollster = "0.4"
+arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 
 # The network (web.rs). `reqwest` opens the WebSockets' connections too: one
 # TLS stack, one proxy setting.

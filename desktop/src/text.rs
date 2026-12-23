@@ -21,6 +21,14 @@ thread_local! {
         RefCell::new((FontContext::new(), LayoutContext::new()));
 }
 
+/// This thread's fonts, for what lays text out by itself (field.rs).
+pub fn with_contexts<T>(act: impl FnOnce(&mut FontContext, &mut LayoutContext<Ink>) -> T) -> T {
+    CONTEXTS.with(|contexts| {
+        let (fonts, layouts) = &mut *contexts.borrow_mut();
+        act(fonts, layouts)
+    })
+}
+
 struct Run {
     color: u32,
     size: f32,
@@ -53,14 +61,18 @@ fn build(encoded: &[u8], max_width: f32) -> Option<(Layout<Ink>, u8)> {
             len: part.len(),
         });
     }
-    let mut layout = CONTEXTS.with(|contexts| {
-        let (fonts, layouts) = &mut *contexts.borrow_mut();
+    let mut layout = with_contexts(|fonts, layouts| {
         let mut builder = layouts.ranged_builder(fonts, &text, 1.0, false);
         builder.push_default(StyleProperty::FontFamily(FontFamily::from(
             GenericFamily::SystemUi,
         )));
         if line_height > 0.0 {
             builder.push_default(LineHeight::Absolute(line_height));
+        }
+        // A line is at least as tall as the default size makes it: the text's
+        // own, not parley's.
+        if let Some(first) = runs.first() {
+            builder.push_default(StyleProperty::FontSize(first.size));
         }
         let mut at = 0;
         for run in &runs {
@@ -116,7 +128,7 @@ pub fn layout(encoded: &[u8], width: f32) -> Option<Layout<Ink>> {
 }
 
 /// One style as orbit-host encodes it, for what the host does not encode
-/// itself (a field's text).
+/// itself (a field's placeholder).
 pub fn encode(text: &str, color: u32, size: f32, weight: i32, align: u8) -> Vec<u8> {
     let mut out = vec![align];
     out.extend_from_slice(&0f32.to_le_bytes());
@@ -149,6 +161,12 @@ mod tests {
     fn a_text_is_never_narrower_than_its_widest_word() {
         let text = encode("a incomprehensibilities", 0xff00_0000, 16.0, 400, 0);
         assert!(measure(&text, 0.0).0 > 100.0);
+    }
+
+    #[test]
+    fn a_line_is_as_tall_as_its_own_size_makes_it() {
+        let height = |size| measure(&encode("a", 0xff00_0000, size, 400, 0), f32::INFINITY).1;
+        assert!(height(8.0) < height(12.0) && height(12.0) < height(16.0));
     }
 
     #[test]

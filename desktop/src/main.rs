@@ -7,6 +7,7 @@
 //! happens there, and orbit-host's state is that thread's. Scrolling,
 //! gestures and animations never wait for it.
 
+mod field;
 mod js;
 mod modules;
 mod paint;

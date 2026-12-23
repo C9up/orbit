@@ -1,11 +1,13 @@
 //! The mounted views, drawn into a vello scene.
 
-use parley::PositionedLayoutItem;
+use parley::{BoundingBox, Layout, PositionedLayoutItem};
 use vello::kurbo::{Affine, BezPath, Rect, RoundedRect, Shape as _, Stroke, Vec2};
 use vello::peniko::{BlendMode, Color, Fill};
 use vello::{Glyph, Scene as Canvas};
 
+use crate::field::Field;
 use crate::scene::{Kind, Scene, View};
+use crate::text::Ink;
 
 fn color(argb: u32) -> Color {
     let [a, r, g, b] = argb.to_be_bytes();
@@ -18,6 +20,7 @@ const fn is_clear(argb: u32) -> bool {
 
 /// How dark a pressed view gets: the ripple's stand-in.
 const PRESSED: Color = Color::from_rgba8(0, 0, 0, 24);
+const SELECTION: Color = Color::from_rgba8(59, 130, 246, 90);
 const THUMB: Color = Color::from_rgba8(120, 120, 120, 140);
 const THUMB_WIDTH: f64 = 6.0;
 
@@ -36,7 +39,8 @@ fn paint_view(scene: &mut Scene, canvas: &mut Canvas, tag: i32, parent: Affine, 
     let Some(mut view) = scene.views.remove(&tag) else {
         return;
     };
-    paint_taken(scene, canvas, &mut view, parent, visible);
+    let focus = (scene.focus == Some(tag)).then_some(scene.caret);
+    paint_taken(scene, canvas, &mut view, focus, parent, visible);
     scene.views.insert(tag, view);
 }
 
@@ -44,6 +48,7 @@ fn paint_taken(
     scene: &mut Scene,
     canvas: &mut Canvas,
     view: &mut View,
+    focus: Option<bool>,
     parent: Affine,
     visible: Rect,
 ) {
@@ -102,11 +107,16 @@ fn paint_taken(
             );
         }
         match view.kind {
-            Kind::Text => paint_text(canvas, view, at),
+            Kind::Text => {
+                if let Some(layout) = view.text() {
+                    paint_text(canvas, layout, at);
+                }
+            }
             Kind::Input => {
-                let height = view.text().map_or(0.0, |t| f64::from(t.height()));
-                let inset = Affine::translate((f64::from(view.inset), (h - height) / 2.0));
-                paint_text(canvas, view, at * inset);
+                if let Some(field) = &mut view.field {
+                    field.arrange(view.frame[2], view.frame[3]);
+                    paint_field(canvas, field, focus, at);
+                }
             }
             Kind::Vector => paint_drawing(canvas, view, at),
             Kind::View | Kind::Scroll | Kind::Image => {}
@@ -175,10 +185,37 @@ fn paint_shadow(canvas: &mut Canvas, view: &View, at: Affine, shape: RoundedRect
     canvas.pop_layer();
 }
 
-fn paint_text(canvas: &mut Canvas, view: &mut View, at: Affine) {
-    let Some(layout) = view.text() else {
-        return;
-    };
+/// `focus`: it has the keyboard, and whether its caret shows now.
+fn paint_field(canvas: &mut Canvas, field: &mut Field, focus: Option<bool>, at: Affine) {
+    let picture = field.picture();
+    let [x, y, w, h] = picture.clip.map(f64::from);
+    // The caret may stand on the box's very edge.
+    let clip = Rect::new(x - 1.0, y, x + w + 1.0, y + h);
+    canvas.push_clip_layer(Fill::NonZero, at, &clip);
+    let inside = |(x, y): (f32, f32)| at * Affine::translate((f64::from(x), f64::from(y)));
+    let text_at = inside(picture.origin);
+    let rect = |b: BoundingBox| Rect::new(b.x0, b.y0, b.x1, b.y1);
+    if let Some((hint, origin)) = picture.hint {
+        paint_text(canvas, hint, inside(origin));
+    }
+    if focus.is_some() {
+        for selected in picture.selection {
+            canvas.fill(Fill::NonZero, text_at, SELECTION, None, &rect(selected));
+        }
+    }
+    if let Some(text) = picture.text {
+        paint_text(canvas, text, text_at);
+        // The caret is of the text's colour, which an empty one has too.
+        let ink = text.styles().first().map(|style| style.brush);
+        if let (Some(true), Some(caret), Some(ink)) = (focus, picture.caret, ink) {
+            let ink = color(u32::from_be_bytes(ink));
+            canvas.fill(Fill::NonZero, text_at, ink, None, &rect(caret));
+        }
+    }
+    canvas.pop_layer();
+}
+
+fn paint_text(canvas: &mut Canvas, layout: &Layout<Ink>, at: Affine) {
     for line in layout.lines() {
         for item in line.items() {
             let PositionedLayoutItem::GlyphRun(glyphs) = item else {
@@ -191,6 +228,16 @@ fn paint_text(canvas: &mut Canvas, view: &mut View, at: Affine) {
                 .map(|c| c.to_bits())
                 .collect();
             let synthesis = run.synthesis();
+            let ink = color(u32::from_be_bytes(glyphs.style().brush));
+            // What an IME is composing.
+            if glyphs.style().underline.is_some() {
+                let metrics = run.font_metrics();
+                let top = f64::from(glyphs.baseline() - metrics.underline_offset);
+                let left = f64::from(glyphs.offset());
+                let right = left + f64::from(glyphs.advance());
+                let line = Rect::new(left, top, right, top + f64::from(metrics.underline_size));
+                canvas.fill(Fill::NonZero, at, ink, None, &line);
+            }
             let slant = synthesis
                 .skew()
                 .map(|angle| Affine::skew(f64::from(angle.to_radians().tan()), 0.0));
@@ -200,7 +247,7 @@ fn paint_text(canvas: &mut Canvas, view: &mut View, at: Affine) {
                 .transform(at)
                 .glyph_transform(slant)
                 .normalized_coords(&coords)
-                .brush(color(u32::from_be_bytes(glyphs.style().brush)))
+                .brush(ink)
                 .draw(
                     Fill::NonZero,
                     glyphs.positioned_glyphs().map(|g| Glyph {

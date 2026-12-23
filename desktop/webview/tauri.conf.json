@@ -1,9 +1,13 @@
 {
-  "$schema": "https://schema.tauri.app/config/2",
-  "productName": "orbit-webview-bench",
-  "version": "0.0.0",
-  "identifier": "ch.c9up.orbit.webview-bench",
-  "build": { "frontendDist": "page/dist" },
-  "app": { "withGlobalTauri": true, "windows": [], "security": { "csp": null } },
-  "bundle": { "active": false }
+	"$schema": "https://schema.tauri.app/config/2",
+	"productName": "orbit-webview-bench",
+	"version": "0.0.0",
+	"identifier": "ch.c9up.orbit.webview-bench",
+	"build": { "frontendDist": "page/dist" },
+	"app": {
+		"withGlobalTauri": true,
+		"windows": [],
+		"security": { "csp": null }
+	},
+	"bundle": { "active": false }
 }

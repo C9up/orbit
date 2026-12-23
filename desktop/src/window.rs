@@ -3,7 +3,7 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use orbit_host::{gesture, motion};
 use vello::peniko::color::palette::css::WHITE;
@@ -11,17 +11,26 @@ use vello::util::{RenderContext, RenderSurface};
 use vello::wgpu::{self, CurrentSurfaceTexture, PresentMode};
 use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions};
 use winit::application::ApplicationHandler;
-use winit::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, EventLoop, EventLoopProxy};
-use winit::window::{Window, WindowId};
+use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
+use winit::event::{
+    ElementState, Ime, KeyEvent, MouseButton, MouseScrollDelta, StartCause, WindowEvent,
+};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::keyboard::{Key, ModifiersState, NamedKey};
+use winit::window::{CursorIcon, Window, WindowId};
 
+use crate::field::{Clipboard, Pressed};
 use crate::js;
 use crate::paint;
 use crate::scene::{Kind, Reader, Scene};
 
 /// How far one wheel notch scrolls, in dp (what Chromium does on Linux).
 const NOTCH: f32 = 53.0;
+
+/// How long the caret shows, then hides.
+const BLINK: Duration = Duration::from_millis(530);
+/// Clicks closer than this, in time and in dp, make a double click.
+const DOUBLE_CLICK: (Duration, f32) = (Duration::from_millis(400), 4.0);
 
 /// What JS posts, applied in the order it came.
 pub enum Post {
@@ -140,6 +149,46 @@ struct Gpu {
     renderer: Renderer,
 }
 
+/// The system's clipboard, opened when first used and kept: on Linux what was
+/// copied is served by the process that copied it.
+#[derive(Default)]
+struct SystemClipboard(Option<arboard::Clipboard>);
+
+impl SystemClipboard {
+    fn open(&mut self) -> Option<&mut arboard::Clipboard> {
+        if self.0.is_none() {
+            self.0 = arboard::Clipboard::new()
+                .map_err(|error| eprintln!("no clipboard: {error}"))
+                .ok();
+        }
+        self.0.as_mut()
+    }
+}
+
+impl Clipboard for SystemClipboard {
+    fn read(&mut self) -> Option<String> {
+        self.open()?.get_text().ok()
+    }
+    fn write(&mut self, text: String) {
+        if let Some(Err(error)) = self.open().map(|clipboard| clipboard.set_text(text)) {
+            eprintln!("copying failed: {error}");
+        }
+    }
+}
+
+/// X11 gives an IME a point alone, and its window opens right below: the
+/// point is then the line's bottom.
+#[cfg(target_os = "linux")]
+fn below_the_point(event_loop: &ActiveEventLoop) -> bool {
+    use winit::platform::x11::ActiveEventLoopExtX11;
+    event_loop.is_x11()
+}
+
+#[cfg(not(target_os = "linux"))]
+const fn below_the_point(_: &ActiveEventLoop) -> bool {
+    false
+}
+
 struct App {
     options: Options,
     gpu: Option<Gpu>,
@@ -150,6 +199,19 @@ struct App {
     cursor: (f32, f32),
     mouse_down: bool,
     pressed: Option<i32>,
+    /// The field the mouse went down in: dragging selects its text.
+    selecting: Option<i32>,
+    /// The last click, and how many there were in a row.
+    clicked: Option<(Instant, (f32, f32), u32)>,
+    modifiers: ModifiersState,
+    clipboard: SystemClipboard,
+    /// The window has the keyboard.
+    active: bool,
+    /// The caret's blinking starts over when the text or the focus changes.
+    blink: Instant,
+    icon: CursorIcon,
+    ime: bool,
+    ime_area: [f32; 4],
     offsets: Vec<(i32, f32)>,
     bench_left: Option<usize>,
     bench_down: bool,
@@ -175,6 +237,15 @@ pub fn run(options: Options) -> Result<Report, String> {
         cursor: (-1.0, -1.0),
         mouse_down: false,
         pressed: None,
+        selecting: None,
+        clicked: None,
+        modifiers: ModifiersState::empty(),
+        clipboard: SystemClipboard::default(),
+        active: true,
+        blink: Instant::now(),
+        icon: CursorIcon::Default,
+        ime: false,
+        ime_area: [0.0; 4],
         offsets: Vec::new(),
         bench_left: None,
         bench_down: true,
@@ -374,6 +445,218 @@ impl App {
         }
     }
 
+    /// An event of a field, with its text.
+    fn tell(tag: i32, kind: &str, text: String) {
+        dispatch(Event {
+            tag,
+            kind: kind.to_owned(),
+            x: 0.0,
+            y: 0.0,
+            data: text,
+        });
+    }
+
+    /// Give the keyboard to a field, or to none.
+    fn focus(&mut self, tag: Option<i32>) {
+        if self.scene.focus == tag {
+            return;
+        }
+        if let Some(old) = self.scene.focus {
+            if let Some(field) = self.scene.field(old) {
+                field.settle();
+            }
+            self.changed();
+            if let Some(field) = self.scene.field(old) {
+                Self::tell(old, "topBlur", field.value());
+            }
+        }
+        self.scene.focus = tag;
+        if let Some((tag, field)) = tag.and_then(|tag| Some((tag, self.scene.field(tag)?))) {
+            Self::tell(tag, "topFocus", field.value());
+        }
+        self.changed();
+    }
+
+    /// After anything done to the focused field: its caret shows, and JS
+    /// hears of its new text.
+    fn changed(&mut self) {
+        self.blink = Instant::now();
+        if let Some(tag) = self.scene.focus {
+            if let Some(text) = self.scene.field(tag).and_then(|field| field.take_change()) {
+                Self::tell(tag, "topChange", text);
+            }
+        }
+        self.redraw();
+    }
+
+    fn key(&mut self, event: &KeyEvent) {
+        if event.state != ElementState::Pressed {
+            return;
+        }
+        if event.logical_key == Key::Named(NamedKey::Tab)
+            && !self.modifiers.control_key()
+            && !self.modifiers.alt_key()
+            && !self.modifiers.super_key()
+        {
+            return self.tab(self.modifiers.shift_key());
+        }
+        let Some(tag) = self.scene.focus else { return };
+        let Some(field) = self.scene.field(tag) else {
+            return;
+        };
+        let pressed = field.key(
+            &event.logical_key,
+            event.text.as_deref(),
+            self.modifiers,
+            &mut self.clipboard,
+        );
+        match pressed {
+            Pressed::Ignored => {}
+            Pressed::Done => self.changed(),
+            Pressed::Submit => {
+                let text = field.value();
+                // A key held down submits once.
+                if !event.repeat {
+                    Self::tell(tag, "topSubmit", text);
+                }
+            }
+        }
+    }
+
+    /// The next field, or the previous one, its text selected.
+    fn tab(&mut self, back: bool) {
+        let fields = self.scene.fields();
+        if fields.is_empty() {
+            return;
+        }
+        let last = fields.len() - 1;
+        let at = self
+            .scene
+            .focus
+            .and_then(|focus| fields.iter().position(|tag| *tag == focus));
+        let next = match (at, back) {
+            (None, false) => 0,
+            (Some(at), false) => (at + 1) % fields.len(),
+            (None | Some(0), true) => last,
+            (Some(at), true) => at - 1,
+        };
+        let tag = fields[next];
+        self.focus(Some(tag));
+        if let Some(field) = self.scene.field(tag).filter(|field| !field.multiline) {
+            field.select_all();
+        }
+        self.scene.reveal(tag);
+        self.redraw();
+    }
+
+    fn compose(&mut self, event: Ime) {
+        let Some(field) = self.scene.focus.and_then(|tag| self.scene.field(tag)) else {
+            return;
+        };
+        match event {
+            Ime::Enabled => return,
+            Ime::Preedit(text, cursor) => field.compose(&text, cursor),
+            Ime::Commit(text) => {
+                field.compose("", None);
+                field.insert(&text);
+            }
+            Ime::Disabled => field.compose("", None),
+        }
+        self.changed();
+    }
+
+    /// The field under the mouse.
+    fn field_under(&mut self) -> Option<i32> {
+        let (x, y) = self.cursor;
+        let tag = *self.scene.path_at(x, y).last()?;
+        self.scene.field(tag)?.editable.then_some(tag)
+    }
+
+    /// The mouse went down. True when a field took it.
+    fn click(&mut self) -> bool {
+        let field = self.field_under();
+        self.focus(field);
+        self.selecting = field;
+        let (x, y) = self.cursor;
+        let Some((tag, origin)) = field.and_then(|tag| Some((tag, self.scene.origin_of(tag)?)))
+        else {
+            self.clicked = None;
+            return false;
+        };
+        let (within, apart) = DOUBLE_CLICK;
+        let clicks = match self.clicked {
+            Some((when, at, clicks))
+                if when.elapsed() < within && (at.0 - x).hypot(at.1 - y) < apart =>
+            {
+                clicks % 3 + 1
+            }
+            _ => 1,
+        };
+        self.clicked = Some((Instant::now(), (x, y), clicks));
+        let shift = self.modifiers.shift_key();
+        if let Some(field) = self.scene.field(tag) {
+            field.click(x - origin.0, y - origin.1, clicks, shift);
+        }
+        self.changed();
+        true
+    }
+
+    fn drag(&mut self, tag: i32) {
+        let (x, y) = self.cursor;
+        if let Some(origin) = self.scene.origin_of(tag) {
+            if let Some(field) = self.scene.field(tag) {
+                field.drag(x - origin.0, y - origin.1);
+            }
+            self.changed();
+        }
+    }
+
+    /// Before a frame: the caret as it blinks, the IME on for the fields
+    /// that take one, its window beside the text.
+    fn attend_field(&mut self, event_loop: &ActiveEventLoop) {
+        let focus = self.scene.focus;
+        let editable = focus.and_then(|tag| Some(self.scene.field(tag)?.editable));
+        if editable == Some(false) {
+            self.focus(None);
+        }
+        let blinks = self.blink.elapsed().as_millis() / BLINK.as_millis();
+        self.scene.caret = self.active && blinks.is_multiple_of(2);
+        event_loop.set_control_flow(if self.scene.focus.is_some() && self.active {
+            ControlFlow::WaitUntil(self.blink + BLINK * (blinks as u32 + 1))
+        } else {
+            ControlFlow::Wait
+        });
+
+        let mut area = None;
+        if let Some(tag) = self.scene.focus {
+            let origin = self.scene.origin_of(tag);
+            let size = self.scene.views.get(&tag).map(|view| view.frame);
+            if let (Some((x, y)), Some([_, _, w, h]), Some(field)) =
+                (origin, size, self.scene.field(tag))
+            {
+                if !field.is_secret() {
+                    field.arrange(w, h);
+                    let [left, top, w, h] = field.ime_area();
+                    area = Some([x + left, y + top, w, h]);
+                }
+            }
+        }
+        let Some(gpu) = &self.gpu else { return };
+        if self.ime != area.is_some() {
+            self.ime = area.is_some();
+            gpu.window.set_ime_allowed(self.ime);
+        }
+        if let Some(area) = area.filter(|area| *area != self.ime_area) {
+            self.ime_area = area;
+            let [x, mut y, w, h] = area;
+            if below_the_point(event_loop) {
+                y += h;
+            }
+            gpu.window
+                .set_ime_cursor_area(LogicalPosition::new(x, y), LogicalSize::new(w, h));
+        }
+    }
+
     /// What JS posted. False when the app is closing.
     fn take_posts(&mut self, event_loop: &ActiveEventLoop) -> bool {
         // Before the queue is read: what comes later wakes the loop again.
@@ -403,6 +686,7 @@ impl App {
         if !self.take_posts(event_loop) {
             return;
         }
+        self.attend_field(event_loop);
         if JS_FRAME.swap(false, Ordering::AcqRel) {
             js::frame();
         }
@@ -509,6 +793,13 @@ impl ApplicationHandler<()> for App {
         }
     }
 
+    fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
+        // The caret blinks.
+        if let StartCause::ResumeTimeReached { .. } = cause {
+            self.redraw();
+        }
+    }
+
     fn user_event(&mut self, _: &ActiveEventLoop, (): ()) {
         self.redraw();
     }
@@ -526,6 +817,17 @@ impl ApplicationHandler<()> for App {
             WindowEvent::CursorMoved { position, .. } => {
                 let at = position.to_logical::<f32>(self.scale());
                 self.cursor = (at.x, at.y);
+                if let Some(tag) = self.selecting {
+                    return self.drag(tag);
+                }
+                let icon = match self.field_under() {
+                    Some(_) => CursorIcon::Text,
+                    None => CursorIcon::Default,
+                };
+                if let Some(gpu) = self.gpu.as_ref().filter(|_| icon != self.icon) {
+                    gpu.window.set_cursor(icon);
+                    self.icon = icon;
+                }
                 if self.mouse_down {
                     self.touch(gesture::MOVE);
                 }
@@ -535,17 +837,36 @@ impl ApplicationHandler<()> for App {
                 button: MouseButton::Left,
                 ..
             } => {
-                self.mouse_down = state == ElementState::Pressed;
+                let down = state == ElementState::Pressed;
+                let on_field = if down {
+                    self.click()
+                } else {
+                    self.selecting.take().is_some()
+                };
+                if on_field {
+                    return;
+                }
+                self.mouse_down = down;
                 self.touch(if self.mouse_down {
                     gesture::DOWN
                 } else {
                     gesture::UP
                 });
             }
-            WindowEvent::Focused(false) if self.mouse_down => {
-                self.mouse_down = false;
-                self.touch(gesture::CANCEL);
+            WindowEvent::Focused(active) => {
+                self.active = active;
+                self.blink = Instant::now();
+                self.redraw();
+                if !active {
+                    self.selecting = None;
+                    if std::mem::take(&mut self.mouse_down) {
+                        self.touch(gesture::CANCEL);
+                    }
+                }
             }
+            WindowEvent::ModifiersChanged(modifiers) => self.modifiers = modifiers.state(),
+            WindowEvent::KeyboardInput { event, .. } => self.key(&event),
+            WindowEvent::Ime(event) => self.compose(event),
             WindowEvent::MouseWheel { delta, .. } => {
                 let (dy, smooth) = match delta {
                     MouseScrollDelta::LineDelta(_, lines) => (-lines * NOTCH, true),
