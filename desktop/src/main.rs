@@ -8,9 +8,11 @@
 //! gestures and animations never wait for it.
 
 mod js;
+mod modules;
 mod paint;
 mod scene;
 mod text;
+mod web;
 mod window;
 
 use std::time::Instant;

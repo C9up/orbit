@@ -6,9 +6,8 @@
  */
 import { execFileSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
-import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
-import { build } from "esbuild";
+import { join } from "node:path";
+import { bytecode } from "./bytecode.mjs";
 
 const root = join(import.meta.dirname, "..");
 const dist = join(root, "demo", "dist");
@@ -29,32 +28,9 @@ run(process.env.REAM ?? "ream", [
 	...["css:compile", file("app.css"), "-o", file("styles.json")],
 ]);
 
-await build({
+await bytecode({
 	entryPoints: [join(root, "demo", "app.ts")],
 	outfile: file("app.js"),
-	bundle: true,
-	platform: "browser",
-	format: "iife",
-	target: "es2020",
-	// As ream's bundler: Hermes gets some async functions wrong.
-	supported: {
-		"async-await": false,
-		"async-generator": false,
-		"for-await": false,
-	},
-	define: { "process.env.NODE_ENV": '"production"' },
 	alias: { "@c9up/orbit-styles": file("styles.json") },
 });
-const compiler = dirname(
-	createRequire(import.meta.url).resolve("hermes-compiler/package.json"),
-);
-const hermesc = {
-	darwin: "osx-bin/hermesc",
-	win32: "win64-bin/hermesc.exe",
-}[process.platform];
-run(join(compiler, "hermesc", hermesc ?? "linux64-bin/hermesc"), [
-	...["-O", "-Xes6-block-scoping", "-Wno-undefined-variable"],
-	...["-emit-binary", "-out", file("app.hbc"), file("app.js")],
-]);
-
 run("cargo", ["build", "--release"], { ORBIT_APP: file("app.hbc") });

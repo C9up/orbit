@@ -2,6 +2,7 @@
 
 use orbit_host::OrbitBuf;
 
+use crate::modules;
 use crate::text;
 use crate::window::{self, Event, Post};
 
@@ -14,6 +15,13 @@ extern "C" {
         y: f64,
         data: *const u8,
         data_len: usize,
+    );
+    fn orbit_js_emit(
+        module: i32,
+        event: *const u8,
+        event_len: usize,
+        payload: *const u8,
+        payload_len: usize,
     );
     fn orbit_js_frame();
     fn orbit_js_runs(bundle: *const u8, len: usize) -> bool;
@@ -66,6 +74,20 @@ pub fn event(event: &Event) {
     }
 }
 
+/// A module's event, its payload as JSON.
+pub fn emit(module: i32, event: &str, payload: &str) {
+    // SAFETY: live strings, copied before it returns.
+    unsafe {
+        orbit_js_emit(
+            module,
+            event.as_ptr(),
+            event.len(),
+            payload.as_ptr(),
+            payload.len(),
+        );
+    }
+}
+
 pub fn frame() {
     // SAFETY: callable from any thread.
     unsafe { orbit_js_frame() }
@@ -101,6 +123,58 @@ extern "C" fn desktop_listening() {
     window::listen();
 }
 
+/// A buffer `orbit_buf_free` takes back.
+fn give(text: String) -> OrbitBuf {
+    let mut bytes = std::mem::ManuallyDrop::new(text.into_bytes());
+    OrbitBuf {
+        ptr: bytes.as_mut_ptr(),
+        len: bytes.len(),
+        cap: bytes.capacity(),
+    }
+}
+
+/// # Safety
+/// `text` must point to `len` readable bytes that outlive the result.
+unsafe fn read<'a>(text: *const u8, len: usize) -> std::borrow::Cow<'a, str> {
+    // SAFETY: the caller's contract.
+    String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(text, len) })
+}
+
+/// # Safety
+/// `name` must point to `len` readable bytes, `out` to a buffer to write.
+#[no_mangle]
+unsafe extern "C" fn desktop_module_describe(
+    name: *const u8,
+    len: usize,
+    out: *mut OrbitBuf,
+) -> bool {
+    // SAFETY: the caller's contract.
+    let description = modules::describe(&unsafe { read(name, len) });
+    let found = description.is_some();
+    if let Some(description) = description {
+        // SAFETY: the caller's contract.
+        unsafe { out.write(give(description)) };
+    }
+    found
+}
+
+/// # Safety
+/// `args` must point to `len` readable bytes, `out` to a buffer to write.
+#[no_mangle]
+unsafe extern "C" fn desktop_module_call(
+    module: i32,
+    method: i32,
+    args: *const u8,
+    len: usize,
+    out: *mut OrbitBuf,
+) {
+    // SAFETY: the caller's contract.
+    let args = unsafe { read(args, len) };
+    let result = modules::call(module as usize, method as usize, &args);
+    // SAFETY: the caller's contract.
+    unsafe { out.write(give(result)) };
+}
+
 /// `console`: levels 2 and 3 (warn, error) to stderr.
 ///
 /// # Safety
@@ -109,7 +183,7 @@ extern "C" fn desktop_listening() {
 unsafe extern "C" fn desktop_log(level: i32, text: *const u8, len: usize) {
     use std::io::Write;
     // SAFETY: the caller's contract.
-    let text = String::from_utf8_lossy(unsafe { std::slice::from_raw_parts(text, len) });
+    let text = unsafe { read(text, len) };
     // A closed terminal is no reason to stop the app.
     let _ = if level >= 2 {
         writeln!(std::io::stderr(), "{text}")

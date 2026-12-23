@@ -20,6 +20,18 @@ vello = "0.12"
 winit = "0.30"
 pollster = "0.4"
 
+# The network (web.rs). `reqwest` opens the WebSockets' connections too: one
+# TLS stack, one proxy setting.
+base64 = "0.23"
+cookie_store = { version = "0.22", default-features = false, features = ["preserve_order"] }
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+getrandom = "0.4"
+hyper = { version = "1", features = ["client", "http1"] }
+psl = "2"
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "http2", "system-proxy", "gzip", "brotli"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+
 [build-dependencies]
 cc = "1"
 
