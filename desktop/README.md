@@ -15,7 +15,9 @@ the published package, and changes nothing outside this folder.
 
 Building needs Rust, Node 22, CMake, Ninja, a C++ compiler, and the `ream` CLI
 (or `REAM=/path/to/ream`) for the style table; on Linux, ICU's headers too
-(`libicu-dev`). Running needs none of them.
+(`libicu-dev`). Running needs none of them. On Windows (10 1703 or later), build
+from the "x64 Native Tools" prompt of Visual Studio, whose compiler Hermes
+needs.
 
 ```sh
 pnpm install                             # in orbit's root, once
@@ -28,8 +30,8 @@ pnpm demo:form                           # a sign-in form
 pnpm demo:gallery                        # images
 pnpm demo:notes                          # notes kept in a local database
 pnpm bench                               # scrolls 600 frames, prints JSON
-./target/release/orbit-desktop --bench=600 --uncapped    # without vsync
-./target/release/orbit-desktop other.hbc --id=com.example.app    # another app's bytecode
+node scripts/run.mjs --bench=600 --uncapped              # without vsync
+node scripts/run.mjs other.hbc --id=com.example.app      # another app's bytecode
 ```
 
 "Block JS for 2 s" shows what the design buys: the list still scrolls and the
@@ -150,6 +152,11 @@ pnpm test:web       # orbit's web API conformance suite, in the executable
 pnpm test:storage   # files and databases, over two launches (Linux)
 pnpm test:picker    # the user's files, with a stand-in for the dialogs (Linux)
 ```
+
+Only Linux is tried for real. The Windows executable was built with MinGW, with
+stand-ins for what it lacks (ICU among them), and passes the same suites under
+Wine; Microsoft's compiler and a real Windows were not tried. For macOS the Rust
+side was type-checked, no more: neither Hermes nor the app was built for it.
 
 ## What the benchmark prints
 

@@ -245,7 +245,7 @@ fn the_caret_stays_in_view() {
     assert!(shown(&mut one.field) && one.field.scroll.0 == 0.0);
 
     let mut several = Typist::new(json!({ "padding": padding, "multiline": true }));
-    several.types("a text that is much taller than its field");
+    several.types("a text that is much taller than its field, whatever the font");
     assert!(shown(&mut several.field) && several.field.scroll.1 > 20.0);
     assert!(several.field.wheel(-1000.0) && !several.field.wheel(-1.0));
 }
@@ -261,7 +261,8 @@ fn the_mouse_places_the_caret_and_selects() {
     t.field.drag(-50.0, 20.0);
     t.command("c");
     assert_eq!(t.pocket.0.as_deref(), Some("^one two"));
-    t.field.click(20.0, 20.0, 2, false);
+    // In "one", past the "^", in any font.
+    t.field.click(28.0, 20.0, 2, false);
     t.command("c");
     assert!(t.pocket.0.as_deref().unwrap().contains("one"));
     assert!(!t.pocket.0.as_deref().unwrap().contains("two"));

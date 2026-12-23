@@ -9,8 +9,11 @@ const page = join(root, "webview", "page");
 const dist = join(page, "dist");
 mkdirSync(dist, { recursive: true });
 execFileSync(
-	join(root, "..", "node_modules", ".bin", "tailwindcss"),
-	["-i", join(root, "demo", "app.css"), "-o", join(dist, "app.css")],
+	process.execPath,
+	[
+		...[join(root, "..", "node_modules", "@tailwindcss", "cli", "dist", "index.mjs")],
+		...["-i", join(root, "demo", "app.css"), "-o", join(dist, "app.css")],
+	],
 	{ cwd: root, stdio: "inherit" },
 );
 copyFileSync(join(page, "index.html"), join(dist, "index.html"));
