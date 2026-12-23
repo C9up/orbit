@@ -1,9 +1,13 @@
-/** Notes kept in a local database, exported to a file: closed and opened
+/** Notes kept in a local database, exported to a file and imported from one
+ * the user chooses: closed and opened
  * again, the app finds them. */
 import { component, each, html, signal } from "@c9up/aurora/core";
-import { data } from "../js/files.js";
+import { openFile, saveFile } from "../js/picker.js";
 import { run } from "../js/run.js";
 import { openDatabase } from "../js/sqlite.js";
+
+const TEXT = [{ name: "Text", extensions: ["txt"] }];
+const BUTTON = "px-3 py-1 border border-slate-300 rounded-md";
 
 interface Note {
 	id: number;
@@ -45,17 +49,41 @@ const Notes = component(() => {
 		return load();
 	};
 	const save = async () => {
+		const file = await saveFile({ name: "notes.txt", filters: TEXT });
+		if (file === null) return "Export cancelled";
 		const text = notes().map((note) => `${note.text}\n`);
-		await data.writeText("notes.txt", text.join(""));
-		return `Exported ${notes().length} notes to notes.txt`;
+		await file.writeText(text.join(""));
+		return `Exported ${notes().length} notes to ${file.name}`;
+	};
+	const importFrom = async () => {
+		const file = await openFile({ filters: TEXT });
+		if (file === null) return "Import cancelled";
+		const lines = (await file.readText()).split(/\r?\n/);
+		const texts = lines
+			.map((line) => line.trim())
+			.filter((line) => line !== "");
+		const db = await database;
+		await db.runInTransaction(
+			texts.map((text) => ({
+				sql: "INSERT INTO notes (text) VALUES (?)",
+				params: [text],
+			})),
+		);
+		await load();
+		return `Imported ${texts.length} notes from ${file.name}`;
 	};
 	attempt(load);
 
 	return html`<div class="flex flex-col h-full p-4 gap-3 bg-slate-50">
 		<div class="flex items-center justify-between">
 			<p class="text-lg font-semibold">Notes</p>
-			<div class="px-3 py-1 border border-slate-300 rounded-md" @click=${() => attempt(save)}>
-				<p class="text-sm">Export</p>
+			<div class="flex gap-2">
+				<button class=${BUTTON} @click=${() => attempt(importFrom)}>
+					<p class="text-sm">Import…</p>
+				</button>
+				<button class=${BUTTON} @click=${() => attempt(save)}>
+					<p class="text-sm">Export…</p>
+				</button>
 			</div>
 		</div>
 		<input class="px-3 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-md"

@@ -42,6 +42,14 @@ interface NativeFiles {
 
 const native = () => nativeModule<NativeFiles>("OrbitFiles");
 
+/** The address of the file at `path` on the disk. */
+export function fileUri(path: string): string {
+	const parts = path.split(/[\\/]/);
+	// C:\a is /C:/a in an address.
+	if (parts[0] !== "") parts.unshift("");
+	return `file://${parts.map(encodeURIComponent).join("/")}`;
+}
+
 export class Folder {
 	readonly #root: "data" | "cache";
 
@@ -54,10 +62,7 @@ export class Folder {
 	 * show a new one under a new name.
 	 */
 	uri(path: string): string {
-		const parts = native().path(this.#root, path).split(/[\\/]/);
-		// C:\a is /C:/a in an address.
-		if (parts[0] !== "") parts.unshift("");
-		return `file://${parts.map(encodeURIComponent).join("/")}`;
+		return fileUri(native().path(this.#root, path));
 	}
 
 	/** The file's text, which must be UTF-8. */

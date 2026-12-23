@@ -17,6 +17,7 @@ mod js;
 mod memory;
 mod modules;
 mod paint;
+mod picker;
 mod room;
 mod scene;
 mod sqlite;
