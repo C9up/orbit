@@ -40,6 +40,17 @@ pub enum Pressed {
     Submit,
 }
 
+/// What a field's menu offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    SelectAll,
+}
+
 /// Edits of one kind in a row are undone at once.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Edit {
@@ -78,6 +89,8 @@ pub struct Field {
     lines: Option<(Option<f32>, Alignment)>,
     /// The caret moved: bring it into view.
     follow: bool,
+    /// ARGB.
+    ink: u32,
 }
 
 /// `maxlength` counts UTF-16 units.
@@ -127,6 +140,7 @@ impl Default for Field {
             scroll: (0.0, 0.0),
             lines: None,
             follow: false,
+            ink: 0xff00_0000,
         }
     }
 }
@@ -139,6 +153,7 @@ impl Field {
         let color = |key: &str, or: u32| props[key].as_i64().map_or(or, |c| c as u32);
         let size = props["fontSize"].as_f64().unwrap_or(14.0) as f32;
         let ink = color("color", 0xff00_0000);
+        self.ink = ink;
         let weight = match string("fontWeight") {
             "bold" => 700.0,
             weight => weight.parse().unwrap_or(400.0),
@@ -392,6 +407,48 @@ impl Field {
         selected.is_some()
     }
 
+    /// Whether `command` would do something now. Not whether there is
+    /// something to paste: another program may take long to say.
+    pub fn can(&self, command: Command) -> bool {
+        let selected = !self.editor.raw_selection().is_collapsed();
+        match command {
+            Command::Undo => self.editable && !self.undo.is_empty(),
+            Command::Redo => self.editable && !self.redo.is_empty(),
+            Command::Cut => self.editable && selected && !self.is_secret(),
+            Command::Copy => selected && !self.is_secret(),
+            Command::Paste => self.editable,
+            Command::SelectAll => !self.editor.raw_text().is_empty(),
+        }
+    }
+
+    pub fn run(&mut self, command: Command, clipboard: &mut dyn Clipboard) {
+        match command {
+            Command::Undo => self.travel(true),
+            Command::Redo => self.travel(false),
+            Command::Cut => {
+                if self.editable && self.copy(clipboard) {
+                    self.remove(|d| d.delete_selection());
+                }
+            }
+            Command::Copy => {
+                self.copy(clipboard);
+            }
+            Command::Paste => {
+                if let Some(text) = clipboard.read() {
+                    self.insert(&text);
+                    self.last = None;
+                }
+            }
+            Command::SelectAll => self.select_all(),
+        }
+    }
+
+    /// Its text is light, so what it is on is dark.
+    pub fn light_ink(&self) -> bool {
+        let [_, r, g, b] = self.ink.to_be_bytes().map(u32::from);
+        r * 299 + g * 587 + b * 114 > 128 * 1000
+    }
+
     /// `text` is what the key types, if anything.
     pub fn key(
         &mut self,
@@ -437,40 +494,24 @@ impl Field {
                 NamedKey::Backspace if word => self.remove(|d| d.backdelete_word()),
                 NamedKey::Backspace => self.remove(|d| d.backdelete()),
                 NamedKey::Delete if shift && !mac => {
-                    if self.copy(clipboard) {
-                        self.remove(|d| d.delete_selection());
-                    }
+                    self.run(Command::Cut, clipboard);
                 }
                 NamedKey::Delete if word => self.remove(|d| d.delete_word()),
                 NamedKey::Delete => self.remove(|d| d.delete()),
-                NamedKey::Insert if shift => {
-                    if let Some(text) = clipboard.read() {
-                        self.insert(&text);
-                    }
-                }
+                NamedKey::Insert if shift => self.run(Command::Paste, clipboard),
                 NamedKey::Enter if self.multiline => self.insert("\n"),
                 NamedKey::Enter => return Pressed::Submit,
                 NamedKey::Space if !command => self.insert(" "),
                 _ => return Pressed::Ignored,
             },
             Key::Character(letter) if command => match letter.to_lowercase().as_str() {
-                "a" => self.select_all(),
-                "c" => {
-                    self.copy(clipboard);
-                }
-                "x" => {
-                    if self.editable && self.copy(clipboard) {
-                        self.remove(|d| d.delete_selection());
-                    }
-                }
-                "v" => {
-                    if let Some(text) = clipboard.read() {
-                        self.insert(&text);
-                        self.last = None;
-                    }
-                }
-                "z" => self.travel(!shift),
-                "y" if !mac => self.travel(false),
+                "a" => self.run(Command::SelectAll, clipboard),
+                "c" => self.run(Command::Copy, clipboard),
+                "x" => self.run(Command::Cut, clipboard),
+                "v" => self.run(Command::Paste, clipboard),
+                "z" if shift => self.run(Command::Redo, clipboard),
+                "z" => self.run(Command::Undo, clipboard),
+                "y" if !mac => self.run(Command::Redo, clipboard),
                 _ => return Pressed::Ignored,
             },
             _ => match text {
@@ -492,6 +533,21 @@ impl Field {
             2 => d.select_word_at_point(x, y),
             _ => d.select_hard_line_at_point(x, y),
         });
+    }
+
+    /// The right button went down at (x, y) in the view: on the selection it
+    /// is about it, elsewhere it places the caret (macOS: selects the word).
+    pub fn right_click(&mut self, x: f32, y: f32) {
+        self.settle();
+        let (left, top) = self.origin();
+        let (text_x, text_y) = (f64::from(x - left), f64::from(y - top));
+        let on_selection = self.editor.selection_geometry().iter().any(|(b, _)| {
+            (b.x0..=b.x1).contains(&text_x) && (!self.multiline || (b.y0..=b.y1).contains(&text_y))
+        });
+        if !on_selection {
+            let clicks = if cfg!(target_os = "macos") { 2 } else { 1 };
+            self.click(x, y, clicks, false);
+        }
     }
 
     /// The mouse, still down, is at (x, y) in the view.

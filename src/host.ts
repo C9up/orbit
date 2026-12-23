@@ -9,6 +9,8 @@ import { useNativeMotion } from "./motion.js";
 export interface OrbitHost {
 	/** It wants each node's `semantics` prop (see `semantics.ts`): a desktop. */
 	readonly semantics?: boolean;
+	/** It has a mouse and says what is under it (`topHover`): a desktop. */
+	readonly hover?: boolean;
 	/** The root's size in dp. */
 	setViewport(width: number, height: number): void;
 	/** Apply a JSON batch of tree operations; returns the host's JSON report. */
@@ -31,7 +33,8 @@ export interface OrbitHost {
 	 * text fields (`topChange`, `topFocus`, `topBlur`, `topSubmit`, with the
 	 * text in `data`), `topScroll` from a scroll view with its offset in `y`
 	 * (dp), and `topViewport` on tag 0 when the window resized (the keyboard),
-	 * with `x`/`y` the new size in dp.
+	 * with `x`/`y` the new size in dp. A host with `hover` sends `topHover` with
+	 * the deepest view under the mouse each time it is another one, 0 for none.
 	 */
 	setEventHandler(
 		handler: (

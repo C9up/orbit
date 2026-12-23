@@ -18,6 +18,7 @@ mod folders;
 mod images;
 mod js;
 mod memory;
+mod menu;
 mod modules;
 mod paint;
 mod picker;

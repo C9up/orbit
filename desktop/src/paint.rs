@@ -7,6 +7,7 @@ use vello::{Glyph, Scene as Canvas};
 
 use crate::field::Field;
 use crate::images::{Decoded, Props};
+use crate::menu::Menu;
 use crate::scene::{Kind, Scene, View};
 use crate::text::Ink;
 
@@ -22,6 +23,7 @@ const fn is_clear(argb: u32) -> bool {
 /// How dark a pressed view gets: the ripple's stand-in.
 const PRESSED: Color = Color::from_rgba8(0, 0, 0, 24);
 const SELECTION: Color = Color::from_rgba8(59, 130, 246, 90);
+const MENU_SHADOW: Color = Color::from_rgba8(0, 0, 0, 70);
 const RING: Color = Color::from_rgb8(37, 99, 235);
 const THUMB: Color = Color::from_rgba8(120, 120, 120, 140);
 const THUMB_WIDTH: f64 = 6.0;
@@ -34,6 +36,50 @@ pub fn paint(scene: &mut Scene, canvas: &mut Canvas, scale: f64, width: f64, hei
         paint_view(scene, canvas, root, Affine::scale(scale), window);
     }
     scene.images.frame_done();
+}
+
+/// A field's menu, over everything.
+pub fn paint_menu(menu: &Menu, canvas: &mut Canvas, scale: f64) {
+    let [x, y, w, h] = menu.area.map(f64::from);
+    let at = Affine::scale(scale) * Affine::translate((x, y));
+    let bounds = Rect::new(0.0, 0.0, w, h);
+    let shadow = bounds + Vec2::new(0.0, 4.0);
+    canvas.draw_blurred_rounded_rect(at, shadow, MENU_SHADOW, 6.0, 6.0);
+    let shape = bounds.to_rounded_rect(6.0);
+    canvas.fill(
+        Fill::NonZero,
+        at,
+        color(menu.colors.background),
+        None,
+        &shape,
+    );
+    let edge = bounds.inset(-0.5).to_rounded_rect(5.5);
+    let border = color(menu.colors.border);
+    canvas.stroke(&Stroke::new(1.0), at, border, None, &edge);
+    let (row, side) = (f64::from(Menu::ROW), f64::from(Menu::SIDE));
+    let mut end = 0.0;
+    for (index, item) in menu.items.iter().enumerate() {
+        let top = f64::from(item.top);
+        if index > 0 && top > end {
+            let line = Rect::new(side, 0.0, w - side, 1.0) + Vec2::new(0.0, (end + top) / 2.0);
+            canvas.fill(Fill::NonZero, at, border, None, &line);
+        }
+        end = top + row;
+        if menu.chosen == Some(index) {
+            let chosen = Rect::new(4.0, top, w - 4.0, end).to_rounded_rect(4.0);
+            canvas.fill(Fill::NonZero, at, color(menu.colors.chosen), None, &chosen);
+        }
+        let write = |canvas: &mut Canvas, text: &Layout<Ink>, x: f64| {
+            let middle = top + (row - f64::from(text.height())) / 2.0;
+            paint_text(canvas, text, at * Affine::translate((x, middle)));
+        };
+        if let Some(text) = &item.text {
+            write(canvas, text, side);
+        }
+        if let Some(text) = &item.shortcut {
+            write(canvas, text, w - side - f64::from(text.width()));
+        }
+    }
 }
 
 /// `visible` is what clips have left of the window, in device px.
