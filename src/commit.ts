@@ -1,3 +1,4 @@
+import { effect, signal } from "@c9up/aurora/core";
 import {
 	E_ORBIT_COMMIT_FAILED,
 	E_ORBIT_NATIVE,
@@ -6,7 +7,12 @@ import {
 } from "./errors.js";
 import { currentHost, type OrbitHost } from "./host.js";
 import { dispatchKey } from "./keys.js";
-import { type NativeNode, type Props, setDirtyListener } from "./node.js";
+import {
+	type NativeNode,
+	type Props,
+	type State,
+	setDirtyListener,
+} from "./node.js";
 import { type ErrorListener, report } from "./report.js";
 import { viewportSize } from "./styles.js";
 
@@ -387,16 +393,69 @@ export interface MountOptions {
 	onError?: ErrorListener;
 }
 
-/** The mouse went from the nodes of `before` to `deepest`: returns those it is over. */
-function hoverPath(
-	before: readonly NativeNode[],
-	deepest: NativeNode | null,
-): readonly NativeNode[] {
-	const now = new Set<NativeNode>();
-	for (let node = deepest; node; node = node.parent) now.add(node);
-	for (const node of before) if (!now.has(node)) node.hover?.set(false);
-	for (const node of now) node.hover?.set(true);
-	return [...now];
+/** Where the mouse and the keyboard are, told to the elements there. */
+class Attention {
+	readonly #host: OrbitHost;
+	readonly #paths = new Map<State, readonly NativeNode[]>();
+	#focused: NativeNode | null = null;
+	readonly #under = signal<NativeNode | null>(null);
+
+	constructor(host: OrbitHost) {
+		this.#host = host;
+		if (!host.cursor) return;
+		let sent = "";
+		// Again when what is under the mouse changes its style.
+		effect(() => {
+			let cursor = "";
+			for (let at = this.#under(); at && cursor === ""; at = at.parent)
+				cursor = at.states?.cursor?.() ?? "";
+			if (cursor === sent) return;
+			sent = cursor;
+			this.#host.cursor?.(cursor === "auto" ? "" : cursor);
+		});
+	}
+
+	/** `state` is now that of `deepest` and of what it is in. */
+	#move(state: State, deepest: NativeNode | null): void {
+		const now = new Set<NativeNode>();
+		for (let node = deepest; node; node = node.parent) now.add(node);
+		for (const node of this.#paths.get(state) ?? [])
+			if (!now.has(node)) node.states?.set(state, false);
+		for (const node of now) node.states?.set(state, true);
+		this.#paths.set(state, [...now]);
+	}
+
+	hover(node: NativeNode | null): void {
+		this.#move("hover", node);
+		this.#under(node);
+	}
+
+	press(node: NativeNode | null): void {
+		this.#move("active", node);
+	}
+
+	focus(node: NativeNode | null, visible: boolean): void {
+		const before = this.#focused;
+		if (before !== node) {
+			this.#focused = node;
+			before?.states?.set("focus", false);
+			before?.states?.set("focus-visible", false);
+			node?.states?.set("focus", true);
+			this.#move("focus-within", node);
+		}
+		node?.states?.set("focus-visible", visible);
+		if (before === node) return;
+		tell(before, "blur");
+		tell(node, "focus");
+	}
+}
+
+function tell(node: NativeNode | null, type: "focus" | "blur"): void {
+	try {
+		node?.focusing?.[type]?.({ type });
+	} catch (error) {
+		report(error instanceof Error ? error : new Error(String(error)));
+	}
 }
 
 /** Mount a native tree; returns its root (`flush()` commits synchronously). */
@@ -406,14 +465,22 @@ export function mountTree(tree: NativeNode, options: MountOptions): Root {
 	mountedHost = host;
 	setDirtyListener(() => root.schedule());
 	host.setViewport(options.viewport.width, options.viewport.height);
-	let hovered: readonly NativeNode[] = [];
+	const attention = new Attention(host);
 	host.setEventHandler((tag, type, x, y, data) => {
 		if (type === "topScroll") {
 			for (const listener of byTag.get(tag)?.scrollListeners ?? []) listener(y);
 			return;
 		}
 		if (type === "topHover") {
-			hovered = hoverPath(hovered, byTag.get(tag) ?? null);
+			attention.hover(byTag.get(tag) ?? null);
+			return;
+		}
+		if (type === "topActive") {
+			attention.press(byTag.get(tag) ?? null);
+			return;
+		}
+		if (type === "topFocused") {
+			attention.focus(byTag.get(tag) ?? null, data === "visible");
 			return;
 		}
 		if (type === "topKeyDown" || type === "topKeyUp") {

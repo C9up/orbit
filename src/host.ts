@@ -9,8 +9,13 @@ import { useNativeMotion } from "./motion.js";
 export interface OrbitHost {
 	/** It wants each node's `semantics` prop (see `semantics.ts`): a desktop. */
 	readonly semantics?: boolean;
-	/** It has a mouse and says what is under it (`topHover`): a desktop. */
-	readonly hover?: boolean;
+	/**
+	 * It has a mouse and a keyboard, and says what they are on (`topHover`,
+	 * `topActive`, `topFocused`): a desktop.
+	 */
+	readonly states?: boolean;
+	/** The mouse's shape over what is under it, as CSS names it; "" for the host's own. */
+	cursor?(name: string): void;
 	/**
 	 * What the key numbered `id` does may be done, or not (`prevented`): the
 	 * answer to a `topKeyDown` with an `id` that is not 0.
@@ -38,8 +43,10 @@ export interface OrbitHost {
 	 * text fields (`topChange`, `topFocus`, `topBlur`, `topSubmit`, with the
 	 * text in `data`), `topScroll` from a scroll view with its offset in `y`
 	 * (dp), and `topViewport` on tag 0 when the window resized (the keyboard),
-	 * with `x`/`y` the new size in dp. A host with `hover` sends `topHover` with
-	 * the deepest view under the mouse each time it is another one, 0 for none.
+	 * with `x`/`y` the new size in dp. A host with `states` sends `topHover` with
+	 * the deepest view under the mouse each time it is another one, 0 for none;
+	 * so it does `topActive` with the one held down, and `topFocused` with the
+	 * one that has the keyboard, `data` being `visible` when it shows it.
 	 * `topKeyDown` and `topKeyUp`, from a host that takes `semantics.keys`, go
 	 * to the view with the keyboard, or to the app's root when none has it, the
 	 * key as JSON in `data`.

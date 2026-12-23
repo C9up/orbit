@@ -2,7 +2,7 @@ import { type Signal, signal } from "@c9up/aurora/core";
 import { colorToArgb } from "./color.js";
 import { E_ORBIT_STYLE_TABLE } from "./errors.js";
 import { linearGradient } from "./gradient.js";
-import type { Style } from "./node.js";
+import { STATES, type State, type Style } from "./node.js";
 
 /**
  * Styles from the app's own Tailwind build.
@@ -94,8 +94,8 @@ export interface StyledElement {
 	classes(): readonly string[];
 	/** The attribute's value, `""` when present without one, null when absent. */
 	attribute(name: string): string | null;
-	/** The mouse is over it or something in it; never, without the method. */
-	hovered?(): boolean;
+	/** Whether it is hovered, focused…; never, without the method. */
+	state?(name: State): boolean;
 	readonly parent: StyledElement | null;
 	/** The element sibling just before this one, if any. */
 	readonly previous: StyledElement | null;
@@ -127,6 +127,8 @@ export interface Computed {
 	flex: boolean;
 	/** `overflow(-y): auto | scroll`. */
 	scroll: boolean;
+	/** The mouse's shape over it. */
+	cursor?: string;
 	/** `::placeholder`'s colour, for a text field. */
 	placeholder?: string;
 	vars: ReadonlyMap<string, string>;
@@ -205,6 +207,9 @@ export function isStyleTable(v: unknown): v is StyleTable {
 				v.fonts.every((f) => isObject(f) && typeof f.family === "string")))
 	);
 }
+
+const isState = (name: string): name is State =>
+	STATES.some((state) => state === name);
 
 /** Whether `cond`, or a condition in it, is `:hover`. */
 function onHover(cond: StyleCondition): boolean {
@@ -342,8 +347,10 @@ function holds(cond: StyleCondition, el: StyledElement): boolean {
 	if ("dir" in cond) return cond.dir === "ltr";
 	if ("has" in cond) return contains(el, cond.has);
 	if ("position" in cond) return atPosition(el, cond.position, cond.of);
-	// Hovered: only where a pointer is (a desktop); a touch screen never is.
-	if ("state" in cond && cond.state === "hover") return el.hovered?.() ?? false;
+	// hover, focus, active: only where a pointer and a keyboard are (a
+	// desktop); a touch screen never is.
+	if ("state" in cond && isState(cond.state))
+		return el.state?.(cond.state) ?? false;
 	return false;
 }
 
@@ -1058,6 +1065,7 @@ function apply(
 		fontSize: number;
 		weight: number;
 		color?: string;
+		cursor?: string;
 	},
 ): void {
 	const len = (x: string) => length(x, state.fontSize);
@@ -1282,6 +1290,9 @@ function apply(
 				"position",
 				v === "absolute" || v === "fixed" ? "absolute" : "relative",
 			);
+			return;
+		case "cursor":
+			state.cursor = v;
 			return;
 		case "overflow":
 		case "overflow-y":
@@ -1559,8 +1570,8 @@ function varsId(vars: ReadonlyMap<string, string> | undefined): number {
 	return id;
 }
 
-/** `:hover` among the attributes a shape reads: no attribute is named so. */
-const HOVER = ":hover";
+/** `:hover`… among the attributes a shape reads: no attribute is named so. */
+const stateNames = new Map<string, State>(STATES.map((s) => [`:${s}`, s]));
 
 /** Whether `cond` looks at other elements; the attribute names it reads go to `attributes`. */
 function structural(cond: StyleCondition, attributes: Set<string>): boolean {
@@ -1568,7 +1579,7 @@ function structural(cond: StyleCondition, attributes: Set<string>): boolean {
 		if (cond.attribute !== "class") attributes.add(cond.attribute);
 		return false;
 	}
-	if ("state" in cond && cond.state === "hover") attributes.add(HOVER);
+	if ("state" in cond && isState(cond.state)) attributes.add(`:${cond.state}`);
 	if ("not" in cond) return cond.not.some((c) => structural(c, attributes));
 	if ("any" in cond) return cond.any.some((c) => structural(c, attributes));
 	if ("all" in cond) return cond.all.some((c) => structural(c, attributes));
@@ -1617,8 +1628,9 @@ function cacheKey(el: StyledElement, inherited: Style): string | null {
 			for (const cls of a.classes()) if (relatedRules.has(cls)) return null;
 	let key = `${head}|${inherited.fontSize}|${inherited.color}|${inherited.fontWeight}|${varsId(el.parent?.vars)}`;
 	for (const name of shape.attributes) {
-		if (name === HOVER) {
-			if (el.hovered?.()) key += "|hovered";
+		const state = stateNames.get(name);
+		if (state) {
+			if (el.state?.(state)) key += `|${name}`;
 			continue;
 		}
 		const value = el.attribute(name);
@@ -1724,6 +1736,7 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 		fontSize: typeof inheritedSize === "number" ? inheritedSize : 16,
 		weight: Number.isFinite(inheritedWeight) ? inheritedWeight : 400,
 		color: typeof inheritedColor === "string" ? inheritedColor : undefined,
+		cursor: undefined as string | undefined,
 	};
 	const style: Style = {};
 	// font-size, color and font-weight first: em lengths, currentcolor and
@@ -1758,6 +1771,7 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 		scroll: state.scroll,
 		vars,
 	};
+	if (state.cursor !== undefined) computed.cursor = state.cursor;
 	for (const [prop, raw] of placeholder) {
 		const v = substitute(raw, lookup);
 		if (prop === "color" && v !== null)

@@ -157,6 +157,10 @@ focus("search"); // the element with this id, as soon as it shows
 
 `pnpm demo:keys` has tabs, a menu and a message box made with these.
 
+The styles follow: `hover:`, `active:`, `focus:`, `focus-visible:`,
+`focus-within:`, their `group-*` and `peer-*`, and `cursor-*`. A phone, which
+says none of these states, styles as if they never held.
+
 Screen readers are told what the template says, through
 [accesskit](https://accesskit.dev): the tag (`<button>`, `<h1>`, `<li>`…), the
 `role`, `aria-label`, `aria-labelledby`, `aria-describedby`, `<label for>`,
@@ -219,10 +223,10 @@ one on screen and is drawn again with more.
 
 ## Not there
 
-- The variants `focus:`, `focus-visible:` and `active:`, and `cursor-*`. An
-  inline element inside a text is not hovered on its own.
+- An inline element inside a text is not hovered or pressed on its own. The
+  blue ring cannot be turned off (`outline-none`).
 - `preventDefault()` on what is typed in a field, Enter, Tab and the up and
-  down arrows aside. `@focus` and `@blur` outside a field.
+  down arrows aside.
 - In a field: spell checking, scrolling while a selection is
   dragged past the edge, the middle click's paste on Linux. `inputmode` and
   `autocomplete` do nothing.

@@ -17,7 +17,12 @@ const rule = (name: string, color: string, when: unknown[]) => ({
 });
 
 class DesktopHost extends FakeHost {
-	readonly hover = true;
+	readonly states = true;
+	readonly cursors: string[] = [];
+
+	cursor(name: string): void {
+		this.cursors.push(name);
+	}
 
 	over(tag: number): void {
 		this.handler?.(tag, "topHover", 0, 0, "");
@@ -60,6 +65,15 @@ beforeEach(() => {
 			},
 			rule("hover:bg-red", "#ff0000ff", [HOVER, MEDIA]),
 			rule("motion-reduce:hover:bg-red", "#ff0000ff", [MEDIA, HOVER, MEDIA]),
+			rule("active:bg-red", "#ff0000ff", [{ state: "active" }]),
+			rule("focus:bg-red", "#ff0000ff", [{ state: "focus" }]),
+			rule("focus-visible:bg-blue", "#0000ffff", [{ state: "focus-visible" }]),
+			rule("focus-within:bg-red", "#ff0000ff", [{ state: "focus-within" }]),
+			...["pointer", "wait"].map((shape) => ({
+				class: `cursor-${shape}`,
+				specificity: 10,
+				declarations: [["cursor", shape]],
+			})),
 			rule("print:bg-red", "#ff0000ff", [MEDIA]),
 			rule("group-hover:bg-red", "#ff0000ff", [
 				{ ancestor: { classes: ["group"], when: [HOVER] } },
@@ -133,5 +147,52 @@ describe("hover:", () => {
 		);
 		host.handler?.(at(10), "topHover", 0, 0, "");
 		expect(color(at(10))).toBe(BLUE);
+	});
+});
+
+describe("focus: and active:", () => {
+	it("hold for what has the keyboard and what is held down", () => {
+		const heard: string[] = [];
+		const hear = (event: { type: string }) => heard.push(event.type);
+		const { host, color, at } = show(
+			html`<div>
+				<div class="w-10 focus-within:bg-red active:bg-red">
+					<div class="w-20 focus:bg-red focus-visible:bg-blue" @focus=${hear} @blur=${hear}></div>
+				</div>
+				<div class="w-30"></div>
+			</div>`,
+			new DesktopHost(),
+		);
+		const send = (type: string, tag: number, data = "") =>
+			host.handler?.(tag, type, 0, 0, data);
+		send("topFocused", at(20));
+		expect([color(at(10)), color(at(20))]).toEqual([RED, RED]);
+		// The keyboard was used since: the same focus, now shown.
+		send("topFocused", at(20), "visible");
+		expect(color(at(20))).toBe(BLUE);
+		send("topFocused", at(30));
+		expect([color(at(10)), color(at(20))]).toEqual([null, null]);
+		expect(heard).toEqual(["focus", "blur"]);
+		send("topActive", at(20));
+		expect(color(at(10))).toBe(RED);
+		send("topActive", 0);
+		expect(color(at(10))).toBeNull();
+	});
+});
+
+describe("cursor-*", () => {
+	it("is the nearest one around the mouse, as it changes", () => {
+		const busy = signal(false);
+		const { host, at } = show(
+			html`<div>
+				<div class=${() => `w-10 ${busy() ? "cursor-wait" : "cursor-pointer"}`}><div class="w-20"></div></div>
+				<div class="w-30"></div>
+			</div>`,
+			new DesktopHost(),
+		);
+		host.over(at(20));
+		busy(true);
+		host.over(at(30));
+		expect(host.cursors).toEqual(["pointer", "wait", ""]);
 	});
 });
