@@ -33,6 +33,9 @@ void desktop_wake();
 void desktop_request_frame();
 void desktop_listening();
 void desktop_log(int32_t level, const uint8_t* text, size_t len);
+// modules.rs. False: the app has no such module.
+bool desktop_module_describe(const uint8_t* name, size_t len, OrbitBuf* out);
+void desktop_module_call(int32_t module, int32_t method, const uint8_t* args, size_t len, OrbitBuf* out);
 }
 
 namespace {
@@ -62,6 +65,7 @@ struct Host {
   // Past 5 nested timers one waits at least 4 ms, as in a browser.
   int nesting = 0;
   std::unique_ptr<jsi::Function> handler;
+  std::unique_ptr<jsi::Function> emitter;
 };
 
 // Never freed: the process may exit while the JS thread is still running.
@@ -312,6 +316,34 @@ void installHost(jsi::Runtime& rt) {
   rt.global().setProperty(rt, "__orbitHost", out);
 }
 
+// What src/modules.ts finds the app's native modules on. The desktop's have
+// no method that returns a promise.
+void installModules(jsi::Runtime& rt) {
+  jsi::Object out(rt);
+  method(rt, out, "describe", 1, [](jsi::Runtime& rt, const jsi::Value* a) {
+    std::string name = a[0].asString(rt).utf8(rt);
+    OrbitBuf description{};
+    if (!desktop_module_describe(reinterpret_cast<const uint8_t*>(name.data()), name.size(), &description)) {
+      return jsi::Value::null();
+    }
+    return jsi::Value(jsi::String::createFromUtf8(rt, takeString(description)));
+  });
+  method(rt, out, "call", 3, [](jsi::Runtime& rt, const jsi::Value* a) {
+    std::string args = a[2].asString(rt).utf8(rt);
+    OrbitBuf result{};
+    desktop_module_call(i32(a[0]), i32(a[1]), reinterpret_cast<const uint8_t*>(args.data()), args.size(), &result);
+    return jsi::Value(jsi::String::createFromUtf8(rt, takeString(result)));
+  });
+  method(rt, out, "callAsync", 4, [](jsi::Runtime& rt, const jsi::Value*) -> jsi::Value {
+    throw jsi::JSError(rt, "[orbit] no native method returns a promise on a desktop");
+  });
+  method(rt, out, "setEmitter", 1, [](jsi::Runtime& rt, const jsi::Value* a) {
+    host().emitter = std::make_unique<jsi::Function>(a[0].asObject(rt).asFunction(rt));
+    return jsi::Value::undefined();
+  });
+  rt.global().setProperty(rt, "__orbitNative", out);
+}
+
 // The bundle's bytecode, which the caller keeps for good.
 class Bundle : public jsi::Buffer {
  public:
@@ -386,6 +418,19 @@ extern "C" void orbit_js_event(
   });
 }
 
+// Any thread: a module's event, its payload as JSON.
+extern "C" void orbit_js_emit(
+    int32_t module, const uint8_t* event, size_t eventLen, const uint8_t* payload, size_t payloadLen) {
+  std::string name(reinterpret_cast<const char*>(event), eventLen);
+  std::string json(reinterpret_cast<const char*>(payload), payloadLen);
+  post([module, name = std::move(name), json = std::move(json)](jsi::Runtime& rt) {
+    if (host().emitter) {
+      host().emitter->call(
+          rt, jsi::Value(module), jsi::String::createFromUtf8(rt, name), jsi::String::createFromUtf8(rt, json));
+    }
+  });
+}
+
 // Any thread: the frame `__jshostRequestFrame` asked for.
 extern "C" void orbit_js_frame() {
   double ms = std::chrono::duration<double, std::milli>(Clock::now() - host().origin).count();
@@ -410,10 +455,12 @@ extern "C" void orbit_js_run(const uint8_t* bundle, size_t len, float width, flo
   jsi::Runtime& rt = *runtime;
   installGlobals(rt, width, height);
   installHost(rt);
+  installModules(rt);
   if (guarded(rt, [&] { rt.evaluateJavaScript(std::make_shared<Bundle>(bundle, len), "app.js"); })) {
     loop(rt);
   }
   // Its values must not outlive the runtime.
   host().handler.reset();
+  host().emitter.reset();
   host().timers.clear();
 }

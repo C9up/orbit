@@ -8,6 +8,7 @@
     "demo": "./target/release/orbit-desktop --title=\"orbit desktop\"",
     "bench": "./target/release/orbit-desktop --bench=600",
     "test": "cargo test",
+    "test:web": "node scripts/test-web.mjs",
     "build:webview": "node scripts/build-webview.mjs",
     "demo:webview": "node scripts/run-webview.mjs",
     "bench:webview": "node scripts/run-webview.mjs --bench=600"

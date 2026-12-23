@@ -47,9 +47,19 @@ scroll, gestures, animations   <----  mount operations, motion values
 - `src/window.rs`: the loop, the GPU surface, the mouse, the benchmark.
 - `src/js.cpp`: Hermes, its event loop, orbit's host in JSI. `src/js.rs`: its
   Rust side. `src/main.rs`: the options, the app's bytecode built in.
+- `src/modules.rs`: the native modules, as `@c9up/orbit/modules` finds them.
+  `src/web.rs`: the network under `fetch`, `XMLHttpRequest`, `WebSocket` and
+  `crypto`, with the system's proxy and trusted certificates.
 - `js/run.ts` is the app's `run()`.
 
 Sizes are laid out in dp and scaled when drawn, so text stays sharp on HiDPI.
+
+## Tests
+
+```sh
+pnpm test           # the Rust side
+pnpm test:web       # orbit's web API conformance suite, in the executable
+```
 
 ## What the benchmark prints
 
@@ -86,8 +96,9 @@ A webview always follows the screen's refresh, so compare `frameMs` without
 - Accessibility (AccessKit), keyboard focus, hover, cursors.
 - Images (the box keeps its place), backdrop blur.
 - Dragging the scrollbar, text selection, several windows, menus, dialogs.
-- Native modules: `fetch`, `WebSocket` and `crypto` need one, and there are no
-  files, no database. npm packages that need Node do not run.
+- Native modules but the network's: no files, no database. npm packages that
+  need Node do not run.
+- Cookies kept from one run to the next; streamed uploads.
 - `Intl`: Hermes is built without it.
 - Packaging: no installer, no signature. On Linux the executable needs the
   major version of ICU it was built with.
