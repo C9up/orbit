@@ -47,6 +47,29 @@ describe("text fields", () => {
 		});
 	});
 
+	it("follows a placeholder, a type and a state that change", () => {
+		const host = setup();
+		const hidden = signal(true);
+		const busy = signal(false);
+		const root = mount(
+			html`<div><input placeholder=${() => (hidden() ? "Secret" : "Shown")} type=${() => (hidden() ? "password" : "text")} ?disabled=${busy} /></div>`,
+			{ viewport },
+		);
+		expect(field(host).node.props).toMatchObject({
+			placeholder: "Secret",
+			secure: true,
+			editable: true,
+		});
+		hidden(false);
+		busy(true);
+		root.flush();
+		expect(field(host).node.props).toMatchObject({
+			placeholder: "Shown",
+			secure: false,
+			editable: false,
+		});
+	});
+
 	it("maps a textarea, a password and a disabled field", () => {
 		const host = setup();
 		mount(

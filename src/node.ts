@@ -136,6 +136,12 @@ export class NativeNode {
 	/** `@keydown`, `@keyup`. */
 	keys: KeyHandlers | null = null;
 	focusing: FocusHandlers | null = null;
+	/** Its `id` attribute (reactive), if it has one. */
+	id: (() => string | null) | null = null;
+	/** A checkbox or a radio button: what a press on it does. */
+	toggle: (() => void) | null = null;
+	/** A scroll view's offset (dp), as last heard from the host. */
+	scrollTop = 0;
 	/** On a host that says them. */
 	states: States | null = null;
 	/** An image's bytes, sent to the host's memory with the next commit. */

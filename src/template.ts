@@ -39,6 +39,7 @@ import {
 	afterCommit,
 	type MountOptions,
 	mountTree,
+	namedNode,
 	onEveryCommit,
 	type Root,
 	treeHost,
@@ -72,8 +73,9 @@ import {
 	States,
 	type Style,
 } from "./node.js";
+import { type OverlayOptions, setLayers } from "./overlay.js";
 import { report, setErrorListener } from "./report.js";
-import { bindSemantics } from "./semantics.js";
+import { bindSemantics, type Semantics } from "./semantics.js";
 import { Stack } from "./stack.js";
 import {
 	type Computed,
@@ -113,6 +115,33 @@ function isInline(n: TElement): boolean {
 	if (n.tag !== "a") return true;
 	return n.children.every((child) => child.kind !== "el" || isInline(child));
 }
+
+/** Inline in HTML, and a view of its own on native. */
+const INLINE_BOX = new Set(["input", "textarea", "button", "img", "svg"]);
+
+/** Whether `nodes` hold one of those, in the templates their slots hold too. */
+function holdsBox(
+	nodes: readonly TNode[],
+	values: readonly unknown[],
+): boolean {
+	const inValue = (v: unknown): boolean =>
+		Array.isArray(v)
+			? v.some(inValue)
+			: isTemplateResult(v) && holdsBox(parse(v.strings), v.values);
+	return nodes.some((n) =>
+		n.kind === "el"
+			? INLINE_BOX.has(n.tag) ||
+				(INLINE.has(n.tag) && holdsBox(n.children, values))
+			: n.parts.some((p) => typeof p === "number" && inValue(values[p])),
+	);
+}
+
+/**
+ * Whether an element made for text (`<span>`, `<p>`, `<label>`) holds what a
+ * native text cannot, a field or a drawing: it is a box then.
+ */
+const isTextBox = (n: TElement, values: readonly unknown[]): boolean =>
+	(isInline(n) || TEXT_BLOCK.has(n.tag)) && holdsBox(n.children, values);
 
 /**
  * A link: an `<a href>`. Sitting in a view, it is a touch target of its own
@@ -995,6 +1024,8 @@ interface Ctx {
 	parent: StyledElement | null;
 	/** The parent lays its children out as flex items: they shrink, as in CSS. */
 	flexParent: boolean;
+	/** In a `<label>` without `for`: the `id` a field there takes, for want of one. */
+	labelled?: string;
 	/** The element built just before in the same parent (`peer-*`). */
 	siblings: { last: StyledElement | null };
 }
@@ -1113,8 +1144,11 @@ function childCtx(s: Styled, ctx: Ctx, own: Style = NO_STYLE): Ctx {
 		parent: s.el,
 		flexParent: untrack(s.computed).flex,
 		siblings: { last: null },
+		labelled: ctx.labelled,
 	};
 }
+
+let labels = 0;
 
 /** Keep `node`'s style props equal to `compute()`, patching what changed; returns the first. */
 function bindStyle(node: NativeNode, compute: () => Style): Style {
@@ -1203,8 +1237,10 @@ function withSemantics(
 	node: NativeNode,
 	el: TElement,
 	attrs: Attrs,
+	s: Styled,
 ): NativeNode {
 	node.states = attrs.states;
+	if (attrs.attributes.has("id")) node.id = () => attributeOf(attrs, "id");
 	// A field says its own.
 	if (node.viewName !== "OrbitTextInput") node.focusing = attrs.focusing;
 	node.keys = attrs.keys;
@@ -1215,6 +1251,7 @@ function withSemantics(
 		attrs.keys !== null,
 		attrs.attributes.keys(),
 		(name) => attributeOf(attrs, name),
+		() => s.computed().through === true,
 	);
 	return node;
 }
@@ -1260,7 +1297,7 @@ function scrollElement(
 	node.props = flatten(bindStyle(node, () => split(s.computed()).outer));
 	const { scrollY } = attrs;
 	if (scrollY) afterCommit(() => bindScrollY(node.tag, scrollY));
-	return withMotion(withSemantics(node, el, attrs), attrs);
+	return withMotion(withSemantics(node, el, attrs, s), attrs);
 }
 
 // On the web a scrolling element's padding, gap and flow lay out its content;
@@ -1331,11 +1368,9 @@ function inputElement(
 ): NativeNode {
 	const raw = new Map<string, unknown>();
 	for (const attr of el.attrs) raw.set(attr.name, attrValue(attr, values));
-	const type = str(raw.get("type") ?? "text").toLowerCase();
+	const said = (name: string) => attributeOf(attrs, name) ?? "";
 	const multiline = el.tag === "textarea";
 	const rowsAttr = Number(str(raw.get("rows")));
-	const maxLength = Number(str(raw.get("maxlength")));
-	const inputmode = str(raw.get("inputmode")).toLowerCase();
 	const node = new NativeNode("OrbitTextInput", {}, []);
 	const style = bindStyle(node, () => {
 		const c = s.computed();
@@ -1351,7 +1386,6 @@ function inputElement(
 	let version = 0;
 	node.props = {
 		...flatten(style),
-		placeholder: str(raw.get("placeholder")),
 		multiline,
 		// Bounded: the host measures the field on one sample line per row.
 		rows:
@@ -1360,14 +1394,34 @@ function inputElement(
 				: multiline
 					? 2
 					: 1,
-		secure: type === "password",
-		keyboard: KEYBOARDS[inputmode] ?? KEYBOARDS[type] ?? "text",
-		maxLength: Number.isFinite(maxLength) && maxLength > 0 ? maxLength : 0,
-		editable: !raw.has("disabled") || raw.get("disabled") === false,
 		autocomplete: str(raw.get("autocomplete")),
 		text: lastNative,
 		textVersion: version,
 	};
+	// What the template may change while the field shows.
+	let sent: Props | null = null;
+	effect(() => {
+		const type = said("type").toLowerCase();
+		const maxLength = Number(said("maxlength"));
+		const next: Props = {
+			placeholder: said("placeholder"),
+			secure: type === "password",
+			keyboard:
+				KEYBOARDS[said("inputmode").toLowerCase()] ?? KEYBOARDS[type] ?? "text",
+			maxLength: Number.isFinite(maxLength) && maxLength > 0 ? maxLength : 0,
+			editable: attributeOf(attrs, "disabled") === null,
+		};
+		const before = sent;
+		sent = next;
+		if (!before) {
+			Object.assign(node.props, next);
+			return;
+		}
+		const patch = Object.fromEntries(
+			Object.entries(next).filter(([key, value]) => before[key] !== value),
+		);
+		if (Object.keys(patch).length > 0) node.setProps(patch);
+	});
 	if (isGetter(bound)) {
 		let first = true;
 		effect(() => {
@@ -1413,7 +1467,181 @@ function inputElement(
 			call(raw.get("@keydown"), fieldEvent("keydown", value, "Enter"));
 		}
 	};
-	return withMotion(withSemantics(node, el, attrs), attrs);
+	return withMotion(withSemantics(node, el, attrs, s), attrs);
+}
+
+// ─── Checkboxes and radio buttons ────────────────────────────────
+
+/** The radio buttons of each `name`, whose choice is one. */
+const radios = new Map<string, Set<() => void>>();
+
+// What a browser draws, for one that no class sizes.
+const CHOSEN = "#2563eb";
+const TICK: SvgNode = {
+	t: "svg",
+	a: { viewBox: "0 0 16 16", fill: "none", stroke: "currentColor" },
+	c: [
+		{ t: "path", a: { d: "M4 8.5l2.5 2.5L12 5.5", "stroke-width": 2 }, c: [] },
+	],
+};
+const DOT: SvgNode = {
+	t: "svg",
+	a: { viewBox: "0 0 16 16", fill: "currentColor" },
+	c: [{ t: "circle", a: { cx: 8, cy: 8, r: 3 }, c: [] }],
+};
+
+/**
+ * `<input type="checkbox">`, `type="radio"`: a box that is pressed. It turns
+ * at once and says so (`@input`, `@change`, with `target.checked`), as in a
+ * browser; a bound `.checked` turns it when its value changes. `checked:` and
+ * `peer-checked:` follow. Without a size of its own it looks like a browser's.
+ */
+function toggleElement(
+	type: "checkbox" | "radio",
+	el: TElement,
+	values: readonly unknown[],
+	ctx: Ctx,
+	attrs: Attrs,
+): NativeNode {
+	const raw = new Map<string, unknown>();
+	for (const attr of el.attrs) raw.set(attr.name, attrValue(attr, values));
+	const bound = (name: string): (() => boolean) => {
+		const key = [`.${name}`, `?${name}`, name].find((k) => raw.has(k));
+		const value = key === undefined ? false : raw.get(key);
+		// `checked` alone, or `checked=""`, is checked.
+		const truth = (v: unknown) => (key === name && v === "") || Boolean(v);
+		return () => truth(isGetter(value) ? value() : value);
+	};
+	const wanted = { checked: bound("checked"), mixed: bound("indeterminate") };
+	const checked = signal(untrack(wanted.checked));
+	const mixed = signal(untrack(wanted.mixed));
+	// Only a change of what the template says: what the user chose stays else.
+	let first = true;
+	const follow = memo(() => wanted.checked());
+	const followMixed = memo(() => wanted.mixed());
+	effect(() => {
+		const [on, half] = [follow(), followMixed()];
+		if (!first)
+			untrack(() => {
+				checked(on);
+				mixed(half);
+				if (on) uncheckOthers();
+			});
+		first = false;
+	});
+	attrs.attributes.set("checked", () => checked());
+	attrs.attributes.set("indeterminate", () => mixed());
+	if (!attrs.attributes.has("aria-checked"))
+		attrs.attributes.set("aria-checked", () =>
+			mixed() ? "mixed" : String(checked()),
+		);
+
+	const off = () => void checked(false);
+	const name = type === "radio" ? (attributeOf(attrs, "name") ?? "") : "";
+	const group = radios.get(name) ?? new Set();
+	if (name !== "") {
+		radios.set(name, group.add(off));
+		collecting?.push(() => {
+			group.delete(off);
+			if (group.size === 0 && radios.get(name) === group) radios.delete(name);
+		});
+	}
+	const uncheckOthers = () => {
+		for (const other of group) if (other !== off) other();
+	};
+
+	const s = styled(el.tag, attrs, ctx);
+	const plain = memo(() => s.computed().box.width === undefined);
+	const tick = () => {
+		const mark = new NativeNode("OrbitVector", {}, []);
+		const style = bindStyle(mark, () => ({
+			width: 14,
+			height: 14,
+			opacity: checked() ? 1 : 0,
+		}));
+		mark.props = {
+			...flatten(style),
+			vector: {
+				color: colorToArgb("#ffffff"),
+				root: type === "radio" ? DOT : TICK,
+			},
+		};
+		return mark;
+	};
+	const node = new NativeNode("RCTView", {}, [
+		region(plain, (bare) => (bare ? [tick()] : [])),
+	]);
+	node.props = flatten(
+		bindStyle(node, () => {
+			const box = boxOf(s.computed(), ctx);
+			if (!plain()) return box;
+			const on = checked() || mixed();
+			// Over the box: Tailwind's base layer strips every field bare.
+			return {
+				...box,
+				width: 16,
+				height: 16,
+				borderWidth: 1,
+				borderColor: on ? CHOSEN : "#767676",
+				borderRadius: type === "radio" ? 8 : 3,
+				backgroundColor: on ? CHOSEN : "#ffffff",
+			};
+		}),
+	);
+
+	node.toggle = () => {
+		if (attributeOf(attrs, "disabled") !== null) return;
+		if (type === "radio" && checked()) return;
+		checked(type === "radio" || !checked());
+		mixed(false);
+		uncheckOthers();
+		const target = {
+			checked: checked(),
+			indeterminate: false,
+			value: attributeOf(attrs, "value") ?? "on",
+			name: attributeOf(attrs, "name") ?? "",
+		};
+		for (const event of ["input", "change"])
+			call(raw.get(`@${event}`), {
+				type: event,
+				target,
+				currentTarget: target,
+			});
+	};
+	const pressed = attrs.gestures.get("@click");
+	attrs.gestures.set("@click", (event) => {
+		untrack(() => node.toggle?.());
+		pressed?.(event);
+	});
+	withSemantics(node, { ...el, tag: type }, attrs, s);
+	return withMotion(withEvents(node, attrs), attrs);
+}
+
+/** The field a `<label>` holds, if it names none by its `for`. */
+function heldField(at: NativeNode): NativeNode | null {
+	for (const child of at.flatChildren()) {
+		const own = child.toggle || child.viewName === "OrbitTextInput";
+		const found = own ? child : heldField(child);
+		if (found) return found;
+	}
+	return null;
+}
+
+/** A label names the field it holds, as one with a `for` does. */
+function nameHeld(node: NativeNode, attrs: Attrs): void {
+	if (!attrs.attributes.has("for") && heldField(node))
+		attrs.attributes.set("for", () => heldField(node)?.id?.() ?? null);
+}
+
+/** A press on a `<label>` is one on the checkbox it names. */
+function labelPress(node: NativeNode, attrs: Attrs): void {
+	if (attrs.gestures.size > 0 || !attrs.attributes.has("for")) return;
+	node.props.gestures = GESTURES["@click"].flag;
+	node.onEvent = (type) => {
+		if (type !== "topPress") return;
+		const named = attributeOf(attrs, "for");
+		if (named) untrack(() => namedNode(named)?.toggle?.());
+	};
 }
 
 // ─── Images ──────────────────────────────────────────────────────
@@ -1534,7 +1762,7 @@ function imgElement(
 			node.setProps({ src: source(next) });
 		});
 	}
-	withSemantics(node, el, attrs);
+	withSemantics(node, el, attrs, s);
 	return withMotion(withEvents(node, attrs), attrs);
 }
 
@@ -1720,7 +1948,7 @@ function svgElement(
 		}
 	});
 	node.props = { ...flatten({ ...sized, ...box }), vector: initial };
-	withSemantics(node, el, attrs);
+	withSemantics(node, el, attrs, s);
 	return withMotion(withEvents(node, attrs), attrs);
 }
 
@@ -1736,6 +1964,19 @@ function element(
 		]);
 	}
 	const attrs = readAttrs(el, values);
+	const field = el.tag === "input" || el.tag === "textarea";
+	if (field && ctx.labelled && !attrs.attributes.has("id"))
+		attrs.attributes.set("id", ctx.labelled);
+	if (el.tag === "input") {
+		const type = attributeOf(attrs, "type")?.toLowerCase();
+		if (type === "checkbox" || type === "radio")
+			return toggleElement(type, el, values, ctx, attrs);
+		if (type === "range")
+			throw new E_ORBIT_UNSUPPORTED_ELEMENT([
+				'input type="range"',
+				"has no native mapping yet",
+			]);
+	}
 	const s = styled(el.tag, attrs, ctx);
 	if (el.tag === "input" || el.tag === "textarea") {
 		return inputElement(el, values, ctx, attrs, s);
@@ -1743,7 +1984,12 @@ function element(
 	if (el.tag === "img") return imgElement(el, values, attrs, s, ctx);
 	if (el.tag === "svg") return svgElement(el, values, ctx, attrs, s);
 	const own = TAG_TEXT[el.tag] ?? NO_STYLE;
-	if (TEXT_BLOCK.has(el.tag) || isInline(el)) {
+	// What the element is (a text, a scroll view, a flex container) is read once.
+	const first = untrack(s.computed);
+	const textBox = isTextBox(el, values);
+	// `inline-flex` lays out what a flex container holds, words included.
+	const isText = TEXT_BLOCK.has(el.tag) || isInline(el);
+	if (isText && !textBox && !first.flex) {
 		const node = new NativeNode(
 			"RCTText",
 			{},
@@ -1757,20 +2003,44 @@ function element(
 				);
 			}),
 		);
-		return withEvents(withSemantics(node, el, attrs), attrs);
+		withEvents(withSemantics(node, el, attrs, s), attrs);
+		if (el.tag === "label") labelPress(node, attrs);
+		return node;
 	}
-	// What the element is (a scroll view, a flex container) is read once.
-	const first = untrack(s.computed);
 	if (first.scroll) return scrollElement(el, values, ctx, attrs, s);
+	const inside = childCtx(s, ctx, own);
+	if (el.tag === "label" && !attrs.attributes.has("for")) {
+		labels += 1;
+		inside.labelled = `orbit-label-${labels}`;
+	}
 	const node = new NativeNode(
 		"RCTView",
 		{},
-		viewChildren(el.children, values, childCtx(s, ctx, own), first.flex),
+		viewChildren(el.children, values, inside, first.flex),
 	);
-	node.props = flatten(bindStyle(node, () => boxOf(s.computed(), ctx)));
-	withSemantics(node, el, attrs);
-	return withMotion(withEvents(node, attrs), attrs);
+	// Words beside a field or a drawing: on its line, as inline content is.
+	const line: Style = textBox && !first.flex ? LINE : NO_STYLE;
+	const alone: Style =
+		isInline(el) && !ctx.flexParent ? { alignSelf: "flex-start" } : NO_STYLE;
+	node.props = flatten(
+		bindStyle(node, () =>
+			isText
+				? { ...line, ...alone, ...boxOf(s.computed(), ctx) }
+				: boxOf(s.computed(), ctx),
+		),
+	);
+	if (el.tag === "label") nameHeld(node, attrs);
+	withSemantics(node, el, attrs, s);
+	withEvents(node, attrs);
+	if (el.tag === "label") labelPress(node, attrs);
+	return withMotion(node, attrs);
 }
+
+const LINE: Style = Object.freeze({
+	flexDirection: "row",
+	flexWrap: "wrap",
+	alignItems: "center",
+});
 
 function virtualText(
 	el: TElement,
@@ -1926,7 +2196,7 @@ function viewChildren(
 	for (const n of nodes) {
 		if (flexItems) flushRun();
 		if (n.kind === "el") {
-			if (isInline(n) && !flexItems && !isLink(n)) {
+			if (isInline(n) && !flexItems && !isLink(n) && !isTextBox(n, values)) {
 				flushText();
 				run.push(virtualText(n, values, ctx));
 			} else {
@@ -1995,6 +2265,42 @@ function slotValues(result: TemplateResult): unknown[] {
 	return result.values.map((value) => bindTemplateContext(result, value));
 }
 
+/** A layer above the app: where `at` says, or over the whole window. */
+function layerNode(
+	content: () => TemplateResult,
+	{ at }: OverlayOptions,
+	ctx: Ctx,
+): NativeNode {
+	const node = new NativeNode(
+		"RCTView",
+		{},
+		untrack(() => viewValue(content(), ctx)),
+	);
+	const place = memo(() => at?.() ?? null);
+	node.props = flatten(
+		bindStyle(node, () => {
+			const style: Style = { position: "absolute", left: 0, top: 0 };
+			if (!at) return { ...style, right: 0, bottom: 0 };
+			const to = place();
+			if (!to) return { ...style, opacity: 0 };
+			Object.assign(style, { left: to.x, top: to.y, opacity: 1 });
+			if (to.width !== undefined) style.width = to.width;
+			return style;
+		}),
+	);
+	if (currentHost().semantics !== true) return node;
+	// Not placed yet: nobody reads it, and no press stops at it.
+	const placed = memo(() => !at || place() !== null);
+	effect(() => {
+		const semantics: Semantics = placed()
+			? { layer: true }
+			: { layer: true, hidden: true, through: true };
+		node.setProps({ semantics });
+	});
+	node.pendingProps = null;
+	return node;
+}
+
 // The root text: a browser's 16px black, and Tailwind's preflight line height
 // (`html { line-height: 1.5 }`), a multiple each text applies to its own size.
 const ROOT_TEXT: Style = { fontSize: 16, color: "#000000", lineHeight: "1.5x" };
@@ -2030,11 +2336,22 @@ export function mount(result: TemplateResult, options: MountOptions): Root {
 		top,
 		true,
 	);
-	const tree = new NativeNode(
-		"RCTView",
-		{},
-		viewValue(result, childCtx(body, top)),
-	);
+	const inBody = childCtx(body, top);
+	const layers = new Region();
+	setLayers((content, options) => {
+		const [layer, disposers] = scoped(() =>
+			layerNode(content, options, inBody),
+		);
+		layers.set([...layers.items, layer]);
+		return () => {
+			layers.set(layers.items.filter((other) => other !== layer));
+			for (const end of disposers.splice(0)) end();
+		};
+	});
+	const tree = new NativeNode("RCTView", {}, [
+		...viewValue(result, inBody),
+		layers,
+	]);
 	tree.props = flatten(
 		bindStyle(tree, () => ({ flex: 1, ...boxOf(body.computed(), top) })),
 	);

@@ -54,6 +54,12 @@ export const E_ORBIT_UNSUPPORTED_ELEMENT = createError<[string, string]>(
 	"E_ORBIT_UNSUPPORTED_ELEMENT",
 );
 
+/** `overlay()` before `mount()`: there is nothing to show it above. */
+export const E_ORBIT_NOT_MOUNTED = createError(
+	"[orbit] nothing is mounted yet: open an overlay from the app",
+	"E_ORBIT_NOT_MOUNTED",
+);
+
 /** A block element inside text: native text holds only inline runs. */
 export const E_ORBIT_BLOCK_IN_TEXT = createError<[string]>(
 	"[orbit] <%s> cannot sit inside text on native",

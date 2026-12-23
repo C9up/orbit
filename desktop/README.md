@@ -168,6 +168,19 @@ Screen readers are told what the template says, through
 `@click` on a `<div>` is told as a button. orbit sends all that to hosts that
 ask for it (`src/semantics.ts`): phones do not yet.
 
+## What floats
+
+`overlay()` shows a template above the app, outside of any scroll or clipping;
+`boxOf()` and `watchBox()` say where an element is in the window, and
+`onPressOutside()` when the mouse goes down elsewhere (`src/overlay.ts`, in
+orbit itself). `pnpm demo:keys` builds its menu with them. On a phone the first
+three work the same, and nothing says `onPressOutside`.
+
+`<input type="checkbox">` and `type="radio"` are pressed, by the mouse, the
+keyboard or their `<label>`; `checked:` and `peer-checked:` follow.
+`pointer-events-none` lets the mouse through. No transform is drawn: the knob of
+a switch that moves by `translate-x-*` stays where it is.
+
 ## Tests
 
 ```sh
@@ -231,7 +244,8 @@ one on screen and is drawn again with more.
   dragged past the edge, the middle click's paste on Linux. `inputmode` and
   `autocomplete` do nothing.
 - Animated images (the first frame shows), AVIF, SVG files. Backdrop blur.
-- Dragging the scrollbar, selecting text outside a field, several windows, menus, dialogs.
+- Dragging the scrollbar, selecting text outside a field, several windows, menu bars.
+- `<select>` and `<input type="range">`, refused by name.
 - The user's folders: a dialog chooses files only, and what it chose is
   forgotten when the app closes. The Linux dialog's “read-only” is not heeded. Dropping files on the window.
 - Files read or written piece by piece: they cross to JS whole, as base64, up

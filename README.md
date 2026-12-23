@@ -123,6 +123,11 @@ On the maintainer's phone nebula's Button, Card and a list of Items render as
 Chromium does with the same stylesheet and font: across the screen's 55 boxes,
 heights and positions agree within 0.9 dp (a physical pixel is 0.36 dp there).
 
+A `<span>`, `<p>` or `<label>` that holds a field, a button, an image or a
+drawing is a box, its words beside it on the line; one with `inline-flex` is a
+flex container. `<input type="checkbox">` and `type="radio"` are boxes that are
+pressed, and say `@change` with `target.checked`.
+
 ## Vector drawings
 
 `<svg>` becomes a vector view. orbit-host (`crates/orbit-host/src/vector.rs`)

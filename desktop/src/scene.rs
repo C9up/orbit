@@ -434,8 +434,14 @@ impl Scene {
     /// while nothing has the keyboard.
     pub fn page(&self) -> Option<i32> {
         let root = self.root?;
-        match self.views.get(&root)?.children[..] {
-            [page] => Some(page),
+        let layer = |tag: &&i32| {
+            let says = self.views.get(tag).and_then(|view| view.says.as_ref());
+            says.is_some_and(|says| says.layer)
+        };
+        let children = &self.views.get(&root)?.children;
+        let mut pages = children.iter().filter(|tag| !layer(tag));
+        match (pages.next(), pages.next()) {
+            (Some(page), None) => Some(*page),
             _ => Some(root),
         }
     }
@@ -655,7 +661,8 @@ impl Scene {
     }
 
     /// The views under (x, y), from the root to the deepest. As on Android a
-    /// view is hit inside its parent's box only.
+    /// view is hit inside its parent's box only; with `pointer-events: none`,
+    /// neither it nor what it holds.
     pub fn path_at(&self, x: f32, y: f32) -> Vec<i32> {
         let mut path = Vec::new();
         let Some(root) = self.root else {
@@ -672,7 +679,8 @@ impl Scene {
                 let inside = view.animated.visible
                     && (0.0..view.frame[2]).contains(&inner_x)
                     && (0.0..view.frame[3]).contains(&inner_y);
-                inside.then_some((*tag, view, inner_x, inner_y + view.scroll))
+                let through = view.says.as_ref().is_some_and(|says| says.through);
+                (inside && !through).then_some((*tag, view, inner_x, inner_y + view.scroll))
             });
             let Some((tag, view, inner_x, inner_y)) = hit else {
                 return path;
@@ -926,6 +934,27 @@ mod tests {
         // What Tab skips, the app can still go to; not what takes no focus.
         assert_eq!(scene.focusable_named("in"), Some(3));
         assert_eq!(scene.focusable_named("out"), None);
+    }
+
+    #[test]
+    fn the_mouse_goes_through_what_says_so() {
+        let (mut host, mut scene) = (Host::default(), Scene::default());
+        commit(
+            &mut host,
+            &mut scene,
+            r#"[["c",1,"RCTView",{"width":100}],["c",2,"RCTView",{"height":40}],
+            ["c",3,"RCTView",{"position":"absolute","top":0,"left":0,"width":100,"height":40,"semantics":{"through":true}}],
+            ["c",4,"RCTView",{"height":40}],["k",3,[4]],["k",1,[2,3]],["r",1]]"#,
+        );
+        assert_eq!(scene.path_at(5.0, 5.0), [1, 2]);
+        // Nor is a layer the app's page.
+        assert_eq!(scene.page(), Some(1));
+        commit(
+            &mut host,
+            &mut scene,
+            r#"[["u",3,{"semantics":{"layer":true}}]]"#,
+        );
+        assert_eq!(scene.page(), Some(2));
     }
 
     #[test]

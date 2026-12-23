@@ -675,6 +675,13 @@ impl App {
         Self::tell(tag, "topPress", middle.to_string());
     }
 
+    /// Tell JS what a button goes down on: what is open elsewhere may close.
+    fn tell_down(&self) {
+        let (x, y) = self.cursor;
+        let on = self.scene.path_at(x, y).last().copied().unwrap_or(0);
+        Self::tell(on, "topDown", String::new());
+    }
+
     /// Tell JS where the mouse and the keyboard are, when that changed.
     fn tell_states(&mut self) {
         let (x, y) = self.cursor;
@@ -1425,6 +1432,7 @@ impl ApplicationHandler<()> for App {
             } => {
                 // Not in the middle of what the left one does.
                 if self.selecting.is_none() && !self.mouse_down {
+                    self.tell_down();
                     self.right_click();
                 }
             }
@@ -1446,6 +1454,9 @@ impl ApplicationHandler<()> for App {
                     .then(|| self.scene.path_at(x, y).last().copied())
                     .flatten();
                 self.redraw();
+                if down {
+                    self.tell_down();
+                }
                 let on_field = if down {
                     self.click()
                 } else {

@@ -96,6 +96,8 @@ export interface Computed {
 	scroll: boolean;
 	/** The mouse's shape over it. */
 	cursor?: string;
+	/** `pointer-events: none`. */
+	through?: boolean;
 	/** `::placeholder`'s colour, for a text field. */
 	placeholder?: string;
 	vars: ReadonlyMap<string, string>;
@@ -637,6 +639,7 @@ function apply(
 		weight: number;
 		color?: string;
 		cursor?: string;
+		through?: boolean;
 	},
 ): void {
 	const len = (x: string) => length(x, state.fontSize);
@@ -806,6 +809,9 @@ function apply(
 				"position",
 				v === "absolute" || v === "fixed" ? "absolute" : "relative",
 			);
+			return;
+		case "pointer-events":
+			state.through = v === "none";
 			return;
 		case "cursor":
 			state.cursor = v;
@@ -1233,6 +1239,7 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 		weight: Number.isFinite(inheritedWeight) ? inheritedWeight : 400,
 		color: typeof inheritedColor === "string" ? inheritedColor : undefined,
 		cursor: undefined as string | undefined,
+		through: false,
 	};
 	const style: Style = {};
 	// font-size, color and font-weight first: em lengths, currentcolor and
@@ -1266,6 +1273,7 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 		scroll: state.scroll,
 		vars,
 	};
+	if (state.through) computed.through = true;
 	if (state.cursor !== undefined) computed.cursor = state.cursor;
 	for (const [prop, raw] of placeholder) {
 		const v = substitute(raw, lookup);
