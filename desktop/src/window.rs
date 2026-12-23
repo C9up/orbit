@@ -26,6 +26,7 @@ use crate::images::{Decoded, Key as ImageKey};
 use crate::js;
 use crate::memory;
 use crate::paint;
+use crate::picker::Dialog;
 use crate::room::{Outcome, Room};
 use crate::scene::{Kind, Reader, Scene};
 
@@ -55,6 +56,8 @@ pub enum Post {
     /// A screen reader listens from now on, or what its user asks for.
     Listened,
     Asked(ActionRequest),
+    /// Open or Save As (picker.rs).
+    Dialog(Dialog),
     Quit(i32),
 }
 
@@ -904,6 +907,10 @@ impl App {
                 Post::Image { key, image } => self.scene.images.loaded(&key, image),
                 Post::Listened => self.untold = true,
                 Post::Asked(request) => self.asked(request),
+                Post::Dialog(dialog) => {
+                    let window = self.gpu.as_ref().map(|gpu| &*gpu.window);
+                    dialog.show(window, &self.options.title);
+                }
                 Post::Quit(code) => {
                     self.report.code = code;
                     event_loop.exit();

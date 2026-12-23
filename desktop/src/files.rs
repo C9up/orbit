@@ -74,7 +74,7 @@ struct Root {
     drafts: PathBuf,
 }
 
-fn failed(error: &std::io::Error, path: &str) -> Failure {
+pub fn failed(error: &std::io::Error, path: &str) -> Failure {
     let code = match error.kind() {
         ErrorKind::NotFound => "E_ORBIT_FILES_NOT_FOUND",
         _ => "E_ORBIT_FILES_FAILED",
@@ -87,7 +87,7 @@ fn text(args: &[Value], at: usize) -> &str {
 }
 
 /// A file's new content: `{text}` or `{base64}`.
-fn content(value: Option<&Value>) -> Result<Vec<u8>, Failure> {
+pub fn content(value: Option<&Value>) -> Result<Vec<u8>, Failure> {
     let part = |key: &str| value.and_then(|value| value[key].as_str());
     if let Some(text) = part("text") {
         return Ok(text.as_bytes().to_vec());
@@ -261,7 +261,7 @@ fn remove(at: &Path, recursive: bool) -> std::io::Result<()> {
     }
 }
 
-fn info(found: &fs::Metadata) -> Value {
+pub fn info(found: &fs::Metadata) -> Value {
     let modified = found
         .modified()
         .unwrap_or(SystemTime::UNIX_EPOCH)

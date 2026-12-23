@@ -13,6 +13,7 @@
     "test": "cargo test",
     "test:web": "node scripts/test-web.mjs",
     "test:storage": "node scripts/test-storage.mjs",
+    "test:picker": "node scripts/test-picker.mjs",
     "build:webview": "node scripts/build-webview.mjs",
     "demo:webview": "node scripts/run-webview.mjs",
     "bench:webview": "node scripts/run-webview.mjs --bench=600"

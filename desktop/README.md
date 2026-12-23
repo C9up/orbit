@@ -61,6 +61,8 @@ scroll, gestures, animations   <----  mount operations, motion values
 - `src/access.rs`: what a screen reader is told.
 - `src/files.rs`, `src/sqlite.rs`: files and databases, each on a thread of its
   own (`src/worker.rs`), in the app's folders (`src/folders.rs`).
+- `src/picker.rs`, `js/picker.ts`: the Open and Save As dialogs, and the files
+  chosen in them.
 - `js/run.ts` is the app's `run()`, `js/files.ts` and `js/sqlite.ts` the API
   of the two modules above.
 
@@ -94,6 +96,28 @@ when it is built, or `--id=`. Without one, both modules fail with
 Nothing is encrypted. Closing the window waits, up to 5 seconds, for the writes
 already asked.
 
+## The user's files
+
+```ts
+import { openFile, openFiles, saveFile } from "../js/picker.js";
+
+const filters = [{ name: "Text", extensions: ["txt", "md"] }];
+const file = await openFile({ filters }); // null: the user cancelled
+if (file !== null) await file.writeText((await file.readText()).trim());
+
+const copy = await saveFile({ name: "notes.txt", filters });
+await copy?.writeText("…");
+```
+
+The dialogs are the system's own, and the window goes on drawing behind them.
+An app reads and writes the files chosen in them and no other, until it closes.
+Saving replaces a file whole or not at all, and keeps its permissions; one with
+several names or another owner is written in place.
+
+One dialog at a time: another fails with `E_ORBIT_PICKER_BUSY`. On Linux they
+come from xdg-desktop-portal, or else from zenity; without either,
+`E_ORBIT_PICKER_UNAVAILABLE`.
+
 ## Images
 
 `<img src>` takes what it takes on a phone: `https://`, a file's address
@@ -124,6 +148,7 @@ ask for it (`src/semantics.ts`): phones do not yet.
 pnpm test           # the Rust side
 pnpm test:web       # orbit's web API conformance suite, in the executable
 pnpm test:storage   # files and databases, over two launches (Linux)
+pnpm test:picker    # the user's files, with a stand-in for the dialogs (Linux)
 ```
 
 ## What the benchmark prints
@@ -177,8 +202,10 @@ one on screen and is drawn again with more.
   `autocomplete` do nothing.
 - Animated images (the first frame shows), AVIF, SVG files. Backdrop blur.
 - Dragging the scrollbar, selecting text outside a field, several windows, menus, dialogs.
-- The user's own files: no open or save dialog, an app reads and writes its own
-  folders only. Large files cross to JS whole, as base64.
+- The user's folders: a dialog chooses files only, and what it chose is
+  forgotten when the app closes. The Linux dialog's “read-only” is not heeded. Dropping files on the window.
+- Files read or written piece by piece: they cross to JS whole, as base64, up
+  to 256 MB for the user's.
 - atlas on the local database: the connection has its shape, but atlas itself
   still needs Node, as do other npm packages.
 - Encrypted storage for tokens and passwords.

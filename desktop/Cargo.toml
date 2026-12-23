@@ -29,6 +29,9 @@ winit = "0.30"
 pollster = "0.4"
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "jpeg", "png", "webp"] }
 dirs = "7"
+# Open and Save As. `log`: how it says that a Linux has no dialog to show.
+rfd = "0.18"
+log = "0.4"
 arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
 
 # The network (web.rs). `reqwest` opens the WebSockets' connections too: one
@@ -43,7 +46,7 @@ reqwest = { version = "0.13", default-features = false, features = ["rustls", "h
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
 [dev-dependencies]
