@@ -157,3 +157,16 @@ fn an_open_menu_has_the_keyboard() {
     assert_eq!(menu_item_of(update.focus, &menu), menu.chosen);
     assert_eq!(menu_item_of(node_of(40), &menu), None);
 }
+
+#[test]
+fn what_takes_no_space_is_not_told() {
+    let mut scene = scene(&format!(
+        r#"[["c",1,"RCTView",{{}}],["c",2,"RCTView",{{"display":"none"}}],
+        ["c",3,"RCTView",{{"height":40,"semantics":{{"role":"button","press":true}}}}],
+        {TEXT},["c",92,"RCTRawText",{{"text":"Shown"}}],["c",93,"RCTText",{{}}],["k",93,[92]],
+        ["k",2,[3,91]],["k",1,[2,93]],["r",1]]"#
+    ));
+    let (_, update) = told(&mut scene);
+    assert!(!has(&update, 3) && !has(&update, 91));
+    assert!(has(&update, 93));
+}

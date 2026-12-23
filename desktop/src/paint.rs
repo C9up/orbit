@@ -124,9 +124,13 @@ fn paint_taken(
     // Outside what shows, a leaf or a box that clips draws nothing; any other
     // box may hold a child that overflows it.
     let reach = blur + spread.abs() + shadow_x.abs().max(shadow_y.abs()) + 1.0;
-    let on_screen = at
-        .transform_rect_bbox(bounds.inflate(reach, reach))
-        .overlaps(visible);
+    // `hidden` lays a view and all it holds out in no space: a text would still
+    // have its glyphs there.
+    let laid_out = w > 0.0 || h > 0.0;
+    let on_screen = laid_out
+        && at
+            .transform_rect_bbox(bounds.inflate(reach, reach))
+            .overlaps(visible);
     if !on_screen && (clips || view.children.is_empty()) {
         return;
     }
@@ -412,4 +416,30 @@ fn paint_thumb(canvas: &mut Canvas, at: Affine, bounds: Rect, content: f64, offs
         None,
         &thumb.to_rounded_rect(THUMB_WIDTH / 2.0),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use orbit_host::Host;
+
+    /// How much a text draws, in a box with these props.
+    fn drawn(props: &str) -> usize {
+        let (mut host, mut scene, mut out) = (Host::default(), Scene::default(), Vec::new());
+        let ops = format!(
+            r#"[["c",1,"RCTView",{{}}],["c",2,"RCTView",{props}],["c",3,"RCTText",{{}}],
+            ["c",4,"RCTRawText",{{"text":"Panel"}}],["k",3,[4]],["k",2,[3]],["k",1,[2]],["r",1]]"#
+        );
+        host.commit(ops.as_bytes(), &mut out).unwrap();
+        scene.apply(&out).unwrap();
+        let mut canvas = Canvas::new();
+        paint(&mut scene, &mut canvas, 1.0, 400.0, 800.0);
+        canvas.encoding().resources.glyphs.len()
+    }
+
+    #[test]
+    fn a_text_in_a_hidden_box_is_not_drawn() {
+        assert_eq!(drawn("{}"), 5);
+        assert_eq!(drawn(r#"{"display":"none"}"#), 0);
+    }
 }

@@ -257,7 +257,9 @@ impl Builder<'_> {
         let (kind, scroll) = (view.kind, f64::from(view.scroll));
         let children = view.children.clone();
 
-        let Some(role) = role_of(view, said) else {
+        // `hidden` lays a view and all it holds out in no space.
+        let laid_out = w > 0.0 || h > 0.0;
+        let Some(role) = role_of(view, said).filter(|_| laid_out) else {
             for child in children {
                 self.add(child, x, y - scroll, out);
             }
