@@ -7,6 +7,9 @@
 //! happens there, and orbit-host's state is that thread's. Scrolling,
 //! gestures and animations never wait for it.
 
+// On Windows, no console opens beside the window.
+#![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+
 mod access;
 mod assets;
 mod field;
@@ -148,8 +151,24 @@ fn give_memory_back() {
 #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
 const fn give_memory_back() {}
 
+/// What is printed still shows in the terminal the app is run from.
+#[cfg(windows)]
+fn join_terminal() {
+    const ATTACH_PARENT_PROCESS: u32 = u32::MAX;
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn AttachConsole(process: u32) -> i32;
+    }
+    // SAFETY: it takes no pointer, and fails when there is no terminal.
+    unsafe { AttachConsole(ATTACH_PARENT_PROCESS) };
+}
+
+#[cfg(not(windows))]
+const fn join_terminal() {}
+
 fn main() {
     let started = Instant::now();
+    join_terminal();
     give_memory_back();
     let code = run(started).unwrap_or_else(|error| {
         eprintln!("{error}");

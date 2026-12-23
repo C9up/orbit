@@ -52,7 +52,12 @@ fn main() {
         build.join("CMakeCache.txt").exists(),
         "Hermes is not built: run `pnpm build:hermes`"
     );
-    cc::Build::new()
+    let mut bridge = cc::Build::new();
+    if env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        // JSI throws, which Microsoft's compiler must be told.
+        bridge.flag("/EHsc");
+    }
+    bridge
         .cpp(true)
         .std("c++17")
         .file("src/js.cpp")
