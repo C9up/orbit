@@ -1,0 +1,23 @@
+# The benchmark's other side only: nothing of orbit uses it.
+[workspace]
+
+[package]
+name = "orbit-webview-bench"
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "The desktop demo in a Tauri webview, to compare with orbit's window"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sysinfo = "0.40"
+tauri = { version = "2", features = ["custom-protocol"] }
+
+[build-dependencies]
+tauri-build = "2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"

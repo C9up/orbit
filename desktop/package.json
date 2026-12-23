@@ -7,7 +7,10 @@
     "build:demo": "node scripts/build-demo.mjs",
     "demo": "node js/launch.mjs demo/dist/app.mjs --title \"orbit desktop\"",
     "bench": "node js/launch.mjs demo/dist/app.mjs --bench=600",
-    "test": "cargo test"
+    "test": "cargo test",
+    "build:webview": "node scripts/build-webview.mjs",
+    "demo:webview": "node scripts/run-webview.mjs",
+    "bench:webview": "node scripts/run-webview.mjs --bench=600"
   },
   "devDependencies": {
     "esbuild": "^0.27.0"

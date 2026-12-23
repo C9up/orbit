@@ -4,7 +4,7 @@
  *
  * The window takes the main thread, as macOS requires, and the app a worker.
  */
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -60,6 +60,13 @@ function spread(samples) {
 	return { p50: at(0.5), p95: at(0.95), p99: at(0.99), max: at(1) };
 }
 
+/** Linux: resident memory with shared pages divided among those sharing them. */
+function pssMb() {
+	if (process.platform !== "linux") return undefined;
+	const rollup = readFileSync("/proc/self/smaps_rollup", "utf8");
+	return Math.round((Number(/^Pss:\s+(\d+)/m.exec(rollup)?.[1]) * 1024) / 1e6);
+}
+
 if (values.bench && report.code === 0) {
 	const result = {
 		adapter: report.adapter,
@@ -68,7 +75,9 @@ if (values.bench && report.code === 0) {
 		launchToFirstFrameMs: Math.round(opened + (report.firstFrameMs ?? 0)),
 		frameMs: spread(report.intervals),
 		windowThreadMs: spread(report.busy),
+		processes: 1,
 		rssMb: Math.round(process.memoryUsage.rss() / 1e6),
+		pssMb: pssMb(),
 	};
 	console.log(JSON.stringify(result, null, 2));
 }
