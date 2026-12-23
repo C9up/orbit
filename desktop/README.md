@@ -53,7 +53,24 @@ Sizes are laid out in dp and scaled when drawn, so text stays sharp on HiDPI.
 - `windowThreadMs`: the window thread's work per frame, waiting for the screen
   left out. It includes submitting to the GPU, not the GPU's own time: compare
   `frameMs` with `--uncapped` for that.
-- `rssMb`: the process's resident memory at the end (GPU memory not included).
+
+- `processes`, `rssMb`, `pssMb`: every process the app takes. `pssMb` (Linux
+  only) divides shared pages among those sharing them: the fairer figure.
+
+## Against a webview
+
+`webview/` shows the same component (`demo/conversation.ts`) in a Tauri
+window. It is the benchmark's other side, and nothing else: orbit does not use
+it. It needs [Tauri's system packages](https://v2.tauri.app/start/prerequisites/).
+
+```sh
+pnpm build:webview
+pnpm demo:webview
+pnpm bench:webview
+```
+
+A webview always follows the screen's refresh, so compare `frameMs` without
+`--uncapped`. On macOS its processes are found by name: close Safari first.
 
 ## Not there
 
