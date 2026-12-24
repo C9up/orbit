@@ -195,6 +195,22 @@ describe("the app's style table", () => {
 		expect(hidden().display).toBe("none");
 	});
 
+	it("hides what has the hidden attribute, a flex box too", () => {
+		const hidden = signal(true);
+		const host = new FakeHost();
+		useHost(host);
+		const root = mount(
+			html`<div><div class="h-7 flex" ?hidden=${() => hidden()}></div></div>`,
+			{ viewport },
+		);
+		const display = () =>
+			propsOf(host, "RCTView", (p) => p.height === 28).display;
+		expect(display()).toBe("none");
+		hidden(false);
+		root.flush();
+		expect(display()).not.toBe("none");
+	});
+
 	it("matches a previous sibling (peer-*), and a viewport width (sm:)", () => {
 		const host = setup();
 		mount(

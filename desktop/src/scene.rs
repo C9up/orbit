@@ -3,8 +3,10 @@
 //! hit-testing and scrolling act on it. Nothing here touches the GPU.
 
 use std::collections::HashMap;
+use std::ops::Range;
 
 use parley::Layout;
+use serde_json::Value;
 use vello::kurbo::{BezPath, Cap, Join, Point};
 use vello::peniko::Fill;
 
@@ -57,6 +59,8 @@ pub enum Kind {
     Input,
     Image,
     Vector,
+    /// An element in a text: some of its words.
+    Run,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -138,6 +142,10 @@ pub struct View {
     /// there. A list learns its height as its rows are laid out.
     to_end: f32,
     encoded: Vec<u8>,
+    /// A `Kind::Run`: its bytes in the text, and a box for each line it is on,
+    /// from its own corner.
+    range: Range<usize>,
+    pub boxes: Vec<[f32; 4]>,
     /// Laid out when first drawn: a text never shown costs its measure alone.
     laid: Option<Layout<Ink>>,
 }
@@ -172,6 +180,8 @@ impl View {
             scroll_target: 0.0,
             to_end: 0.0,
             encoded: Vec::new(),
+            range: 0..0,
+            boxes: Vec::new(),
             laid: None,
         }
     }
@@ -186,6 +196,17 @@ impl View {
     /// A text's content.
     pub fn plain(&self) -> String {
         text::plain(&self.encoded)
+    }
+
+    /// Whether a point of its frame is on it.
+    fn covers(&self, x: f32, y: f32) -> bool {
+        let within = |[left, top, w, h]: [f32; 4]| {
+            (left..left + w).contains(&x) && (top..top + h).contains(&y)
+        };
+        match self.kind {
+            Kind::Run => self.boxes.iter().any(|lines| within(*lines)),
+            _ => within([0.0, 0.0, self.frame[2], self.frame[3]]),
+        }
     }
 
     fn set_text(&mut self, encoded: Vec<u8>) {
@@ -215,6 +236,8 @@ pub struct Scene {
     finished: HashMap<i32, Option<Finish>>,
     /// The views that have a finish, and the frames painted.
     players: HashMap<i32, Finish>,
+    /// The texts whose elements are to be placed again.
+    moved: Vec<i32>,
     pub frame: u64,
     scrolls: Vec<i32>,
 }
@@ -238,6 +261,7 @@ impl Scene {
             self.apply_one(&mut r).ok_or(BadOps)?;
         }
         self.finish();
+        self.place_runs();
         self.give_back(had);
         self.clamp_scrolls();
         Ok(())
@@ -272,8 +296,13 @@ impl Scene {
             }
             2 => {
                 self.forget(tag);
-                if let Some(View { image: Some(_), .. }) = self.views.remove(&tag) {
-                    self.images.release(tag);
+                if let Some(view) = self.views.remove(&tag) {
+                    if view.image.is_some() {
+                        self.images.release(tag);
+                    }
+                    if view.kind == Kind::Text {
+                        self.drop_runs(&view.children, &[]);
+                    }
                 }
                 self.scrolls.retain(|t| *t != tag);
                 self.early.remove(&tag);
@@ -291,6 +320,7 @@ impl Scene {
                     view.laid = None;
                 }
                 view.frame = frame;
+                self.moved.push(tag);
             }
             5 => {
                 let look = Look {
@@ -305,6 +335,7 @@ impl Scene {
             6 => {
                 let encoded = r.blob()?.to_vec();
                 self.views.get_mut(&tag)?.set_text(encoded);
+                self.moved.push(tag);
             }
             7 => self.root = Some(tag),
             8 => {
@@ -339,9 +370,76 @@ impl Scene {
                 let said = serde_json::from_slice(r.blob()?).ok()?;
                 self.views.get_mut(&tag)?.says = Some(Box::new(Says::read(&said)));
             }
+            14 => {
+                let said: Vec<(i32, usize, usize, Value)> =
+                    serde_json::from_slice(r.blob()?).ok()?;
+                let runs: Vec<i32> = said.iter().map(|(run, ..)| *run).collect();
+                let before = std::mem::take(&mut self.views.get_mut(&tag)?.children);
+                self.drop_runs(&before, &runs);
+                for (run, start, end, says) in said {
+                    let view = self
+                        .views
+                        .entry(run)
+                        .or_insert_with(|| View::new(Kind::Run));
+                    view.range = start..end;
+                    view.says = Some(Box::new(Says::read(&says)));
+                }
+                self.views.get_mut(&tag)?.children = runs;
+                self.moved.push(tag);
+            }
             _ => return None,
         }
         Some(())
+    }
+
+    fn drop_runs(&mut self, runs: &[i32], kept: &[i32]) {
+        for run in runs.iter().filter(|run| !kept.contains(run)) {
+            self.forget(*run);
+            self.views.remove(run);
+        }
+    }
+
+    /// Where the elements of the texts that changed are, now they are laid out.
+    fn place_runs(&mut self) {
+        for tag in std::mem::take(&mut self.moved) {
+            let Some(view) = self.views.get_mut(&tag) else {
+                continue;
+            };
+            if view.kind != Kind::Text || view.children.is_empty() {
+                continue;
+            }
+            let (runs, whole) = (view.children.clone(), view.plain());
+            let range_of = |run: &i32| self.views.get(run).map_or(0..0, |view| view.range.clone());
+            let ranges: Vec<_> = runs.iter().map(range_of).collect();
+            let Some(view) = self.views.get_mut(&tag) else {
+                continue;
+            };
+            let Some(layout) = view.text() else { continue };
+            let placed: Vec<_> = ranges
+                .into_iter()
+                .map(|range| text::boxes(layout, range))
+                .collect();
+            for (run, boxes) in runs.iter().zip(placed) {
+                let Some(view) = self.views.get_mut(run) else {
+                    continue;
+                };
+                let least = |at: usize| boxes.iter().map(|b| b[at]).fold(f32::MAX, f32::min);
+                let most = |at: usize| boxes.iter().map(|b| b[at] + b[at + 2]).fold(0.0, f32::max);
+                view.frame = if boxes.is_empty() {
+                    [0.0; 4]
+                } else {
+                    let (left, top) = (least(0), least(1));
+                    [left, top, most(0) - left, most(1) - top]
+                };
+                let [left, top, ..] = view.frame;
+                view.boxes = boxes
+                    .iter()
+                    .map(|[x, y, w, h]| [x - left, y - top, *w, *h])
+                    .collect();
+                let words = whole.get(view.range.clone()).unwrap_or("");
+                view.encoded = text::encode(words, 0, 0.0, 400, 0);
+            }
+        }
     }
 
     /// The ops are all read: what they changed starts to play.
@@ -792,9 +890,7 @@ impl Scene {
                 let left = view.frame[0] + view.animated.translate.0;
                 let top = view.frame[1] + view.animated.translate.1;
                 let (inner_x, inner_y) = (x - left, y - top);
-                let inside = view.animated.visible
-                    && (0.0..view.frame[2]).contains(&inner_x)
-                    && (0.0..view.frame[3]).contains(&inner_y);
+                let inside = view.animated.visible && view.covers(inner_x, inner_y);
                 let through = view.says.as_ref().is_some_and(|says| says.through);
                 (inside && !through).then_some((*tag, view, inner_x, inner_y + view.scroll))
             });
@@ -1100,6 +1196,37 @@ mod tests {
             r#"[["u",3,{"semantics":{"layer":true}}]]"#,
         );
         assert_eq!(scene.page(), Some(2));
+    }
+
+    #[test]
+    fn a_link_in_a_text_is_found_on_its_words_only() {
+        let (mut host, mut scene) = (Host::default(), Scene::default());
+        commit(
+            &mut host,
+            &mut scene,
+            r#"[["c",1,"RCTView",{}],["c",3,"RCTText",{"width":120,"height":40,"fontSize":16,"lineHeight":20}],
+            ["c",5,"RCTRawText",{"text":"See this "}],["c",7,"RCTVirtualText",{"semantics":{"role":"link","press":true}}],
+            ["c",9,"RCTRawText",{"text":"very long link"}],["c",11,"RCTRawText",{"text":" there"}],
+            ["k",7,[9]],["k",3,[5,7,11]],["k",1,[3]],["r",1]]"#,
+        );
+        let link = &scene.views[&7];
+        assert_eq!(link.plain(), "very long link");
+        assert_eq!(link.boxes.len(), 2, "{:?}", link.boxes);
+        let [x, y, w, h] = link.frame;
+        assert!(x == 0.0 && y == 0.0 && w > 80.0 && h == 40.0);
+        let first = link.boxes[0];
+        assert!(first[0] > 50.0);
+        assert_eq!(scene.path_at(first[0] + 3.0, 10.0), [1, 3, 7]);
+        // In its frame, and before its first word.
+        assert_eq!(scene.path_at(5.0, 10.0), [1, 3]);
+        assert_eq!(scene.path_at(5.0, 30.0), [1, 3, 7]);
+        assert_eq!(scene.focusables(), [7]);
+        // It moves with the words before it, and goes with its text.
+        commit(&mut host, &mut scene, r#"[["u",5,{"text":""}]]"#);
+        assert_eq!(scene.path_at(5.0, 10.0), [1, 3, 7]);
+        scene.focus = Some(7);
+        commit(&mut host, &mut scene, r#"[["k",1,[]]]"#);
+        assert!(scene.focus.is_none() && !scene.views.contains_key(&7));
     }
 
     #[test]

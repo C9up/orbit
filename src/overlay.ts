@@ -94,6 +94,27 @@ export function boxOf(id: string): Box | null {
 	return boxesOf(namedNode(id));
 }
 
+/**
+ * Scroll the nearest view that scrolls around the element with this `id`, as
+ * little as shows it whole: what a list does for the row its arrows are on,
+ * when the keyboard stays in a field. Nothing when it shows already.
+ */
+export function reveal(id: string): void {
+	const node = namedNode(id);
+	let scroller = node?.parent ?? null;
+	while (scroller && scroller.viewName !== "RCTScrollView")
+		scroller = scroller.parent;
+	const [box, seen] = [boxesOf(node), boxesOf(scroller)];
+	if (!scroller || !box || !seen) return;
+	const above = box.y - seen.y;
+	const below = box.y + box.height - seen.y - seen.height;
+	const by = above < 0 ? above : Math.max(0, Math.min(below, above));
+	if (by === 0) return;
+	treeHost().scroll(scroller.tag, by, false);
+	// The host tells of it later, and another call may come before.
+	scroller.scrollTop += by;
+}
+
 /** The text an element shows, and what it holds; "" when there is none. */
 export function textOf(id: string): string {
 	const read = (node: NativeNode): string =>

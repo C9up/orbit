@@ -170,3 +170,36 @@ fn what_takes_no_space_is_not_told() {
     assert!(!has(&update, 3) && !has(&update, 91));
     assert!(has(&update, 93));
 }
+
+#[test]
+fn a_list_s_button_tells_what_it_shows_and_the_choice_it_is_on() {
+    let ops = |active: &str| {
+        format!(
+            r#"[["c",1,"RCTView",{{}}],["c",3,"RCTView",{{"height":40,"semantics":{{"role":"combobox","press":true{active}}}}}],
+            {TEXT},["k",3,[91]],["c",5,"RCTView",{{"height":20,"semantics":{{"role":"option","press":true,"id":"b"}}}}],
+            ["k",1,[3,5]],["r",1]]"#
+        )
+    };
+    for (active, focus) in [("", 3), (r#","active":"b""#, 5), (r#","active":"gone""#, 3)] {
+        let mut scene = scene(&ops(active));
+        scene.focus = Some(3);
+        let (_, update) = told(&mut scene);
+        assert_eq!(node(&update, 3).value(), Some("Send it"));
+        assert_eq!(update.focus, node_of(focus));
+    }
+}
+
+#[test]
+fn a_link_is_told_in_its_sentence() {
+    let mut scene = scene(
+        r#"[["c",1,"RCTView",{}],["c",3,"RCTText",{"width":200,"height":20}],["c",5,"RCTRawText",{"text":"See "}],
+        ["c",7,"RCTVirtualText",{"semantics":{"role":"link","press":true}}],["c",9,"RCTRawText",{"text":"this"}],
+        ["k",7,[9]],["k",3,[5,7]],["k",1,[3]],["r",1]]"#,
+    );
+    let (_, update) = told(&mut scene);
+    assert_eq!(node(&update, 3).value(), Some("See this"));
+    assert_eq!(node(&update, 3).children(), [node_of(7)]);
+    let link = node(&update, 7);
+    assert_eq!((link.role(), link.label()), (Role::Link, Some("this")));
+    assert!(link.supports_action(Action::Click));
+}

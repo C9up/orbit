@@ -247,7 +247,7 @@ fn paint_taken(
                 }
             }
             Kind::Vector => paint_drawing(canvas, view, at),
-            Kind::View | Kind::Scroll | Kind::Image => {}
+            Kind::View | Kind::Scroll | Kind::Image | Kind::Run => {}
         }
     }
     if !view.children.is_empty() {
@@ -274,7 +274,7 @@ fn paint_taken(
             canvas.pop_layer();
         }
     }
-    if view.pressed {
+    if view.pressed && view.kind != Kind::Run {
         canvas.fill(Fill::NonZero, at, PRESSED, None, &shape);
     }
     if layered {
@@ -381,10 +381,24 @@ fn paint_ring(canvas: &mut Canvas, view: &View, parent: Affine) {
     let [_, _, w, h] = view.frame.map(f64::from);
     let at = place(view, &view.shown(), parent);
     let radii = radii_of(view);
-    let around =
-        |gap: f64| Rect::new(-gap, -gap, w + gap, h + gap).to_rounded_rect(grown(radii, gap));
-    canvas.stroke(&Stroke::new(4.0), at, Color::WHITE, None, &around(2.0));
-    canvas.stroke(&Stroke::new(2.0), at, RING, None, &around(2.0));
+    let whole = [Rect::new(0.0, 0.0, w, h)];
+    let lines: Vec<Rect> = view
+        .boxes
+        .iter()
+        .map(|b| b.map(f64::from))
+        .map(|[x, y, w, h]| Rect::new(x, y, x + w, y + h))
+        .collect();
+    // An element in a text: around its words, on each line they are on.
+    let boxes = if view.kind == Kind::Run {
+        &lines[..]
+    } else {
+        &whole
+    };
+    for area in boxes {
+        let around = |gap: f64| area.inflate(gap, gap).to_rounded_rect(grown(radii, gap));
+        canvas.stroke(&Stroke::new(4.0), at, Color::WHITE, None, &around(2.0));
+        canvas.stroke(&Stroke::new(2.0), at, RING, None, &around(2.0));
+    }
 }
 
 /// `focus`: it has the keyboard, and whether its caret shows now.
@@ -419,6 +433,9 @@ fn paint_field(canvas: &mut Canvas, field: &mut Field, focus: Option<bool>, at: 
 
 fn paint_text(canvas: &mut Canvas, layout: &Layout<Ink>, at: Affine) {
     for line in layout.lines() {
+        // The space a line wraps at hangs past its end: nothing is drawn there.
+        let metrics = line.metrics();
+        let end = metrics.offset + metrics.advance - metrics.hanging_advance;
         for item in line.items() {
             let PositionedLayoutItem::GlyphRun(glyphs) = item else {
                 continue;
@@ -431,14 +448,20 @@ fn paint_text(canvas: &mut Canvas, layout: &Layout<Ink>, at: Affine) {
                 .collect();
             let synthesis = run.synthesis();
             let ink = color(u32::from_be_bytes(glyphs.style().brush));
-            // What an IME is composing.
-            if glyphs.style().underline.is_some() {
-                let metrics = run.font_metrics();
-                let top = f64::from(glyphs.baseline() - metrics.underline_offset);
+            let metrics = run.font_metrics();
+            let mut rule = |offset: f32, size: f32| {
+                let top = f64::from(glyphs.baseline() - offset);
                 let left = f64::from(glyphs.offset());
-                let right = left + f64::from(glyphs.advance());
-                let line = Rect::new(left, top, right, top + f64::from(metrics.underline_size));
+                let right = f64::from((glyphs.offset() + glyphs.advance()).min(end));
+                let line = Rect::new(left, top, right, top + f64::from(size));
                 canvas.fill(Fill::NonZero, at, ink, None, &line);
+            };
+            // A link's, or what an IME is composing.
+            if glyphs.style().underline.is_some() {
+                rule(metrics.underline_offset, metrics.underline_size);
+            }
+            if glyphs.style().strikethrough.is_some() {
+                rule(metrics.strikethrough_offset, metrics.strikethrough_size);
             }
             let slant = synthesis
                 .skew()

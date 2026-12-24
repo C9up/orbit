@@ -1500,7 +1500,12 @@ impl ApplicationHandler<()> for App {
                 let on_field = if down {
                     self.click()
                 } else {
-                    self.selecting.take().is_some()
+                    let field = self.selecting.take();
+                    // As a browser: only a press that ends where it began.
+                    if let Some(tag) = field.filter(|tag| self.field_under() == Some(*tag)) {
+                        self.press(tag);
+                    }
+                    field.is_some()
                 };
                 if on_field {
                     return;

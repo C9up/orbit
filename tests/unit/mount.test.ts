@@ -416,7 +416,7 @@ describe("errors and colours", () => {
 	it("names an element with no native mapping", () => {
 		setup();
 		expectCode(
-			() => mount(html`<div><select></select></div>`, { viewport }),
+			() => mount(html`<div><canvas></canvas></div>`, { viewport }),
 			"E_ORBIT_UNSUPPORTED_ELEMENT",
 		);
 	});

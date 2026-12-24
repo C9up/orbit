@@ -36,6 +36,8 @@ pub struct Says {
     labelled_by: String,
     described_by: String,
     names: String,
+    /// The one of its choices it is on, by its id.
+    active: String,
     checked: Option<Toggled>,
     expanded: Option<bool>,
     selected: Option<bool>,
@@ -64,6 +66,7 @@ impl Says {
             labelled_by: text("labelledby"),
             described_by: text("describedby"),
             names: text("for"),
+            active: text("active"),
             checked: match said["checked"].as_str() {
                 Some("true") => Some(Toggled::True),
                 Some("false") => Some(Toggled::False),
@@ -198,7 +201,8 @@ fn text_in(scene: &Scene, tag: i32, out: &mut Vec<String>) {
         return out.push(says.label.clone());
     }
     let own = match view.kind {
-        Kind::Text => view.plain(),
+        // What it holds are some of its words.
+        Kind::Text | Kind::Run => return out.push(view.plain()),
         Kind::Image => view
             .image
             .as_ref()
@@ -289,6 +293,7 @@ impl Builder<'_> {
 
         let mut inside = Vec::new();
         match kind {
+            _ if role == Role::ComboBox => node.set_value(content(self.scene, tag)),
             Kind::Text if role == Role::Label => node.set_value(content(self.scene, tag)),
             Kind::Input => inside = self.field(&mut node, tag, x, y),
             Kind::Scroll => {
@@ -495,11 +500,17 @@ pub fn tree(scene: &mut Scene, menu: Option<&Menu>, title: &str, scale: f64) -> 
         builder.add(root, 0.0, 0.0, &mut children);
     }
     let focus = builder.scene.focus.filter(|_| builder.focused);
+    // A list's button keeps the keyboard: the reader is told of the choice.
+    let active = focus.and_then(|tag| {
+        let says = builder.scene.views.get(&tag)?.says.as_ref()?;
+        let at = node_of(*builder.ids.get(&says.active)?);
+        builder.nodes.iter().any(|(id, _)| *id == at).then_some(at)
+    });
     let mut window = Node::new(Role::Window);
     window.set_label(title);
     window.set_transform(Affine::scale(scale));
     let mut nodes = builder.nodes;
-    let mut focus = focus.map_or(WINDOW, node_of);
+    let mut focus = active.or(focus.map(node_of)).unwrap_or(WINDOW);
     if let Some(menu) = menu {
         children.push(MENU);
         focus = menu.chosen.map_or(MENU, item_of);

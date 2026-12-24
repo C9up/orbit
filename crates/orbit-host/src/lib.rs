@@ -21,6 +21,7 @@ use std::hash::{Hash, Hasher};
 use std::time::Instant;
 
 pub mod gesture;
+mod grid;
 pub mod motion;
 pub mod vector;
 
@@ -54,6 +55,9 @@ const OP_VECTOR: u8 = 11;
 const OP_SEMANTICS: u8 = 12;
 /// Likewise (src/finish.ts).
 const OP_FINISH: u8 = 13;
+/// The runs of a text that are elements of their own, for a host that asked
+/// what elements are: JSON, `[[tag, first byte, byte past the last, says], …]`.
+const OP_RUNS: u8 = 14;
 
 const KIND_VIEW: u8 = 0;
 const KIND_TEXT: u8 = 1;
@@ -90,6 +94,10 @@ impl Kind {
             _ => Kind::View,
         }
     }
+    /// It may be what a touch is on: a view, or an element in a text.
+    fn is_touched(self) -> bool {
+        self.is_layout() || self == Kind::VirtualText
+    }
     fn is_layout(self) -> bool {
         matches!(
             self,
@@ -103,6 +111,9 @@ impl Kind {
 struct RunWalk {
     done: HashSet<i32>,
     path: HashSet<i32>,
+    /// The bytes read so far, and the elements met: where each starts and ends.
+    len: usize,
+    elements: Vec<(i32, usize, usize)>,
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -112,6 +123,8 @@ struct TextStyle {
     /// The CSS font weight, 100..=900.
     weight: Option<u16>,
     italic: Option<bool>,
+    /// `run_flags` bits: underlined, struck through.
+    decoration: Option<i32>,
     line_height: Option<f32>,
     align: Option<u8>,
 }
@@ -123,6 +136,7 @@ impl TextStyle {
             size: self.size.or(base.size),
             weight: self.weight.or(base.weight),
             italic: self.italic.or(base.italic),
+            decoration: self.decoration.or(base.decoration),
             line_height: self.line_height.or(base.line_height),
             align: self.align.or(base.align),
         }
@@ -169,6 +183,7 @@ struct Mounted {
     semantics: Option<Value>,
     finish: Option<Value>,
     text: Vec<u8>,
+    elements: String,
     children: Vec<i32>,
 }
 
@@ -192,6 +207,8 @@ pub struct Host {
     mounted_root: Option<i32>,
     mounted: HashMap<i32, Mounted>,
     spans: HashMap<i32, Vec<u8>>,
+    /// By text: the elements in it (see `OP_RUNS`), when it has any.
+    elements: HashMap<i32, String>,
     measure_cache: HashMap<(u64, u32), (f32, f32)>,
     viewport: (f32, f32),
     measure: Option<MeasureFn>,
@@ -207,6 +224,7 @@ impl Default for Host {
             mounted_root: None,
             mounted: HashMap::new(),
             spans: HashMap::new(),
+            elements: HashMap::new(),
             measure_cache: HashMap::new(),
             viewport: (400.0, 800.0),
             measure: None,
@@ -462,9 +480,12 @@ fn style_of(props: &Map<String, Value>) -> Style {
             .unwrap_or(LengthPercentageAuto::auto()),
     };
     s.aspect_ratio = props.get("aspectRatio").and_then(num);
-    if props.get("display").and_then(Value::as_str) == Some("none") {
-        s.display = Display::None;
+    match props.get("display").and_then(Value::as_str) {
+        Some("none") => s.display = Display::None,
+        Some("grid") => s.display = Display::Grid,
+        _ => {}
     }
+    grid::apply(props, &mut s);
     s
 }
 
@@ -540,6 +561,13 @@ fn text_style_of(props: &Map<String, Value>) -> TextStyle {
             .get("fontStyle")
             .and_then(Value::as_str)
             .map(|s| s == "italic"),
+        decoration: props
+            .get("textDecoration")
+            .and_then(Value::as_str)
+            .map(|s| {
+                (i32::from(s.contains("underline")) << 2)
+                    | (i32::from(s.contains("line-through")) << 3)
+            }),
         line_height: props.get("lineHeight").and_then(num),
         align: props
             .get("textAlign")
@@ -557,7 +585,10 @@ fn text_style_of(props: &Map<String, Value>) -> TextStyle {
 /// A run's flags: bit 0 bold (600 and up), bit 1 italic, bits 4.. the weight.
 fn run_flags(style: &TextStyle) -> i32 {
     let weight = i32::from(style.weight.unwrap_or(400).clamp(1, 1000));
-    i32::from(weight >= 600) | (i32::from(style.italic.unwrap_or(false)) << 1) | (weight << 4)
+    i32::from(weight >= 600)
+        | (i32::from(style.italic.unwrap_or(false)) << 1)
+        | style.decoration.unwrap_or(0)
+        | (weight << 4)
 }
 
 fn put_i32(out: &mut Vec<u8>, v: i32) {
@@ -681,20 +712,22 @@ impl Host {
     /// The attributed text of a Text node: its runs with inherited styles.
     /// Refused (`E_ORBIT_TREE_TOO_DEEP`) when its runs nest past MAX_DEPTH
     /// or go round a cycle, as `check_depth` refuses such views.
-    fn encode_text(&self, tag: i32) -> Result<Vec<u8>, String> {
+    fn encode_text(&self, tag: i32) -> Result<(Vec<u8>, String), String> {
         if let Some(node) = self.nodes.get(&tag) {
             if node.kind == Kind::TextInput {
-                return Ok(encode_input_sample(&node.props));
+                return Ok((encode_input_sample(&node.props), String::new()));
             }
         }
         let mut runs: Vec<(TextStyle, String)> = Vec::new();
         let Some(node) = self.nodes.get(&tag) else {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), String::new()));
         };
         let base = text_style_of(&node.props);
         let mut walk = RunWalk {
             done: HashSet::new(),
             path: HashSet::from([tag]),
+            len: 0,
+            elements: Vec::new(),
         };
         self.collect_runs(&node.children, &base, &mut runs, 0, &mut walk)?;
         let mut out = Vec::new();
@@ -709,7 +742,14 @@ impl Host {
             put_i32(&mut out, text.len() as i32);
             out.extend_from_slice(text.as_bytes());
         }
-        Ok(out)
+        if walk.elements.is_empty() {
+            return Ok((out, String::new()));
+        }
+        let said = walk.elements.iter().map(|&(tag, start, end)| {
+            let says = self.nodes.get(&tag).and_then(|n| n.props.get("semantics"));
+            serde_json::json!([tag, start, end, says])
+        });
+        Ok((out, Value::Array(said.collect()).to_string()))
     }
 
     /// A text's runs, nested spans flattened. `check_depth` walks only the
@@ -744,11 +784,22 @@ impl Host {
                 continue;
             };
             match node.kind {
-                Kind::RawText => runs.push((inherited.clone(), node.text.clone())),
+                Kind::RawText => {
+                    walk.len += node.text.len();
+                    runs.push((inherited.clone(), node.text.clone()));
+                }
                 Kind::VirtualText | Kind::Text => {
                     let style = text_style_of(&node.props).over(inherited);
                     walk.path.insert(child);
+                    let says = node.props.get("semantics").is_some_and(Value::is_object);
+                    let at = walk.elements.len();
+                    if says {
+                        walk.elements.push((child, walk.len, walk.len));
+                    }
                     self.collect_runs(&node.children, &style, runs, depth + 1, walk)?;
+                    if says {
+                        walk.elements[at].2 = walk.len;
+                    }
                     walk.path.remove(&child);
                 }
                 Kind::View | Kind::Scroll | Kind::TextInput | Kind::Image | Kind::Vector => {}
@@ -837,9 +888,20 @@ impl Host {
             let fits =
                 |key: &str| node.props.get(key).and_then(Value::as_str) == Some("fit-content");
             let (wide, high) = (fits("width"), fits("height"));
-            let Some(id) = node.taffy.filter(|_| wide || high) else {
+            let clips = node.props.get("overflow").and_then(Value::as_str) == Some("hidden");
+            let Some(id) = node.taffy.filter(|_| wide || high || clips) else {
                 continue;
             };
+            // Only a grid's item is laid out by whether it clips.
+            let clips = clips
+                && node.kind != Kind::Scroll
+                && self.tree.parent(id).is_some_and(|parent| {
+                    let around = self.tree.style(parent);
+                    around.is_ok_and(|around| around.display == Display::Grid)
+                });
+            if !(wide || high || clips) {
+                continue;
+            }
             let mut style = style_for(node.kind, &node.props);
             if let Some(parent) = self.tree.parent(id) {
                 let around = self.tree.style(parent).map_err(|e| e.to_string())?;
@@ -848,7 +910,19 @@ impl Host {
                     FlexDirection::Row | FlexDirection::RowReverse
                 );
                 let align = style.align_self.unwrap_or(around.align_items);
-                if (if row { high } else { wide })
+                if around.display == Display::Grid {
+                    // What clips may be smaller than what it holds.
+                    if clips {
+                        style.overflow.x = taffy::style::Overflow::Hidden;
+                        style.overflow.y = taffy::style::Overflow::Hidden;
+                    }
+                    if wide && style.justify_self.is_none() {
+                        style.justify_self = Some(AlignItems::START);
+                    }
+                    if high && style.align_self.is_none() {
+                        style.align_self = Some(AlignItems::START);
+                    }
+                } else if (if row { high } else { wide })
                     && matches!(align, AlignItems::NORMAL | AlignItems::STRETCH)
                 {
                     style.align_self = Some(AlignItems::FLEX_START);
@@ -940,7 +1014,7 @@ impl Host {
                             let _ = self.tree.remove(id);
                         }
                     }
-                    if kind.is_layout() {
+                    if kind.is_touched() {
                         let flags = gesture_flags(&props);
                         gesture::with(|g| g.set_node(tag, flags, kind == Kind::Scroll));
                     }
@@ -973,7 +1047,7 @@ impl Host {
                         .cloned()
                         .unwrap_or_default();
                     if let Some(node) = self.nodes.get_mut(&tag) {
-                        if patch.contains_key("gestures") && node.kind.is_layout() {
+                        if patch.contains_key("gestures") && node.kind.is_touched() {
                             let flags = gesture_flags(&patch);
                             let scroll = node.kind == Kind::Scroll;
                             gesture::with(|g| g.set_node(tag, flags, scroll));
@@ -1051,7 +1125,12 @@ impl Host {
         }
         text_dirty.extend(self.owning_texts(&touched));
         for text in text_dirty {
-            let encoded = self.encode_text(text)?;
+            let (encoded, elements) = self.encode_text(text)?;
+            if elements.is_empty() {
+                self.elements.remove(&text);
+            } else {
+                self.elements.insert(text, elements);
+            }
             if self.spans.get(&text) != Some(&encoded) {
                 self.spans.insert(text, encoded);
                 if let Some(id) = self.nodes.get(&text).and_then(|n| n.taffy) {
@@ -1310,6 +1389,15 @@ impl Host {
                     attrs.extend_from_slice(&encoded);
                     mounted.text = encoded;
                 }
+                let elements = self.elements.get(&tag).map_or("", String::as_str);
+                if elements != mounted.elements {
+                    let said = if elements.is_empty() { "[]" } else { elements };
+                    attrs.push(OP_RUNS);
+                    put_i32(&mut attrs, tag);
+                    put_i32(&mut attrs, said.len() as i32);
+                    attrs.extend_from_slice(said.as_bytes());
+                    mounted.elements = elements.to_owned();
+                }
             } else {
                 let layout_children: Vec<i32> = node
                     .children
@@ -1360,6 +1448,7 @@ impl Host {
             }
             self.parent.remove(&tag);
             self.spans.remove(&tag);
+            self.elements.remove(&tag);
             gesture::with(|g| g.remove(tag));
             motion::with(|m| m.forget_view(tag));
             info.deleted.push(tag);
@@ -1687,7 +1776,7 @@ mod tests {
                 OP_FRAME => 16,
                 OP_VIEW_STYLE => 20,
                 OP_EFFECTS => 25,
-                OP_TEXT | OP_INPUT | OP_IMAGE | OP_VECTOR | OP_SEMANTICS | OP_FINISH => {
+                OP_TEXT | OP_INPUT | OP_IMAGE | OP_VECTOR | OP_SEMANTICS | OP_FINISH | OP_RUNS => {
                     4 + i32_at(i)
                 }
                 _ => panic!("unknown op {code}"),
@@ -2045,6 +2134,110 @@ mod tests {
         assert_eq!(frames[3], None);
     }
 
+    /// The frames of the children of a grid, each 10 high unless it says.
+    fn grid(grid: &str, items: &[&str]) -> Vec<[f32; 4]> {
+        let mut host = Host::default();
+        host.set_viewport(300.0, 600.0);
+        let mut ops = vec![format!(
+            r#"["c",1,"RCTView",{{}}],["c",3,"RCTView",{{"display":"grid",{grid}}}]"#
+        )];
+        let tags: Vec<i32> = (0..items.len() as i32).map(|i| 5 + 2 * i).collect();
+        for (tag, item) in tags.iter().zip(items) {
+            let inner = tag + 100;
+            ops.push(format!(
+                r#"["c",{tag},"RCTView",{{{item}}}],["c",{inner},"RCTView",{{"width":20,"height":10}}],["k",{tag},[{inner}]]"#
+            ));
+        }
+        ops.push(format!(r#"["k",3,{tags:?}],["k",1,[3]],["r",1]"#));
+        commit(&mut host, &format!("[{}]", ops.join(",")));
+        host.frames(&tags).into_iter().flatten().collect()
+    }
+
+    #[test]
+    fn a_grid_places_its_items_in_tracks() {
+        let thirds = r#""gridTemplateColumns":"minmax(0,1fr) minmax(0,1fr) minmax(0,1fr)","columnGap":15,"rowGap":5"#;
+        assert_eq!(
+            grid(thirds, &["", "", r#""gridColumnStart":"span 2""#, ""]),
+            [
+                [0.0, 0.0, 90.0, 10.0],
+                [105.0, 0.0, 90.0, 10.0],
+                [0.0, 15.0, 195.0, 10.0],
+                [210.0, 15.0, 90.0, 10.0]
+            ]
+        );
+        assert_eq!(
+            grid(
+                thirds,
+                &[
+                    r#""gridColumnStart":"1","gridColumnEnd":"-1""#,
+                    r#""gridColumnStart":"3""#
+                ]
+            ),
+            [[0.0, 0.0, 300.0, 10.0], [210.0, 15.0, 90.0, 10.0]]
+        );
+        assert_eq!(
+            grid(
+                r#""gridTemplateColumns":"50 1fr auto","width":200"#,
+                &["", "", ""]
+            ),
+            [
+                [0.0, 0.0, 50.0, 10.0],
+                [50.0, 0.0, 130.0, 10.0],
+                [180.0, 0.0, 20.0, 10.0]
+            ]
+        );
+        // As many as there is room for.
+        let filled = grid(
+            r#""gridTemplateColumns":"auto-fill(minmax(80,1fr))""#,
+            &[""; 4],
+        );
+        assert_eq!(filled[3], [0.0, 10.0, 100.0, 10.0]);
+        let down = r#""gridAutoFlow":"column","gridAutoColumns":"1fr""#;
+        assert_eq!(grid(down, &["", ""])[1], [150.0, 0.0, 150.0, 10.0]);
+    }
+
+    #[test]
+    fn a_grid_aligns_what_does_not_fill_its_cell() {
+        let halves = r#""gridTemplateColumns":"1fr 1fr","gridTemplateRows":"40""#;
+        let centred = format!(r#"{halves},"justifyItems":"center","alignItems":"center""#);
+        assert_eq!(grid(&centred, &[""]), [[65.0, 15.0, 20.0, 10.0]]);
+        let fitted = [
+            r#""width":"fit-content""#,
+            r#""justifySelf":"flex-end","height":"fit-content""#,
+        ];
+        assert_eq!(
+            grid(halves, &fitted),
+            [[0.0, 0.0, 20.0, 40.0], [280.0, 0.0, 20.0, 10.0]]
+        );
+        // What clips closes with its row.
+        let closed = r#""gridTemplateRows":"0fr""#;
+        assert_eq!(grid(closed, &[r#""overflow":"hidden""#])[0][3], 0.0);
+        assert_eq!(grid(closed, &[""])[0][3], 10.0);
+    }
+
+    #[test]
+    fn a_grid_told_nonsense_still_lays_out() {
+        for tracks in [
+            "auto-fill(auto)",
+            "auto-fill(10) auto-fill(10)",
+            "auto-fill(10) auto",
+            "auto-fill()",
+            "auto-fill(0)",
+            "minmax(1fr,2)",
+            "minmax(",
+            "NaNfr",
+            "-5",
+            "inf%",
+        ] {
+            let said = format!(r#""gridTemplateColumns":"{tracks}""#);
+            assert_eq!(
+                grid(&said, &["", r#""gridRowStart":"span 0""#]).len(),
+                2,
+                "{tracks}"
+            );
+        }
+    }
+
     #[test]
     fn a_translate_moves_a_view_and_what_it_holds_but_nothing_beside_it() {
         let mut host = Host::default();
@@ -2105,6 +2298,32 @@ mod tests {
         assert_eq!(sent(&same), 0);
         let (none, _) = commit(&mut host, r#"[["u",3,{"semantics":null}]]"#);
         assert_eq!(codes(&none), vec![OP_SEMANTICS]);
+    }
+
+    #[test]
+    fn a_text_s_elements_are_told_by_their_bytes() {
+        let mut host = Host::default();
+        let (first, _) = commit(
+            &mut host,
+            r#"[["c",1,"RCTView",{}],["c",3,"RCTText",{}],["c",5,"RCTRawText",{"text":"né "}],
+                ["c",7,"RCTVirtualText",{"textDecoration":"underline","gestures":1,"semantics":{"role":"link"}}],
+                ["c",9,"RCTRawText",{"text":"here"}],["c",11,"RCTVirtualText",{}],["c",13,"RCTRawText",{"text":"!"}],
+                ["k",7,[9]],["k",11,[13]],["k",3,[5,7,11]],["k",1,[3]],["r",1]]"#,
+        );
+        let runs = |ops: &[u8]| codes(ops).iter().filter(|c| **c == OP_RUNS).count();
+        let holds = |ops: &[u8], said: &str| ops.windows(said.len()).any(|w| w == said.as_bytes());
+        assert_eq!(runs(&first), 1);
+        assert!(holds(&first, r#"[[7,4,8,{"role":"link"}]]"#));
+        let flags = ((400i32 << 4) | 4).to_le_bytes();
+        assert!(first.windows(4).any(|w| w == flags));
+        let (longer, _) = commit(&mut host, r#"[["u",9,{"text":"there"}]]"#);
+        assert!(holds(&longer, r#"[[7,4,9,{"role":"link"}]]"#));
+        let (gone, _) = commit(&mut host, r#"[["k",3,[5,11]]]"#);
+        assert!(holds(&gone, "[]"));
+        assert_eq!(runs(&gone), 1);
+        // A host that never asked what elements are hears of none.
+        let (plain, _) = commit(&mut Host::default(), &nested_spans(3));
+        assert_eq!(runs(&plain), 0);
     }
 
     #[test]

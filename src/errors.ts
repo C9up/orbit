@@ -48,7 +48,7 @@ export const E_ORBIT_NATIVE = createError<[string]>(
 	"E_ORBIT_NATIVE",
 );
 
-/** An element with no native mapping yet (`<select>`, `<canvas>`, or `<text>` / a gradient inside an `<svg>`). */
+/** An element with no native mapping yet (`<select multiple>`, `<canvas>`, or `<text>` / a gradient inside an `<svg>`). */
 export const E_ORBIT_UNSUPPORTED_ELEMENT = createError<[string, string]>(
 	"[orbit] <%s> %s",
 	"E_ORBIT_UNSUPPORTED_ELEMENT",

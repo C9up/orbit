@@ -162,6 +162,10 @@ export type State = (typeof STATES)[number];
 export class States {
 	readonly #on = new Set<State>();
 	readonly #signals = new Map<State, Signal<boolean>>();
+	/** Some style or cursor reads one. */
+	get asked(): boolean {
+		return this.#signals.size > 0;
+	}
 	/** The mouse's shape over the element (reactive), when it asks for one. */
 	cursor: (() => string | undefined) | null = null;
 
@@ -243,6 +247,8 @@ export class NativeNode {
 	id: (() => string | null) | null = null;
 	/** A checkbox or a radio button: what a press on it does. */
 	toggle: (() => void) | null = null;
+	/** A `<select>`: a label may name it. */
+	select = false;
 	/** A scroll view's offset (dp), as last heard from the host. */
 	scrollTop = 0;
 	/** On a host that says them. */

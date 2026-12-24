@@ -40,6 +40,8 @@ export type Semantics = {
 	/** `aria-valuenow`, `-valuemin`, `-valuemax`: a progress bar's. */
 	value?: [number, number, number];
 	live?: "polite" | "assertive";
+	/** `aria-activedescendant`: what of it, or of its list, is chosen now. */
+	active?: string;
 };
 
 const ROLES: { [tag: string]: string } = {
@@ -124,6 +126,8 @@ function semanticsOf(
 			Number(read("aria-valuemin") ?? 0) || 0,
 			Number(read("aria-valuemax") ?? 100) || 0,
 		];
+	const active = read("aria-activedescendant");
+	if (active) out.active = active;
 	const live = read("aria-live");
 	if (live === "polite" || live === "assertive") out.live = live;
 	else if (live === null && role === "alert") out.live = "assertive";

@@ -45,6 +45,7 @@ export {
 	onPressOutside,
 	overlay,
 	type Place,
+	reveal,
 	textOf,
 	watchBox,
 	windowSize,

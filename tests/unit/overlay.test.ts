@@ -6,6 +6,7 @@ import {
 	onPressOutside,
 	overlay,
 	type Place,
+	reveal,
 	textOf,
 	useHost,
 	watchBox,
@@ -100,6 +101,29 @@ describe("watchBox", () => {
 		there(true);
 		root.flush();
 		expect(seen).toHaveLength(4);
+	});
+});
+
+describe("reveal", () => {
+	it("scrolls a list just enough to show a row", () => {
+		const rows = Array.from(
+			{ length: 12 },
+			(_, at) => html`<div id="row-${at}" class="h-15"></div>`,
+		);
+		const { host } = show(
+			html`<div><div class="overflow-y-auto">${rows}</div></div>`,
+		);
+		const by = () => host.scrolls.map(([, moved]) => moved);
+		reveal("row-0");
+		reveal("none");
+		expect(by()).toEqual([]);
+		// Twice before the host tells where the first one led.
+		reveal("row-10");
+		reveal("row-11");
+		reveal("row-11");
+		expect(by()).toEqual([60, 60]);
+		reveal("row-0");
+		expect(by()).toEqual([60, 60, -120]);
 	});
 });
 

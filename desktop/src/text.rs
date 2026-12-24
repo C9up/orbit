@@ -5,10 +5,11 @@
 //! Each thread has its own fonts: JS measures while the window draws.
 
 use std::cell::RefCell;
+use std::ops::Range;
 
 use parley::{
-    Alignment, AlignmentOptions, FontContext, FontFamily, FontStyle, FontWeight, GenericFamily,
-    Layout, LayoutContext, LineHeight, StyleProperty,
+    Affinity, Alignment, AlignmentOptions, Cursor, FontContext, FontFamily, FontStyle, FontWeight,
+    GenericFamily, Layout, LayoutContext, LineHeight, Selection, StyleProperty,
 };
 
 use crate::scene::Reader;
@@ -102,7 +103,13 @@ fn build(encoded: &[u8], max_width: f32) -> Option<Layout<Ink>> {
             let weight = FontWeight::new((run.flags >> 4) as f32);
             builder.push(StyleProperty::FontWeight(weight), range.clone());
             if run.flags & 2 != 0 {
-                builder.push(StyleProperty::FontStyle(FontStyle::Italic), range);
+                builder.push(StyleProperty::FontStyle(FontStyle::Italic), range.clone());
+            }
+            if run.flags & 4 != 0 {
+                builder.push(StyleProperty::Underline(true), range.clone());
+            }
+            if run.flags & 8 != 0 {
+                builder.push(StyleProperty::Strikethrough(true), range);
             }
         }
         builder.build(&text)
@@ -144,6 +151,25 @@ pub extern "C" fn measure_c(spans: *const u8, len: usize, max_width: f32) -> u64
 /// Encoded runs as a view `width` wide draws them.
 pub fn layout(encoded: &[u8], width: f32) -> Option<Layout<Ink>> {
     build(encoded, width)
+}
+
+/// Where some bytes of a text are: a box for each line, x, y, width, height.
+pub fn boxes(layout: &Layout<Ink>, range: Range<usize>) -> Vec<[f32; 4]> {
+    let at = |byte| Cursor::from_byte_index(layout, byte, Affinity::Downstream);
+    let end = Cursor::from_byte_index(layout, range.end, Affinity::Upstream);
+    Selection::new(at(range.start), end)
+        .geometry(layout)
+        .into_iter()
+        .map(|(b, line)| {
+            // Without the space the line wraps at.
+            let end = layout.get(line).map_or(b.x1, |line| {
+                let m = line.metrics();
+                f64::from(m.offset + m.advance - m.hanging_advance)
+            });
+            [b.x0, b.y0, b.x1.min(end) - b.x0, b.height()].map(|v| v as f32)
+        })
+        .filter(|[_, _, width, _]| *width > 0.0)
+        .collect()
 }
 
 /// One style as orbit-host encodes it, for what the host does not encode

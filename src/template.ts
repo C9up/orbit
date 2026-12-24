@@ -51,6 +51,7 @@ import {
 	E_ORBIT_INSECURE_IMAGE_URL,
 	E_ORBIT_INVALID_COLOR,
 	E_ORBIT_INVALID_SCROLL_BINDING,
+	E_ORBIT_NOT_MOUNTED,
 	E_ORBIT_UNSUPPORTED_ELEMENT,
 } from "./errors.js";
 import { bindFinish } from "./finish.js";
@@ -79,12 +80,18 @@ import {
 	States,
 	type Style,
 } from "./node.js";
-import { boxesOf, type OverlayOptions, setLayers } from "./overlay.js";
+import {
+	type Box,
+	boxesOf,
+	type OverlayOptions,
+	setLayers,
+} from "./overlay.js";
 import { report, setErrorListener } from "./report.js";
 import { bindSemantics, type Semantics } from "./semantics.js";
 import { Stack } from "./stack.js";
 import {
 	type Computed,
+	colorScheme,
 	computeStyle,
 	type StyledElement,
 	viewportSize,
@@ -109,8 +116,26 @@ const INLINE = new Set([
 	"small",
 	"code",
 	"a",
+	"u",
+	"s",
+	"del",
+	"ins",
+	"mark",
+	"kbd",
+	"samp",
+	"var",
+	"cite",
+	"dfn",
+	"q",
+	"abbr",
+	"time",
+	"data",
+	"output",
+	"bdi",
+	"sub",
+	"sup",
 ]);
-const UNSUPPORTED = new Set(["select", "canvas", "iframe"]);
+const UNSUPPORTED = new Set(["canvas", "iframe"]);
 
 /**
  * Inline, as CSS lays it out: a run inside the surrounding text. An `<a>`
@@ -123,7 +148,14 @@ function isInline(n: TElement): boolean {
 }
 
 /** Inline in HTML, and a view of its own on native. */
-const INLINE_BOX = new Set(["input", "textarea", "button", "img", "svg"]);
+const INLINE_BOX = new Set([
+	"input",
+	"textarea",
+	"select",
+	"button",
+	"img",
+	"svg",
+]);
 
 /** Whether `nodes` hold one of those, in the templates their slots hold too. */
 function holdsBox(
@@ -151,13 +183,25 @@ const isTextBox = (n: TElement, values: readonly unknown[]): boolean =>
 
 /**
  * A link: an `<a href>`. Sitting in a view, it is a touch target of its own
- * rather than a run of the text around it — a native text's runs cannot be
+ * rather than a run of the text around it — only a desktop's runs can be
  * pressed one by one — so links in a block (`<nav>`, `<li>`) each take their
  * line, as a row of them does in a `flex` parent.
  */
 function isLink(n: TElement): boolean {
 	return n.tag === "a" && n.attrs.some((attr) => attr.name === "href");
 }
+
+/** A link that is no part of the sentence around it, or cannot be. */
+const standsApart = (n: TElement, among: readonly TNode[]): boolean =>
+	isLink(n) &&
+	!(
+		currentHost().semantics === true &&
+		among.some(
+			(one) =>
+				one.kind === "text" &&
+				one.parts.some((part) => typeof part === "string" && /\S/.test(part)),
+		)
+	);
 
 /** Where a pressed `<a href>` goes: server-driven pages set it (`@c9up/orbit/pages`). */
 let followLink: ((href: string) => void) | undefined;
@@ -177,6 +221,15 @@ const TAG_TEXT: { [tag: string]: Style } = {
 	i: { fontStyle: "italic" },
 	small: { fontSize: 13 },
 	code: { fontFamily: "monospace" },
+	kbd: { fontFamily: "monospace" },
+	samp: { fontFamily: "monospace" },
+	var: { fontStyle: "italic" },
+	cite: { fontStyle: "italic" },
+	dfn: { fontStyle: "italic" },
+	u: { textDecoration: "underline" },
+	ins: { textDecoration: "underline" },
+	s: { textDecoration: "line-through" },
+	del: { textDecoration: "line-through" },
 };
 
 const ENTITIES: { [name: string]: string } = {
@@ -295,8 +348,7 @@ function parse(strings: TemplateStringsArray): TNode[] {
 			if (end < 0) end = s.length;
 			// CSS-like whitespace: runs collapse; edges are trimmed later, at block boundaries.
 			const collapsed = s.slice(i, end).replace(/\s+/g, " ");
-			if (collapsed.trim())
-				top().children.push({ kind: "text", parts: splitParts(collapsed) });
+			top().children.push({ kind: "text", parts: splitParts(collapsed) });
 			i = end;
 		}
 	}
@@ -309,6 +361,7 @@ const isBlock = (n: TNode | undefined) =>
 	n === undefined || (n.kind === "el" && !isInline(n));
 
 // A space next to a block boundary renders nothing in CSS; next to inline content it stays.
+// White space between blocks is no node at all.
 function trimAtBlocks(children: TNode[]): void {
 	children.forEach((n, i) => {
 		if (n.kind === "el") {
@@ -324,6 +377,8 @@ function trimAtBlocks(children: TNode[]): void {
 			n.parts[lastIndex] = last.trimEnd();
 		n.parts = n.parts.filter((p) => p !== "");
 	});
+	const kept = children.filter((n) => n.kind === "el" || n.parts.length > 0);
+	children.splice(0, children.length, ...kept);
 }
 
 // ─── Values ──────────────────────────────────────────────────────
@@ -439,7 +494,7 @@ type Use = "text" | "gesture" | "fixed";
 const usesCache = new WeakMap<TemplateStringsArray, Use[]>();
 
 /** Elements whose values are read once, by code of their own. */
-const READ_ONCE = new Set(["input", "textarea", "img", "svg"]);
+const READ_ONCE = new Set(["input", "textarea", "select", "img", "svg"]);
 
 function slotUses(strings: TemplateStringsArray): Use[] {
 	const cached = usesCache.get(strings);
@@ -1154,7 +1209,9 @@ function squared(box: Style, ctx: Ctx): Style {
 		typeof size === "string" && size.endsWith("%");
 	const around = ctx.around();
 	const row =
-		ctx.flexParent && !String(around.flexDirection ?? "row").startsWith("col");
+		ctx.flexParent &&
+		around.display !== "grid" &&
+		!String(around.flexDirection ?? "row").startsWith("col");
 	// A share of a height that nothing sets is none.
 	const unset = share(height) && around.height === undefined;
 	if (height !== undefined && !unset) out.height = height;
@@ -1290,6 +1347,24 @@ function gestureData(payload: unknown): { [key: string]: unknown } {
  * dp/s); a swipe is a pan that ended fast, with its `direction`. Every one
  * says where the finger is (see `GestureEvent`).
  */
+/**
+ * What a gesture's handler receives. The native side gives a gesture to one
+ * element, and does nothing of its own with it: a handler shared with a
+ * browser may ask for both.
+ */
+class Gesture implements GestureEvent {
+	readonly [data: string]: unknown;
+	readonly type: string;
+
+	constructor(type: string, data: { [key: string]: unknown }) {
+		Object.assign(this, data);
+		this.type = type;
+	}
+
+	preventDefault(): void {}
+	stopPropagation(): void {}
+}
+
 function withEvents(node: NativeNode, attrs: Attrs): NativeNode {
 	const { gestures } = attrs;
 	if (gestures.size === 0) return node;
@@ -1305,7 +1380,7 @@ function withEvents(node: NativeNode, attrs: Attrs): NativeNode {
 		const entry = byNative.get(type);
 		if (!entry) return;
 		const [eventType, handler] = entry;
-		handler({ ...gestureData(payload), type: eventType });
+		handler(new Gesture(eventType, gestureData(payload)));
 	};
 	return node;
 }
@@ -1362,8 +1437,9 @@ function scrollElement(
 		const outer: Style = {};
 		const content: Style = {};
 		for (const [key, value] of Object.entries(boxOf(c, ctx)))
-			(CONTENT_KEYS.has(key) ? content : outer)[key] = value;
-		if (c.flex && content.flexDirection === undefined)
+			(CONTENT_KEYS.has(key) || value === "grid" ? content : outer)[key] =
+				value;
+		if (c.flex && !content.display && content.flexDirection === undefined)
 			content.flexDirection = "row";
 		return { outer, content };
 	};
@@ -1403,7 +1479,14 @@ const CONTENT_KEYS = new Set([
 	"flexDirection",
 	"flexWrap",
 	"alignItems",
+	"alignContent",
+	"justifyItems",
 	"justifyContent",
+	"gridTemplateColumns",
+	"gridTemplateRows",
+	"gridAutoColumns",
+	"gridAutoRows",
+	"gridAutoFlow",
 ]);
 
 // ─── Text fields ─────────────────────────────────────────────────
@@ -1433,7 +1516,15 @@ const PLACEHOLDER = "#94a3b8";
 /** The event a field handler receives: the shape DOM handlers read. */
 function fieldEvent(type: string, value: string, key?: string) {
 	const target = { value };
-	return { type, key, target, currentTarget: target };
+	const nothing = () => {};
+	return {
+		type,
+		key,
+		target,
+		currentTarget: target,
+		preventDefault: nothing,
+		stopPropagation: nothing,
+	};
 }
 
 function call(handler: unknown, event: unknown): void {
@@ -1550,6 +1641,8 @@ function inputElement(
 			if (value !== atFocus)
 				call(raw.get("@change"), fieldEvent("change", value));
 			call(raw.get("@blur"), fieldEvent("blur", value));
+		} else if (eventType === "topPress") {
+			call(raw.get("@click"), fieldEvent("click", lastNative));
 		} else if (eventType === "topSubmit") {
 			call(raw.get("@keydown"), fieldEvent("keydown", value, "Enter"));
 		}
@@ -1931,7 +2024,8 @@ const percent = (share: number): string => `${Math.round(share * 1e4) / 100}%`;
 /** The field a `<label>` holds, if it names none by its `for`. */
 function heldField(at: NativeNode): NativeNode | null {
 	for (const child of at.flatChildren()) {
-		const own = child.toggle || child.viewName === "OrbitTextInput";
+		const own =
+			child.toggle || child.select || child.viewName === "OrbitTextInput";
 		const found = own ? child : heldField(child);
 		if (found) return found;
 	}
@@ -1953,6 +2047,525 @@ function labelPress(node: NativeNode, attrs: Attrs): void {
 		const named = attributeOf(attrs, "for");
 		if (named) untrack(() => namedNode(named)?.toggle?.());
 	};
+}
+
+// ─── Lists of choices ────────────────────────────────────────────
+
+/** An `<option>`, or an `<optgroup>`'s title. */
+interface Choice {
+	label: string;
+	value: string;
+	title: boolean;
+	disabled: boolean;
+	/** `hidden`: it can be the one shown, and is not in the list. */
+	hidden: boolean;
+	selected: boolean;
+}
+
+/** What a `<select>` holds (reactive). */
+function choicesOf(
+	nodes: readonly TNode[],
+	values: readonly unknown[],
+	off = false,
+): Choice[] {
+	const out: Choice[] = [];
+	const textIn = (list: readonly TNode[]): string => {
+		const read = (v: unknown): string =>
+			isGetter(v)
+				? read(v())
+				: Array.isArray(v)
+					? v.map(read).join("")
+					: str(v);
+		const texts = list.flatMap((n) =>
+			n.kind === "el"
+				? [textIn(n.children)]
+				: n.parts.map((p) => (typeof p === "string" ? p : read(values[p]))),
+		);
+		return texts.join("").replace(/\s+/g, " ").trim();
+	};
+	const visit = (v: unknown): void => {
+		if (isGetter(v)) visit(v());
+		else if (Array.isArray(v)) v.forEach(visit);
+		else if (isTemplateResult(v))
+			out.push(...choicesOf(parse(v.strings), slotValues(v), off));
+	};
+	for (const n of nodes) {
+		if (n.kind === "text") {
+			for (const part of n.parts)
+				if (typeof part === "number") visit(values[part]);
+			continue;
+		}
+		const read = (name: string): string | null => {
+			const attr = n.attrs.find((a) => a.name.replace(/^[?.]/, "") === name);
+			if (!attr) return null;
+			const raw = attrValue(attr, values);
+			const value = isGetter(raw) ? raw() : raw;
+			if (value === null || value === undefined || value === false) return null;
+			return value === true ? "" : str(value);
+		};
+		const disabled = off || read("disabled") !== null;
+		const said = {
+			disabled,
+			hidden: read("hidden") !== null,
+			selected: read("selected") !== null,
+		};
+		if (n.tag === "optgroup") {
+			const label = read("label") ?? "";
+			out.push({ ...said, label, value: "", title: true, selected: false });
+			out.push(...choicesOf(n.children, values, disabled));
+		} else if (n.tag === "option") {
+			const text = textIn(n.children);
+			out.push({
+				...said,
+				label: read("label") || text,
+				value: read("value") ?? text,
+				title: false,
+			});
+		}
+	}
+	return out;
+}
+
+const CHEVRON: SvgNode = {
+	t: "svg",
+	a: { viewBox: "0 0 16 16", fill: "none", stroke: "currentColor" },
+	c: [{ t: "path", a: { d: "M4 6l4 4 4-4", "stroke-width": 1.5 }, c: [] }],
+};
+
+/** Letters typed closer than this, in ms, look for one word. */
+const TYPED_TOGETHER = 1000;
+let selects = 0;
+
+/** Presses on `node` do this. */
+function onPress(node: NativeNode, press: () => void): void {
+	node.props.gestures = GESTURES["@click"].flag;
+	node.onEvent = (type) => {
+		if (type === "topPress") untrack(press);
+	};
+}
+
+function selectElement(
+	el: TElement,
+	values: readonly unknown[],
+	ctx: Ctx,
+	attrs: Attrs,
+): NativeNode {
+	const raw = new Map<string, unknown>();
+	for (const attr of el.attrs) raw.set(attr.name, attrValue(attr, values));
+	if (attributeOf(attrs, "multiple") !== null)
+		throw new E_ORBIT_UNSUPPORTED_ELEMENT([
+			"select multiple",
+			"has no native mapping yet",
+		]);
+	const choices = memo(() => choicesOf(el.children, values));
+	const marked = memo(() => {
+		const at = choices().filter((one) => one.selected && !one.title);
+		return at.at(-1)?.value ?? null;
+	});
+	const wanted = memo((): string | null => {
+		const value = raw.get(raw.has(".value") ? ".value" : "value");
+		const read = isGetter(value) ? value() : value;
+		return read === null || read === undefined ? null : str(read);
+	});
+	/** What was chosen last, by the user or by `.value`: null for neither. */
+	const chosen = signal<string | null>(untrack(wanted));
+	let first = true;
+	effect(() => {
+		const next = wanted();
+		if (!first) chosen(next);
+	});
+	effect(() => {
+		marked();
+		if (!first) chosen(untrack(wanted));
+	});
+	first = false;
+	const current = memo((): number => {
+		const list = choices();
+		const value = chosen() ?? marked();
+		return list.findIndex(
+			(one) =>
+				!one.title && (value === null ? !one.disabled : one.value === value),
+		);
+	});
+	const shown = memo(() => choices()[current()]?.label ?? "");
+
+	selects += 1;
+	const name = `orbit-select-${selects}`;
+	const open = signal(false);
+	/** The one the keyboard or the mouse is on, in the open list. */
+	const active = signal(-1);
+	const given = (key: string, value: () => string | null) => {
+		if (!attrs.attributes.has(key)) attrs.attributes.set(key, value);
+	};
+	given("role", () => "combobox");
+	given("aria-expanded", () => String(open()));
+	given("aria-activedescendant", () =>
+		open() && active() >= 0 ? `${name}-${active()}` : null,
+	);
+
+	const s = styled(el.tag, attrs, ctx);
+	const inside = childCtx(s, ctx);
+	const bare = memo(() => s.computed().bare === true);
+	const sized = memo(() => s.computed().box.width !== undefined);
+	const write = (content: string | (() => string)): NativeNode => {
+		const node = new NativeNode("RCTText", {}, [rawText(content)]);
+		node.props = flatten(bindStyle(node, () => textProps(inside.text())));
+		return node;
+	};
+	// As wide as its widest choice, whichever shows.
+	const widest = new NativeNode("RCTView", { height: 0, overflow: "hidden" }, [
+		region(
+			() => (sized() ? [] : choices().map((one) => one.label)),
+			(labels) =>
+				Array.isArray(labels) ? labels.map((l) => write(str(l))) : [],
+		),
+	]);
+	if (currentHost().semantics === true)
+		widest.props.semantics = { hidden: true };
+	const label = new NativeNode("RCTView", {}, [widest, write(shown)]);
+	label.props = flatten(
+		bindStyle(label, () => {
+			// One line, whatever does not fit in it cut.
+			const { lineHeight } = textProps(inside.text());
+			const line = typeof lineHeight === "number" ? lineHeight : undefined;
+			return {
+				flexGrow: 1,
+				flexShrink: 1,
+				overflow: "hidden",
+				...(line === undefined ? {} : { maxHeight: line }),
+			};
+		}),
+	);
+	const arrow = new NativeNode("OrbitVector", {}, []);
+	const drawn = () => {
+		const { color } = inside.text();
+		return {
+			color: colorToArgb(typeof color === "string" ? color : "#000000"),
+			root: CHEVRON,
+		};
+	};
+	arrow.props = {
+		...flatten(
+			bindStyle(arrow, () => ({
+				width: 16,
+				height: 16,
+				marginLeft: 4,
+				...(bare() ? { display: "none" } : {}),
+			})),
+		),
+		vector: untrack(drawn),
+	};
+	let painted = false;
+	effect(() => {
+		const vector = drawn();
+		if (painted) arrow.setProps({ vector });
+		painted = true;
+	});
+	const node = new NativeNode("RCTView", {}, [label, arrow]);
+	node.props = flatten(
+		bindStyle(node, () => {
+			const box = boxOf(s.computed(), ctx);
+			return {
+				flexDirection: "row",
+				alignItems: "center",
+				...(ctx.flexParent || box.width !== undefined || box.position
+					? {}
+					: { alignSelf: "flex-start" }),
+				...box,
+			};
+		}),
+	);
+
+	const off = () => attributeOf(attrs, "disabled") !== null;
+	const choose = (at: number) => {
+		const one = untrack(choices)[at];
+		if (!one || one.title || one.disabled || at === untrack(current)) return;
+		chosen(one.value);
+		const target = {
+			get value() {
+				return choices()[current()]?.value ?? "";
+			},
+			set value(to: string) {
+				chosen(to);
+			},
+			get selectedIndex() {
+				const before = choices().slice(0, current() + 1);
+				return before.filter((c) => !c.title).length - 1;
+			},
+			name: attributeOf(attrs, "name") ?? "",
+		};
+		for (const type of ["input", "change"])
+			call(raw.get(`@${type}`), { type, target, currentTarget: target });
+	};
+	const usable = (at: number): boolean => {
+		const one = choices()[at];
+		return one !== undefined && !one.title && !one.disabled && !one.hidden;
+	};
+	/** The first that can be chosen from `at` on, by `by`; -1 when none. */
+	const next = (at: number, by: 1 | -1): number => {
+		for (let i = at; i >= 0 && i < choices().length; i += by)
+			if (usable(i)) return i;
+		return -1;
+	};
+
+	let list: OpenList | null = null;
+	const close = () => {
+		list?.close();
+		list = null;
+		open(false);
+	};
+	collecting?.push(close);
+	const show = () => {
+		const box = boxesOf(node);
+		if (off() || !box || list) return;
+		active(current());
+		open(true);
+		list = openList({
+			name,
+			box,
+			choices,
+			current,
+			active,
+			choose: (at) => {
+				close();
+				choose(at);
+			},
+			close,
+		});
+	};
+	const go = (at: number) => {
+		if (at < 0) return;
+		active(at);
+		list?.reveal(at);
+	};
+
+	let word = "";
+	let typedAt = 0;
+	/** The next choice that starts with what was typed. */
+	const find = (letter: string): number => {
+		const now = Date.now();
+		word = now - typedAt > TYPED_TOGETHER ? letter : word + letter;
+		typedAt = now;
+		// The same letter again and again: each that starts with it, in turn.
+		const same = [...word].every((c) => c === word[0]);
+		const start = (same ? (word[0] ?? "") : word).toLowerCase();
+		const from = (open() ? active() : current()) + (same ? 1 : 0);
+		const count = choices().length;
+		for (let i = 0; i < count; i++) {
+			const at = (Math.max(0, from) + i) % count;
+			if (usable(at) && choices()[at]?.label.toLowerCase().startsWith(start))
+				return at;
+		}
+		return -1;
+	};
+
+	const pressed = attrs.gestures.get("@click");
+	attrs.gestures.set("@click", (event) => {
+		pressed?.(event);
+		untrack(() => (list ? close() : show()));
+	});
+	const typed = attrs.keys?.keydown;
+	const keyed = (event: KeyPress) => {
+		const { key } = event;
+		if (event.ctrlKey || event.metaKey) return;
+		const letter = [...key].length === 1 && (key !== " " || word !== "");
+		if (letter && !event.altKey) {
+			const recent = Date.now() - typedAt <= TYPED_TOGETHER;
+			if (key !== " " || recent) {
+				event.preventDefault();
+				const at = find(key);
+				if (at < 0) return;
+				if (list) go(at);
+				else choose(at);
+				return;
+			}
+		}
+		const at = active();
+		const last = choices().length - 1;
+		if (!list) {
+			if (key !== "ArrowDown" && key !== "ArrowUp") return;
+			event.preventDefault();
+			show();
+			return;
+		}
+		// The list has the keyboard: nothing around it hears of the key.
+		event.stopPropagation();
+		if (key !== "Tab") event.preventDefault();
+		const page = 8;
+		if (key === "ArrowDown") go(next(at + 1, 1));
+		else if (key === "ArrowUp") go(next(at - 1, -1));
+		else if (key === "Home") go(next(0, 1));
+		else if (key === "End") go(next(last, -1));
+		else if (key === "PageDown") go(next(Math.min(last, at + page), -1));
+		else if (key === "PageUp") go(next(Math.max(0, at - page), 1));
+		else if (key === "Escape" || key === "Tab") close();
+		else if (key === "Enter" || key === " ") {
+			close();
+			choose(at);
+		}
+	};
+	attrs.keys = {
+		...attrs.keys,
+		keydown: (event) => {
+			typed?.(event);
+			if (!event.defaultPrevented && !off()) untrack(() => keyed(event));
+		},
+	};
+	node.select = true;
+	withSemantics(node, el, attrs, s);
+	return withMotion(withEvents(node, attrs), attrs);
+}
+
+interface OpenList {
+	close: () => void;
+	/** Scroll it so that this choice shows. */
+	reveal: (at: number) => void;
+}
+
+interface ListOptions {
+	name: string;
+	/** The `<select>`'s. */
+	box: Box;
+	choices: () => Choice[];
+	current: () => number;
+	active: Signal<number>;
+	choose: (at: number) => void;
+	close: () => void;
+}
+
+/** Around the list's rows, its border counted. */
+const LIST_EDGE = 5;
+/** Between the list and the `<select>`, or the window's edge. */
+const LIST_GAP = 4;
+
+/** A `<select>`'s choices, in a layer that takes every press. */
+function openList(to: ListOptions): OpenList {
+	const { name, box, choices, active } = to;
+	const semantics = currentHost().semantics === true;
+	// A finger wants more room than a mouse.
+	const rowHeight = currentHost().states === true ? 28 : 44;
+	const dark = colorScheme() === "dark";
+	const ink = dark ? "#e5e7eb" : "#111827";
+	const muted = dark ? "#9ca3af" : "#6b7280";
+	const over = dark ? "#374151" : "#e5e7eb";
+
+	const rowOf = (one: Choice, at: number): NativeNode => {
+		const text = new NativeNode(
+			"RCTText",
+			flatten({
+				fontSize: one.title ? 12 : 14,
+				lineHeight: 20,
+				color: one.title || one.disabled ? muted : ink,
+				...(one.title ? { fontWeight: "600" } : {}),
+			}),
+			[rawText(one.label)],
+		);
+		const row = new NativeNode("RCTView", {}, [text]);
+		row.props = flatten(
+			bindStyle(row, () => ({
+				height: rowHeight,
+				justifyContent: "center",
+				paddingHorizontal: 10,
+				borderRadius: 4,
+				overflow: "hidden",
+				backgroundColor: active() === at ? over : "transparent",
+			})),
+		);
+		if (one.title) return row;
+		if (semantics)
+			row.props.semantics = {
+				role: "option",
+				id: `${name}-${at}`,
+				tabindex: -1,
+				selected: at === to.current(),
+				...(one.disabled ? { disabled: true } : { press: true }),
+			} satisfies Semantics;
+		if (one.disabled) return row;
+		row.mouse = {
+			mouseenter: ({ moved }) => {
+				if (moved) active(at);
+			},
+		};
+		onPress(row, () => to.choose(at));
+		return row;
+	};
+
+	const listed = () =>
+		choices().flatMap((one, at) => (one.hidden ? [] : [{ one, at }]));
+	const rows = new NativeNode("RCTView", {}, [
+		region(listed, () => listed().map(({ one, at }) => rowOf(one, at))),
+	]);
+	const scroller = new NativeNode("RCTScrollView", { flexShrink: 1 }, [rows]);
+	/** Where it is, those under way counted: the host tells later. */
+	let offset = 0;
+	scroller.scrollListeners.push((y) => {
+		offset = y;
+	});
+
+	const { width, height } = viewportSize();
+	const below = height - box.y - box.height;
+	const wants = () => listed().length * rowHeight + 2 * LIST_EDGE;
+	const under = below >= Math.min(wants(), box.y) + 2 * LIST_GAP;
+	const room = Math.max(rowHeight, (under ? below : box.y) - 2 * LIST_GAP);
+	const tall = () => Math.min(wants(), room);
+	// From the side it has more room on.
+	const fromRight = box.x + box.width / 2 > width / 2;
+
+	const panel = new NativeNode("RCTView", {}, [scroller]);
+	panel.props = flatten(
+		bindStyle(panel, () => ({
+			position: "absolute",
+			...(under
+				? { top: box.y + box.height + LIST_GAP }
+				: { bottom: height - box.y + LIST_GAP }),
+			...(fromRight
+				? { right: Math.max(LIST_GAP, width - box.x - box.width) }
+				: { left: Math.max(LIST_GAP, box.x) }),
+			minWidth: box.width,
+			maxWidth: width - 2 * LIST_GAP,
+			height: tall(),
+			padding: LIST_EDGE - 1,
+			borderWidth: 1,
+			borderRadius: 8,
+			borderColor: dark ? "#374151" : "#d1d5db",
+			backgroundColor: dark ? "#1f2937" : "#ffffff",
+			shadowX: 0,
+			shadowY: 4,
+			shadowBlur: 12,
+			shadowColor: "rgba(0,0,0,0.16)",
+		})),
+	);
+	if (semantics) panel.props.semantics = { role: "listbox" };
+	const behind = new NativeNode(
+		"RCTView",
+		{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0 },
+		[],
+	);
+	if (semantics) behind.props.semantics = { hidden: true, tabindex: -1 };
+	onPress(behind, to.close);
+
+	const reveal = (at: number) => {
+		const row = listed().findIndex((each) => each.at === at);
+		if (row < 0) return;
+		const seen = tall() - 2 * LIST_EDGE;
+		const top = row * rowHeight;
+		const lowest = Math.max(0, wants() - 2 * LIST_EDGE - seen);
+		const wish = Math.min(Math.max(offset, top + rowHeight - seen), top);
+		const target = Math.min(Math.max(0, wish), lowest);
+		if (target === offset) return;
+		treeHost().scroll(scroller.tag, target - offset, false);
+		offset = target;
+	};
+	const close = openLayer(() => [behind, panel], {});
+	afterCommit(() => reveal(untrack(() => active())));
+	// Elsewhere once the window is resized.
+	let first = true;
+	effect(() => {
+		viewportSize();
+		if (!first) untrack(to.close);
+		first = false;
+	});
+	return { close, reveal };
 }
 
 // ─── Images ──────────────────────────────────────────────────────
@@ -2275,7 +2888,8 @@ function element(
 		]);
 	}
 	const attrs = readAttrs(el, values);
-	const field = el.tag === "input" || el.tag === "textarea";
+	const field =
+		el.tag === "input" || el.tag === "textarea" || el.tag === "select";
 	if (field && ctx.labelled && !attrs.attributes.has("id"))
 		attrs.attributes.set("id", ctx.labelled);
 	if (el.tag === "input") {
@@ -2288,6 +2902,7 @@ function element(
 		}
 		if (type === "range") return rangeElement(el, values, ctx, attrs);
 	}
+	if (el.tag === "select") return selectElement(el, values, ctx, attrs);
 	const s = styled(el.tag, attrs, ctx);
 	if (el.tag === "input" || el.tag === "textarea") {
 		return inputElement(el, values, ctx, attrs, s);
@@ -2384,6 +2999,11 @@ function virtualText(
 				: { ...mine, lineHeight: lh.lineHeight ?? "" };
 		}),
 	);
+	withSemantics(node, el, attrs, s);
+	// The host finds under the mouse only the runs it was told of.
+	const { cursor } = untrack(s.computed);
+	const watched = attrs.states?.asked || attrs.mouse || cursor !== undefined;
+	if (currentHost().semantics === true && watched) node.props.semantics ??= {};
 	return withEvents(node, attrs);
 }
 
@@ -2520,7 +3140,12 @@ function viewChildren(
 	for (const n of nodes) {
 		if (flexItems) flushRun();
 		if (n.kind === "el") {
-			if (isInline(n) && !flexItems && !isLink(n) && !isTextBox(n, values)) {
+			if (
+				isInline(n) &&
+				!flexItems &&
+				!standsApart(n, nodes) &&
+				!isTextBox(n, values)
+			) {
 				flushText();
 				run.push(virtualText(n, values, ctx));
 			} else {
@@ -2594,8 +3219,16 @@ function slotValues(result: TemplateResult): unknown[] {
 }
 
 /** A layer above the app: where `at` says, or over the whole window. */
+/** Shows nodes in a layer of the mounted tree. */
+let openLayer = (
+	_build: (ctx: Ctx) => Child[],
+	_options: OverlayOptions,
+): (() => void) => {
+	throw new E_ORBIT_NOT_MOUNTED();
+};
+
 function layerNode(
-	content: () => TemplateResult,
+	build: (ctx: Ctx) => Child[],
 	{ at }: OverlayOptions,
 	ctx: Ctx,
 ): NativeNode {
@@ -2603,7 +3236,7 @@ function layerNode(
 		"RCTView",
 		{},
 		// What it holds shrinks to its `maxHeight`.
-		untrack(() => viewValue(content(), { ...ctx, flexParent: true })),
+		untrack(() => build({ ...ctx, flexParent: true })),
 	);
 	const place = memo(() => at?.() ?? null);
 	node.props = flatten(
@@ -2671,16 +3304,18 @@ export function mount(result: TemplateResult, options: MountOptions): Root {
 	);
 	const inBody = childCtx(body, top);
 	const layers = new Region();
-	setLayers((content, options) => {
-		const [layer, disposers] = scoped(() =>
-			layerNode(content, options, inBody),
-		);
+	openLayer = (build, options) => {
+		const [layer, disposers] = scoped(() => layerNode(build, options, inBody));
 		layers.set([...layers.items, layer]);
 		return () => {
 			layers.set(layers.items.filter((other) => other !== layer));
 			for (const end of disposers.splice(0)) end();
 		};
-	});
+	};
+	const show = openLayer;
+	setLayers((content, options) =>
+		show((ctx) => viewValue(content(), ctx), options),
+	);
 	const tree = new NativeNode("RCTView", {}, [
 		...viewValue(result, inBody),
 		layers,

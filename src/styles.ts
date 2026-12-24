@@ -1,6 +1,7 @@
 import { type Signal, signal } from "@c9up/aurora/core";
 import { E_ORBIT_STYLE_TABLE } from "./errors.js";
 import { type Finish, finishes, finishOf } from "./finish.js";
+import { line, tracks } from "./grid.js";
 import { STATES, type State, type Style } from "./node.js";
 
 /**
@@ -104,7 +105,7 @@ export interface StyledElement {
 export interface Computed {
 	box: Style;
 	text: Style;
-	/** `display: flex` / `inline-flex`: each child its own item, a row by default. */
+	/** `display: flex` or `grid`: each child is its own item. */
 	flex: boolean;
 	/** `overflow(-y): auto | scroll`. */
 	scroll: boolean;
@@ -369,6 +370,16 @@ interface Hit {
 }
 
 /** The rules that apply to `el`, in cascade order. */
+/**
+ * Tailwind's preflight on `[hidden]`: `!important`, which the table does not
+ * keep, and the reason a `flex` element hides all the same.
+ */
+const hides = (rule: StyleRule): boolean =>
+	(rule.when ?? []).some((c) => "attribute" in c && c.attribute === "hidden") &&
+	rule.declarations.some(
+		([prop, value]) => prop === "display" && value === "none",
+	);
+
 function hits(el: StyledElement): Hit[] {
 	const out: Hit[] = [];
 	// The base layer's element rules: `*`, the tag, and html / body at the root.
@@ -383,7 +394,7 @@ function hits(el: StyledElement): Hit[] {
 					? rule.target.pseudo
 					: null;
 			out.push({
-				specificity: rule.specificity,
+				specificity: hides(rule) ? Infinity : rule.specificity,
 				order,
 				declarations: rule.declarations,
 				pseudo,
@@ -699,6 +710,9 @@ const ALIGN: { [v: string]: string } = {
 	"space-evenly": "space-evenly",
 };
 
+const camel = (prop: string): string =>
+	prop.replace(/-(\w)/g, (_, c: string) => c.toUpperCase());
+
 const SIDES = ["Top", "Right", "Bottom", "Left"] as const;
 
 /** `a`, `a b`, `a b c` or `a b c d` → top, right, bottom, left. */
@@ -718,6 +732,7 @@ const TEXT_KEYS = new Set([
 	"fontWeight",
 	"fontStyle",
 	"fontFamily",
+	"textDecoration",
 	"textAlign",
 	"lineHeight",
 	"letterSpacing",
@@ -730,6 +745,7 @@ function apply(
 	out: Style,
 	state: {
 		flex: boolean;
+		grid: boolean;
 		scroll: boolean;
 		fontSize: number;
 		weight: number;
@@ -756,11 +772,53 @@ function apply(
 	};
 	switch (prop) {
 		case "display":
-			// The host lays every box out as flex; only `none` is sent.
+			// The host lays every other box out as flex.
+			state.grid = v === "grid" || v === "inline-grid";
 			if (v === "none") out.display = "none";
+			else if (state.grid) out.display = "grid";
 			else delete out.display;
-			state.flex = v === "flex" || v === "inline-flex";
+			state.flex = state.grid || v === "flex" || v === "inline-flex";
 			return;
+		case "grid-template-columns":
+		case "grid-template-rows":
+		case "grid-auto-columns":
+		case "grid-auto-rows":
+			set(camel(prop), tracks(v, split, len));
+			return;
+		case "grid-auto-flow":
+			out.gridAutoFlow = v;
+			return;
+		case "grid-column-start":
+		case "grid-column-end":
+		case "grid-row-start":
+		case "grid-row-end":
+			out[camel(prop)] = line(v);
+			return;
+		case "grid-column":
+		case "grid-row": {
+			const [start = "auto", end = "auto"] = v.split("/");
+			out[`${camel(prop)}Start`] = line(start);
+			out[`${camel(prop)}End`] = line(end);
+			return;
+		}
+		case "grid-area": {
+			const [top = "auto", left = "auto", bottom = "auto", right = "auto"] =
+				v.split("/");
+			out.gridRowStart = line(top);
+			out.gridColumnStart = line(left);
+			out.gridRowEnd = line(bottom);
+			out.gridColumnEnd = line(right);
+			return;
+		}
+		case "place-items":
+		case "place-self":
+		case "place-content": {
+			const [align = "", justify = align] = split(v, " ");
+			const of = camel(prop.slice(5));
+			set(`align${of}`, ALIGN[align]);
+			set(`justify${of}`, ALIGN[justify]);
+			return;
+		}
 		case "width":
 		case "height":
 		case "min-width":
@@ -923,11 +981,11 @@ function apply(
 		case "align-items":
 		case "align-self":
 		case "align-content":
-		case "justify-content": {
-			const key = prop.replace(/-(\w)/, (_, c: string) => c.toUpperCase());
-			set(key, ALIGN[v.replace(/^safe /, "")]);
+		case "justify-content":
+		case "justify-items":
+		case "justify-self":
+			set(camel(prop), ALIGN[v.replace(/^safe /, "")]);
 			return;
-		}
 		case "position":
 			state.fixed = v === "fixed";
 			set(
@@ -1070,6 +1128,10 @@ function apply(
 		}
 		case "letter-spacing":
 			set("letterSpacing", len(v));
+			return;
+		case "text-decoration":
+		case "text-decoration-line":
+			out.textDecoration = v;
 			return;
 		case "text-align":
 			set("textAlign", v === "start" ? "left" : v === "end" ? "right" : v);
@@ -1379,6 +1441,7 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 	const inheritedWeight = Number(inherited.fontWeight ?? 400);
 	const state = {
 		flex: false,
+		grid: false,
 		scroll: false,
 		fontSize: typeof inheritedSize === "number" ? inheritedSize : 16,
 		weight: Number.isFinite(inheritedWeight) ? inheritedWeight : 400,
@@ -1428,7 +1491,8 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 	for (const [key, value] of Object.entries(style)) {
 		(TEXT_KEYS.has(key) ? text : box)[key] = value;
 	}
-	if (state.flex && box.flexDirection === undefined) box.flexDirection = "row";
+	if (state.flex && !state.grid && box.flexDirection === undefined)
+		box.flexDirection = "row";
 	const computed: Computed = {
 		box,
 		text,

@@ -35,10 +35,11 @@ mount(Counter({}), { viewport: Dimensions.get("window") });
 |---|---|
 | block elements (`div`, `section`, …) | a view |
 | `p`, `h1`–`h6`, `label` | a text |
-| inline elements (`span`, `strong`, `em`, …) | a run inside the surrounding text |
+| inline elements (`span`, `strong`, `a`, `u`, `kbd`, …) | a run inside the surrounding text |
 | text sitting in a view | wrapped in an anonymous text, as CSS does |
 | `class="…"` | the app's own Tailwind build, compiled at build time (see Styles); text styles cascade |
 | a `flex` container | each child its own item; `flex` is a row, as on the web |
+| a `grid` container | tracks, spans, gaps and alignment as on the web; no named lines or areas, no `subgrid` |
 | `overflow-y-auto` | a native scroll view around a content view |
 | `overflow-hidden` | children clipped to the box (and its rounded corners); otherwise they may overflow, as in CSS |
 | `shadow-*` | a CSS box shadow, drawn by the parent outside the box (Android 8+) |
@@ -51,6 +52,7 @@ mount(Counter({}), { viewport: Dimensions.get("window") });
 | `@input`, `@change`, `@focus`, `@blur`, Enter as `@keydown` | the field's events, `event.target.value` carrying the text |
 | `.value=${() => text()}` | sets the field only when the app changes it, never over what is being typed |
 | `input type="hidden"` | nothing on screen |
+| `select`, `option`, `optgroup` | a button and the list it opens, drawn by orbit in the app's light or dark; `multiple` is refused by name |
 | `field-sizing-content` (+ `max-h-*`) | a `textarea` that grows with its lines, up to its maximum |
 | `img` | an image view, decoded off the UI thread at the size it is shown |
 | `each(items, key, render)` | one row per key: a kept row keeps its views and moves, a new key builds one row, a key that left deletes its row |
@@ -112,8 +114,7 @@ Variants are conditions on orbit's own tree, followed when they change:
 
 What a touch screen never is (`hover:` sits behind `@media (hover:hover)`),
 what orbit does not see yet (`:has()`, `:empty`, `::after`) and what it
-does not draw (transitions, transforms, gradients, `grid` — laid out as a
-column) leave the class known and inert. A class the stylesheet does not have
+does not draw (transitions, transforms, gradients) leave the class known and inert. A class the stylesheet does not have
 lands in `unknownClasses` (the first 1024 met).
 
 Text gets its line height (`leading-*`, and a size's own): every line exactly
