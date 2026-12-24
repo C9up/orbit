@@ -3,6 +3,7 @@
  * the root component in the window. The executable has installed orbit's
  * host when the bundle runs.
  */
+import "./intl.js";
 import "../../src/hermes.js";
 import type { TemplateResult } from "@c9up/aurora/renderer";
 // The app's style table: the bundler resolves this name to it, as on Android.

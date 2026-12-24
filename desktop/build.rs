@@ -61,12 +61,15 @@ fn main() {
         .cpp(true)
         .std("c++17")
         .file("src/js.cpp")
+        .file("src/intl.cpp")
         .include(source.join("API"))
         .include(source.join("API/jsi"))
         .include(source.join("public"))
         .flag_if_supported("-Wno-unused-parameter")
         .compile("orbit_js");
-    println!("cargo:rerun-if-changed=src/js.cpp");
+    for file in ["js.cpp", "intl.cpp", "intl.h", "icu.h"] {
+        println!("cargo:rerun-if-changed=src/{file}");
+    }
     println!("cargo:rerun-if-changed=../android/src/main/cpp/orbit_host.h");
 
     for (dir, library) in [
@@ -80,12 +83,31 @@ fn main() {
         );
         println!("cargo:rustc-link-lib=static={library}");
     }
-    // What Hermes takes Unicode from: the system.
+    // What Hermes and `Intl` take languages from: the system's ICU. Linux has
+    // one per release of itself, so an executable for other machines than this
+    // one had better carry its own, about 30 MB: `ORBIT_STATIC_ICU=1`.
+    println!("cargo:rerun-if-env-changed=ORBIT_STATIC_ICU");
+    let static_icu = env::var("ORBIT_STATIC_ICU").is_ok_and(|value| value == "1");
     let system: &[&str] = match env::var("CARGO_CFG_TARGET_OS").as_deref() {
-        Ok("macos") => &["framework=Foundation", "framework=CoreFoundation"],
-        Ok("windows") => &["icuuc", "icuin"],
+        Ok("macos") => &[
+            "framework=Foundation",
+            "framework=CoreFoundation",
+            "icucore",
+        ],
+        Ok("windows") => &["icu"],
+        _ if static_icu => &["static=icui18n", "static=icuuc", "static=icudata"],
         _ => &["icuuc", "icui18n", "icudata"],
     };
+    if static_icu {
+        // Where the linker looks by itself, but rustc does not.
+        for dir in env::var("ORBIT_ICU_DIR").iter().map(String::as_str).chain([
+            "/usr/lib/x86_64-linux-gnu",
+            "/usr/lib/aarch64-linux-gnu",
+            "/usr/lib64",
+        ]) {
+            println!("cargo:rustc-link-search=native={dir}");
+        }
+    }
     for library in system {
         println!("cargo:rustc-link-lib={library}");
     }
