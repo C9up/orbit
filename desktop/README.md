@@ -68,6 +68,8 @@ scroll, gestures, animations   <----  mount operations, motion values
 - `src/access.rs`: what a screen reader is told.
 - `src/files.rs`, `src/sqlite.rs`: files and databases, each on a thread of its
   own (`src/worker.rs`), in the app's folders (`src/folders.rs`).
+- `src/engines.rs`, `src/atlas.rs`: the engines of chronos and atlas, and the
+  SQLite driver atlas uses here.
 - `src/picker.rs`, `js/picker.ts`: the Open and Save As dialogs, and the files
   chosen in them.
 - `js/run.ts` is the app's `run()`, `js/files.ts` and `js/sqlite.ts` the API
@@ -102,6 +104,27 @@ when it is built, or `--id=`. Without one, both modules fail with
 
 Neither is encrypted. Closing the window waits, up to 5 seconds, for the writes
 already asked.
+
+### Models, with atlas
+
+[`@c9up/atlas`](https://github.com/C9up/atlas) and `@c9up/chronos` run in the
+app, on the same Rust engines as on Node:
+
+```ts
+import { openDatabase } from "@c9up/atlas/orbit";
+import { BaseModel, Column, PrimaryKey } from "@c9up/atlas/orm";
+
+await openDatabase("app.db", { migrations: { "001_notes": CreateNotes } });
+await Note.create({ text: "…" });
+```
+
+`migrations` names each class: there is no folder to read in an app. Bundle it
+with the `react-native` condition, TypeScript's decorators and `keepNames`, as
+`scripts/bytecode.mjs` does: atlas infers foreign keys from class names, which
+minifying changes. Transactions run one at a time, on a connection of their
+own; one that waits 30 seconds for its turn fails, as does one opened from the
+global `db` inside another. SQLite has no boolean: as on Node, a model reads 1
+or 0 unless its column has `consume: Boolean`. `demo/notes.ts` is a whole app.
 
 ## Tokens, passwords and cookies
 
@@ -263,6 +286,7 @@ pnpm test           # the Rust side
 pnpm test:web       # orbit's web API conformance suite, in the executable
 pnpm test:intl      # dates, numbers, plurals, order…
 pnpm test:storage   # files and databases, over two launches (Linux)
+pnpm test:atlas     # atlas and chronos on a local database, the same way (Linux)
 pnpm test:secure    # tokens and cookies, with a GNOME Keyring of its own (Linux)
 pnpm test:picker    # the user's files, with a stand-in for the dialogs (Linux)
 ```
@@ -327,8 +351,8 @@ one on screen and is drawn again with more.
   forgotten when the app closes. The Linux dialog's “read-only” is not heeded. Dropping files on the window.
 - Files read or written piece by piece: they cross to JS whole, as base64, up
   to 256 MB for the user's.
-- atlas on the local database: the connection has its shape, but atlas itself
-  still needs Node, as do other npm packages.
+- npm packages that need Node, atlas and chronos aside. atlas's own commands
+  (`make:migration`…) stay on Node too.
 - Streamed uploads.
 - Packaging: no installer, no signature. On Linux the executable needs the
   major version of ICU it was built with, or its own: see [Languages](#languages).

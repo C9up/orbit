@@ -1,23 +1,35 @@
-/** Notes kept in a local database, exported to a file and imported from one
- * the user chooses: closed and opened
- * again, the app finds them. */
+/** Notes kept in a local database by atlas, exported to a file and imported
+ * from one the user chooses: closed and opened again, the app finds them. */
+import { openDatabase } from "@c9up/atlas/orbit";
+import { BaseModel, Column, PrimaryKey } from "@c9up/atlas/orm";
+import { BaseSchema } from "@c9up/atlas/schema";
 import { component, each, html, signal } from "@c9up/aurora/core";
 import { openFile, saveFile } from "../js/picker.js";
 import { run } from "../js/run.js";
-import { openDatabase } from "../js/sqlite.js";
 
 const TEXT = [{ name: "Text", extensions: ["txt"] }];
 const BUTTON = "px-3 py-1 border border-slate-300 rounded-md";
 
-interface Note {
-	id: number;
-	text: string;
+class Note extends BaseModel {
+	@PrimaryKey() declare id: number;
+	@Column() declare text: string;
+}
+
+class CreateNotes extends BaseSchema {
+	up() {
+		// Those of the demo before it used atlas are there already.
+		this.schema.createTableIfNotExists("notes", (table) => {
+			table.increments("id");
+			table.text("text").notNullable();
+		});
+	}
+	down() {
+		this.schema.dropTable("notes");
+	}
 }
 
 const database = openDatabase("notes.db", {
-	migrations: [
-		"CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL)",
-	],
+	migrations: { "001_notes": CreateNotes },
 });
 
 const Notes = component(() => {
@@ -31,21 +43,20 @@ const Notes = component(() => {
 			(error: Error) => status(error.message),
 		);
 	const load = async () => {
-		const db = await database;
-		notes(await db.query<Note>("SELECT id, text FROM notes ORDER BY id DESC"));
+		await database;
+		notes(await Note.query().orderBy("id", "desc").exec());
 		return `${notes().length} notes`;
 	};
 	const add = async () => {
 		const text = draft().trim();
 		if (text === "") return "Type a note, then Enter";
 		draft("");
-		const db = await database;
-		await db.execute("INSERT INTO notes (text) VALUES (?)", [text]);
+		await database;
+		await Note.create({ text });
 		return load();
 	};
-	const remove = async (id: number) => {
-		const db = await database;
-		await db.execute("DELETE FROM notes WHERE id = ?", [id]);
+	const remove = async (note: Note) => {
+		await note.delete();
 		return load();
 	};
 	const save = async () => {
@@ -62,13 +73,8 @@ const Notes = component(() => {
 		const texts = lines
 			.map((line) => line.trim())
 			.filter((line) => line !== "");
-		const db = await database;
-		await db.runInTransaction(
-			texts.map((text) => ({
-				sql: "INSERT INTO notes (text) VALUES (?)",
-				params: [text],
-			})),
-		);
+		await database;
+		await Note.createMany(texts.map((text) => ({ text })));
 		await load();
 		return `Imported ${texts.length} notes from ${file.name}`;
 	};
@@ -97,7 +103,7 @@ const Notes = component(() => {
 			(note: () => Note) =>
 				html`<div class="flex items-center justify-between py-2 gap-3">
 					<p class="flex-1 text-sm">${() => note().text}</p>
-					<div class="px-2 py-1" @click=${() => attempt(() => remove(note().id))}>
+					<div class="px-2 py-1" @click=${() => attempt(() => remove(note()))}>
 						<p class="text-sm text-blue-600">Delete</p>
 					</div>
 				</div>`,

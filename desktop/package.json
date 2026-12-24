@@ -15,6 +15,7 @@
     "test:web": "node scripts/test-web.mjs",
     "test:intl": "node scripts/test-intl.mjs",
     "test:storage": "node scripts/test-storage.mjs",
+    "test:atlas": "node scripts/test-storage.mjs atlas",
     "test:secure": "node scripts/test-secure.mjs",
     "test:picker": "node scripts/test-picker.mjs",
     "build:webview": "node scripts/build-webview.mjs",
@@ -22,6 +23,13 @@
     "bench:webview": "node scripts/run-webview.mjs --bench=600"
   },
   "devDependencies": {
+    "@c9up/atlas": "github:C9up/atlas#orbit-desktop",
+    "@c9up/chronos": "github:C9up/chronos#orbit-desktop",
     "esbuild": "^0.27.0"
+  },
+  "pnpm": {
+    "overrides": {
+      "@c9up/chronos": "github:C9up/chronos#orbit-desktop"
+    }
   }
 }
