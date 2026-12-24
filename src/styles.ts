@@ -124,6 +124,12 @@ export interface Computed {
 	through?: boolean;
 	/** `appearance: none`. */
 	bare?: boolean;
+	/** `inline-flex`, `inline-block`: on a line, as wide as what it holds. */
+	inline?: boolean;
+	/** `vertical-align`, which places what a table's cell holds. */
+	valign?: string;
+	/** `white-space: nowrap`: a table's cell does not go under its text. */
+	nowrap?: boolean;
 	/** What an `<svg>` paints with, over its attributes. */
 	paint?: Paint;
 	/** Its own corners, turn and scale, and how it moves. */
@@ -437,9 +443,28 @@ function hits(el: StyledElement): Hit[] {
 		}
 	}
 	// Rules an ancestor's class aims at its children or descendants (`[&_svg]:`, `*:`).
+	aimedAt(el, ({ rule, order }, pseudo) => {
+		out.push({
+			specificity: rule.specificity,
+			order,
+			declarations: rule.declarations,
+			pseudo,
+		});
+	});
+	out.sort((x, y) => x.specificity - y.specificity || x.order - y.order);
+	return out;
+}
+
+/** The rules an ancestor's class aims at this element, and that hold now. */
+function aimedAt(
+	el: StyledElement,
+	tell: (rule: Indexed, pseudo: string | null) => void,
+): void {
+	if (relatedRules.size === 0) return;
 	for (let a = el.parent, depth = 0; a; a = a.parent, depth++) {
 		for (const cls of a.classes()) {
-			for (const { rule, order } of relatedRules.get(cls) ?? []) {
+			for (const indexed of relatedRules.get(cls) ?? []) {
+				const { rule } = indexed;
 				const target = rule.target;
 				if (typeof target !== "object" || !("relation" in target)) continue;
 				if (target.relation === "child" && depth > 0) continue;
@@ -447,17 +472,10 @@ function hits(el: StyledElement): Hit[] {
 				if (!mediaHolds(rule.media)) continue;
 				if (!target.when.every((c) => holds(c, el))) continue;
 				if (!(rule.when ?? []).every((c) => holds(c, a))) continue;
-				out.push({
-					specificity: rule.specificity,
-					order,
-					declarations: rule.declarations,
-					pseudo: target.pseudo,
-				});
+				tell(indexed, target.pseudo);
 			}
 		}
 	}
-	out.sort((x, y) => x.specificity - y.specificity || x.order - y.order);
-	return out;
 }
 
 // ─── Values ──────────────────────────────────────────────────────────
@@ -763,6 +781,9 @@ function apply(
 		color?: string;
 		cursor?: string;
 		paint?: Paint;
+		inline?: boolean;
+		valign?: string;
+		nowrap?: boolean;
 		through?: boolean;
 		bare?: boolean;
 		/** `position: fixed`: its percentages are the window's. */
@@ -785,6 +806,7 @@ function apply(
 	switch (prop) {
 		case "display":
 			// The host lays every other box out as flex.
+			state.inline = v.startsWith("inline-");
 			state.grid = v === "grid" || v === "inline-grid";
 			if (v === "none") out.display = "none";
 			else if (state.grid) out.display = "grid";
@@ -1018,6 +1040,12 @@ function apply(
 		}
 		case "stroke-width":
 			state.paint = { ...state.paint, [prop]: v.replace(/px$/, "") };
+			return;
+		case "vertical-align":
+			state.valign = v;
+			return;
+		case "white-space":
+			state.nowrap = v === "nowrap" || v === "pre";
 			return;
 		case "cursor":
 			state.cursor = v;
@@ -1261,16 +1289,16 @@ function compact(style: Style, current: string | undefined): void {
 // A list's rows have the same classes, inherit the same text style and sit
 // under parents whose variables are the same: computing each row's style
 // anew was most of a large update's JavaScript (orbit story 04-04). An
-// element's style is shared when nothing else can change it: no rule that
-// may apply to it looks at its ancestors or siblings. The cache key holds
-// everything else `resolve` reads; scheme and viewport are only read (and
+// element's style is shared with those it has all of this in common with: the
+// cache key holds everything `resolve` reads, and of its ancestors and
+// siblings, which of the rules that look at them hold; scheme and viewport are only read (and
 // keyed) when the element's rules read them, so an element depends on the
 // same signals whether its style came from the cache or not.
 
 /** What an element's tag and classes say about sharing its style. */
 interface Shape {
-	/** No rule that may apply looks at ancestors or siblings. */
-	shareable: boolean;
+	/** The conditions that look at ancestors or siblings: whether they hold. */
+	around: StyleCondition[];
 	/** Attributes the rules that may apply look at. */
 	attributes: string[];
 }
@@ -1333,7 +1361,7 @@ function shapeOf(
 	const known = shapes.get(key);
 	if (known) return known;
 	const attributes = new Set<string>();
-	let shareable = true;
+	const around: StyleCondition[] = [];
 	const tags = el.root ? ["*", el.tag, "html", "body"] : ["*", el.tag];
 	const candidates = [
 		...tags.flatMap((tag) => elementRules.get(tag) ?? []),
@@ -1341,8 +1369,8 @@ function shapeOf(
 	];
 	for (const { rule } of candidates)
 		for (const cond of rule.when ?? [])
-			if (structural(cond, attributes)) shareable = false;
-	const shape = { shareable, attributes: [...attributes] };
+			if (structural(cond, attributes)) around.push(cond);
+	const shape = { around, attributes: [...attributes] };
 	if (shapes.size >= CACHE_LIMIT) shapes.clear();
 	shapes.set(key, shape);
 	return shape;
@@ -1355,11 +1383,6 @@ function cacheKey(el: StyledElement, inherited: Style): string | null {
 	const classes = el.classes();
 	const head = `${el.root ? "!" : ""}${el.tag} ${classes.join(" ")}`;
 	const shape = shapeOf(el, classes, head);
-	if (!shape.shareable) return null;
-	// Rules an ancestor's class aims at its descendants.
-	if (relatedRules.size > 0)
-		for (let a = el.parent; a; a = a.parent)
-			for (const cls of a.classes()) if (relatedRules.has(cls)) return null;
 	let key = `${head}|${inherited.fontSize}|${inherited.color}|${inherited.fontWeight}|${varsId(el.parent?.vars)}`;
 	for (const name of shape.attributes) {
 		const state = stateNames.get(name);
@@ -1371,6 +1394,10 @@ function cacheKey(el: StyledElement, inherited: Style): string | null {
 		// Quoted: a value holding `|` cannot pose as the next attribute.
 		key += value === null ? "|-" : `|${JSON.stringify(value)}`;
 	}
+	for (const cond of shape.around) key += holds(cond, el) ? "|1" : "|0";
+	aimedAt(el, ({ order }) => {
+		key += `|@${order}`;
+	});
 	return key;
 }
 
@@ -1479,6 +1506,9 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 		color: typeof inheritedColor === "string" ? inheritedColor : undefined,
 		cursor: undefined as string | undefined,
 		paint: undefined as Paint | undefined,
+		inline: false,
+		valign: undefined as string | undefined,
+		nowrap: false,
 		through: false,
 		bare: false,
 		fixed: false,
@@ -1553,6 +1583,9 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 	if (finish) computed.finish = finish;
 	if (state.through) computed.through = true;
 	if (state.bare) computed.bare = true;
+	if (state.inline) computed.inline = true;
+	if (state.valign !== undefined) computed.valign = state.valign;
+	if (state.nowrap) computed.nowrap = true;
 	if (state.paint !== undefined) computed.paint = state.paint;
 	if (state.cursor !== undefined) computed.cursor = state.cursor;
 	for (const [prop, raw] of placeholder) {

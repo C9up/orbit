@@ -1,4 +1,4 @@
-import { html, signal } from "@c9up/aurora/core";
+import { each, html, signal } from "@c9up/aurora/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { mount, useHost, useStyles } from "../../src/index.js";
 import { FakeHost } from "./fakeHost.js";
@@ -68,5 +68,31 @@ describe("a style that asks where an element stands", () => {
 			{ viewport: { width: 400, height: 800 } },
 		);
 		expect(dimmed(host)).toEqual(expected);
+	});
+
+	it("counts the rows a lazy list has not built", async () => {
+		useStyles(
+			table(tall, rule("end", "last-child"), rule("even", "nth-child", "2n"), {
+				class: "scroll",
+				specificity: 10,
+				declarations: [["overflow-y", "auto"]],
+			}),
+		);
+		const host = new FakeHost();
+		useHost(host);
+		const ids = Array.from({ length: 500 }, (_, id) => id);
+		mount(
+			html`<div class="scroll">${each(
+				() => ids,
+				(id) => id,
+				() => html`<div class="row end"></div>`,
+				{ lazy: { estimate: 10, overscan: 50 } },
+			)}</div>`,
+			{ viewport: { width: 400, height: 100 } },
+		);
+		for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
+		const built = dimmed(host);
+		expect(built.length).toBeLessThan(200);
+		expect(built).not.toContain(true);
 	});
 });

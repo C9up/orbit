@@ -231,7 +231,47 @@ const TAG_TEXT: { [tag: string]: Style } = {
 	ins: { textDecoration: "underline" },
 	s: { textDecoration: "line-through" },
 	del: { textDecoration: "line-through" },
+	th: { fontWeight: "700", textAlign: "center" },
+	caption: { textAlign: "center" },
 };
+
+/** What the host lays out as a table: its rows share their columns. */
+const TABLE: { [tag: string]: string } = {
+	table: "table",
+	tr: "row",
+	td: "cell",
+	th: "cell",
+};
+
+const VALIGN: { [value: string]: string } = {
+	top: "flex-start",
+	bottom: "flex-end",
+};
+
+/** On its parent's line, in the host's words, where the line's text would be. */
+function onLine(c: Computed, ctx: Ctx): Style {
+	if (!c.inline || ctx.flexParent) return NO_STYLE;
+	const at = ctx.text().textAlign;
+	return {
+		inline: at === "center" || at === "right" || at === "end" ? at : "left",
+	};
+}
+
+/** A table's part, in the host's words; nothing for any other element. */
+function tablePart(tag: string, attrs: Attrs, c: Computed): Style {
+	const part = TABLE[tag];
+	if (part === undefined) return NO_STYLE;
+	if (part === "row") return { table: part };
+	// As wide as its columns, unless it says.
+	if (part === "table") return { table: part, width: "fit-content" };
+	const said: Style = {
+		table: part,
+		colspan: Number(attributeOf(attrs, "colspan")) || 1,
+		nowrap: c.nowrap ? 1 : 0,
+	};
+	if (!c.flex) said.justifyContent = VALIGN[c.valign ?? ""] ?? "center";
+	return said;
+}
 
 const ENTITIES: { [name: string]: string } = {
 	amp: "&",
@@ -804,6 +844,8 @@ function lazyRegion(
 	const start = memo(() => win().start);
 	effect(() => {
 		const w = win();
+		before.standsFor = w.start;
+		after.standsFor = untrack(keys).length - w.end;
 		before.setProps(spacerProps(w.before));
 		after.setProps(spacerProps(w.after));
 	});
@@ -3025,11 +3067,17 @@ function element(
 	const line: Style = textBox && !first.flex ? LINE : NO_STYLE;
 	const alone: Style =
 		isInline(el) && !ctx.flexParent ? { alignSelf: "flex-start" } : NO_STYLE;
+	const part =
+		el.tag in TABLE ? () => tablePart(el.tag, attrs, s.computed()) : undefined;
 	node.props = flatten(
 		bindStyle(node, () =>
 			isText
 				? { ...line, ...alone, ...boxOf(s.computed(), ctx) }
-				: boxOf(s.computed(), ctx),
+				: {
+						...part?.(),
+						...onLine(s.computed(), ctx),
+						...boxOf(s.computed(), ctx),
+					},
 		),
 	);
 	if (el.tag === "label") nameHeld(node, attrs);

@@ -90,15 +90,26 @@ export function settlePlaces(): void {
 			if (!node || !parent) continue;
 			let all = parents.get(parent);
 			if (!all) {
-				all = parent.flatChildren().filter((child) => child.placed);
+				all = parent
+					.flatChildren()
+					.filter((child) => child.placed || child.standsFor > 0);
 				parents.set(parent, all);
 			}
 			const alike = all.filter((child) => child.placed?.tag === placed.tag);
+			// The rows a lazy list has not built count, as ones like their
+			// neighbours: the last one built is not the list's last.
+			const index = all.indexOf(node);
+			let [before, after] = [0, 0];
+			all.forEach((child, i) => {
+				if (i < index) before += child.standsFor;
+				else after += child.standsFor;
+			});
+			const built = all.filter((child) => child.placed);
 			placed.set({
-				index: all.indexOf(node),
-				count: all.length,
-				typeIndex: alike.indexOf(node),
-				typeCount: alike.length,
+				index: before + built.indexOf(node),
+				count: before + built.length + after,
+				typeIndex: before + alike.indexOf(node),
+				typeCount: before + alike.length + after,
 			});
 		}
 	}
@@ -263,6 +274,8 @@ export class NativeNode {
 	states: States | null = null;
 	/** An element's: a run of text has none. */
 	placed: Placed | null = null;
+	/** A lazy list's spacer: how many rows it stands for. */
+	standsFor = 0;
 	/** An image's bytes, sent to the host's memory with the next commit. */
 	pendingBytes: Uint8Array | null = null;
 	/** A scroll view's offset readers (dp), told on each native scroll. */

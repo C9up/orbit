@@ -23,6 +23,7 @@ use std::time::Instant;
 pub mod gesture;
 mod grid;
 pub mod motion;
+mod table;
 pub mod vector;
 
 use serde_json::{Map, Value};
@@ -210,6 +211,10 @@ pub struct Host {
     /// By text: the elements in it (see `OP_RUNS`), when it has any.
     elements: HashMap<i32, String>,
     measure_cache: HashMap<(u64, u32), (f32, f32)>,
+    /// By cell of a table: how wide it is, for its column.
+    cells: HashMap<i32, table::Extent>,
+    /// The views that hold inline boxes, laid out as lines.
+    lines: HashSet<i32>,
     viewport: (f32, f32),
     measure: Option<MeasureFn>,
 }
@@ -226,6 +231,8 @@ impl Default for Host {
             spans: HashMap::new(),
             elements: HashMap::new(),
             measure_cache: HashMap::new(),
+            cells: HashMap::new(),
+            lines: HashSet::new(),
             viewport: (400.0, 800.0),
             measure: None,
         }
@@ -486,6 +493,7 @@ fn style_of(props: &Map<String, Value>) -> Style {
         _ => {}
     }
     grid::apply(props, &mut s);
+    table::apply(props, &mut s);
     s
 }
 
@@ -498,6 +506,15 @@ fn shifted(props: &Map<String, Value>, layout: &taffy::Layout) -> (f32, f32) {
         layout.location.x + read("shiftX") + width * read("shiftXPercent") / 100.0,
         layout.location.y + read("shiftY") + height * read("shiftYPercent") / 100.0,
     )
+}
+
+/// Where an inline box goes on its line; `None` for any other.
+fn inline_at(props: &Map<String, Value>) -> Option<AlignItems> {
+    Some(match props.get("inline").and_then(Value::as_str)? {
+        "center" => AlignItems::CENTER,
+        "right" | "end" => AlignItems::FLEX_END,
+        _ => AlignItems::FLEX_START,
+    })
 }
 
 /// A scroll view does not grow to its content: its content child does, and
@@ -884,12 +901,37 @@ impl Host {
     /// `height: fit-content` in such a row: aligned at the start, which leaves
     /// the box as large as its content.
     fn fit_contents(&mut self) -> Result<(), String> {
-        for node in self.nodes.values() {
+        // The views that hold inline boxes, and nothing else or not.
+        let mut lines: HashMap<i32, (Option<AlignItems>, bool)> = HashMap::new();
+        for (tag, node) in &self.nodes {
+            let held = node.children.iter().filter_map(|c| self.nodes.get(c));
+            let mut at = None;
+            let mut alone = true;
+            for child in held {
+                let says = |key: &str| child.props.get(key).and_then(Value::as_str);
+                if says("position") == Some("absolute") || says("display") == Some("none") {
+                    continue;
+                }
+                match inline_at(&child.props) {
+                    Some(place) => at = Some(place),
+                    None => alone = false,
+                }
+            }
+            if at.is_some() {
+                lines.insert(*tag, (at, alone));
+            }
+        }
+        let before = std::mem::take(&mut self.lines);
+        self.lines = lines.keys().copied().collect();
+        for (tag, node) in &self.nodes {
             let fits =
                 |key: &str| node.props.get(key).and_then(Value::as_str) == Some("fit-content");
             let (wide, high) = (fits("width"), fits("height"));
             let clips = node.props.get("overflow").and_then(Value::as_str) == Some("hidden");
-            let Some(id) = node.taffy.filter(|_| wide || high || clips) else {
+            let inline = inline_at(&node.props);
+            let line = lines.get(tag).filter(|line| line.1);
+            let flows = inline.is_some() || line.is_some() || before.contains(tag);
+            let Some(id) = node.taffy.filter(|_| wide || high || clips || flows) else {
                 continue;
             };
             // Only a grid's item is laid out by whether it clips.
@@ -899,7 +941,7 @@ impl Host {
                     let around = self.tree.style(parent);
                     around.is_ok_and(|around| around.display == Display::Grid)
                 });
-            if !(wide || high || clips) {
+            if !(wide || high || clips || flows) {
                 continue;
             }
             let mut style = style_for(node.kind, &node.props);
@@ -928,11 +970,220 @@ impl Host {
                     style.align_self = Some(AlignItems::FLEX_START);
                 }
             }
+            let around = self.parent.get(tag).and_then(|parent| lines.get(parent));
+            if let (Some(place), Some((_, false))) = (inline, around) {
+                // Beside blocks: a line of its own.
+                style.align_self = Some(place);
+            }
+            if let Some((Some(place), _)) = line {
+                // A cell places its lines as it would what it holds.
+                style.align_content = style.justify_content;
+                if style.align_content == JustifyContent::NORMAL {
+                    style.align_content = JustifyContent::FLEX_START;
+                }
+                style.flex_direction = FlexDirection::Row;
+                style.flex_wrap = FlexWrap::Wrap;
+                style.align_items = AlignItems::CENTER;
+                style.justify_content = match *place {
+                    AlignItems::CENTER => JustifyContent::CENTER,
+                    AlignItems::FLEX_END => JustifyContent::FLEX_END,
+                    _ => JustifyContent::FLEX_START,
+                };
+            }
             if self.tree.style(id).map_err(|e| e.to_string())? != &style {
                 self.tree.set_style(id, style).map_err(|e| e.to_string())?;
             }
         }
         Ok(())
+    }
+
+    /// Lay a node out with what it holds; how many texts were measured.
+    fn lay_out(
+        &mut self,
+        id: NodeId,
+        room: Size<AvailableSpace>,
+        inputs: &HashSet<i32>,
+    ) -> Result<u32, String> {
+        let Host {
+            tree,
+            spans,
+            measure_cache,
+            measure,
+            ..
+        } = self;
+        let measure = *measure;
+        let mut measures = 0u32;
+        tree.compute_layout_with_measure(id, room, |input, _id, ctx, style| {
+            // Since taffy 0.14 the leaf's box model (padding, border,
+            // min/max, aspect ratio) is the caller's: compute_leaf_layout
+            // applies it around the content measure, as taffy did itself.
+            let tag = ctx.map(|t| *t);
+            taffy::compute_leaf_layout(
+                input,
+                style,
+                |_, _| 0.0,
+                |known, available| {
+                    if let (Some(w), Some(h)) = (known.width, known.height) {
+                        return Size {
+                            width: w,
+                            height: h,
+                        };
+                    }
+                    let Some(tag) = tag else {
+                        return Size::ZERO;
+                    };
+                    let Some(encoded) = spans.get(&tag) else {
+                        return Size::ZERO;
+                    };
+                    let max_width = known.width.unwrap_or(match available.width {
+                        AvailableSpace::Definite(w) => w,
+                        AvailableSpace::MinContent => 0.0,
+                        AvailableSpace::MaxContent => f32::INFINITY,
+                    });
+                    let mut hasher = DefaultHasher::new();
+                    encoded.hash(&mut hasher);
+                    let hash = hasher.finish();
+                    let mut call = |width: f32| {
+                        measures += 1;
+                        match measure {
+                            Some(f) => {
+                                let packed = f(encoded.as_ptr(), encoded.len(), width);
+                                (
+                                    f32::from_bits((packed >> 32) as u32),
+                                    f32::from_bits(packed as u32),
+                                )
+                            }
+                            // Desktop tests: 7 dp per byte, 16 dp per line.
+                            None => ((encoded.len() as f32 * 7.0).min(width), 16.0),
+                        }
+                    };
+                    // One platform call per text in the common case: its natural
+                    // size answers every constraint at least that wide. Only a
+                    // narrower constraint (wrapping) costs another call.
+                    let natural = *measure_cache
+                        .entry((hash, f32::INFINITY.to_bits()))
+                        .or_insert_with(|| call(f32::INFINITY));
+                    let (w, h) = if max_width >= natural.0 {
+                        natural
+                    } else {
+                        *measure_cache
+                            .entry((hash, max_width.to_bits()))
+                            .or_insert_with(|| call(max_width))
+                    };
+                    // A field is as wide as its box says, like an HTML input:
+                    // its text does not size it. 160 dp when nothing does.
+                    let w = if inputs.contains(&tag) {
+                        DEFAULT_INPUT_WIDTH
+                    } else {
+                        w
+                    };
+                    Size {
+                        width: known.width.unwrap_or(w),
+                        height: known.height.unwrap_or(h),
+                    }
+                },
+            )
+        })
+        .map_err(|e| e.to_string())?;
+        Ok(measures)
+    }
+
+    /// The columns of each table, from its cells, given to each of its rows.
+    /// Only the cells that changed are measured again.
+    fn fit_tables(&mut self, inputs: &HashSet<i32>) -> Result<u32, String> {
+        let part = |node: &Node| table::part(&node.props);
+        let mut tables: Vec<(usize, i32)> = Vec::new();
+        for (tag, node) in &self.nodes {
+            if part(node) == Some(table::Part::Table) {
+                let mut depth = 0;
+                let mut at = *tag;
+                while let Some(up) = self.parent.get(&at).filter(|_| depth < MAX_DEPTH) {
+                    depth += 1;
+                    at = *up;
+                }
+                tables.push((depth, *tag));
+            }
+        }
+        if tables.is_empty() {
+            self.cells.clear();
+            return Ok(0);
+        }
+        let nodes = &self.nodes;
+        self.cells.retain(|tag, _| nodes.contains_key(tag));
+        // A table in a cell before the one it is in.
+        tables.sort_unstable_by(|a, b| b.cmp(a));
+        let mut measures = 0;
+        for (_, table) in tables {
+            let mut rows: Vec<i32> = Vec::new();
+            // Each cell: its tag, its column, how many it covers.
+            let mut cells: Vec<(i32, usize, usize)> = Vec::new();
+            let mut seen: HashSet<i32> = HashSet::new();
+            let mut stack = vec![table];
+            while let Some(tag) = stack.pop() {
+                let Some(node) = self.nodes.get(&tag).filter(|_| seen.insert(tag)) else {
+                    continue;
+                };
+                match part(node) {
+                    Some(table::Part::Table) if tag != table => continue,
+                    Some(table::Part::Row) => {
+                        rows.push(tag);
+                        let mut at = 0;
+                        for child in &node.children {
+                            let Some(cell) = self.nodes.get(child) else {
+                                continue;
+                            };
+                            let hidden =
+                                cell.props.get("display").and_then(Value::as_str) == Some("none");
+                            if part(cell) == Some(table::Part::Cell) && !hidden {
+                                let span = table::span(&cell.props);
+                                cells.push((*child, at, span));
+                                at += span;
+                            }
+                        }
+                    }
+                    _ => stack.extend(&node.children),
+                }
+            }
+            for (tag, _, _) in &cells {
+                let Some(id) = self.nodes.get(tag).and_then(|n| n.taffy) else {
+                    continue;
+                };
+                let same = !self.tree.dirty(id).map_err(|e| e.to_string())?;
+                if same && self.cells.contains_key(tag) {
+                    continue;
+                }
+                let mut wide = [0.0; 2];
+                let rooms = [AvailableSpace::MinContent, AvailableSpace::MaxContent];
+                for (wide, width) in wide.iter_mut().zip(rooms) {
+                    let height = AvailableSpace::MaxContent;
+                    measures += self.lay_out(id, Size { width, height }, inputs)?;
+                    *wide = self.tree.unrounded_layout(id).size.width.ceil();
+                }
+                let [min, max] = wide;
+                let whole = self.nodes[tag].props.get("nowrap").and_then(num) == Some(1.0);
+                let min = if whole { max } else { min };
+                self.cells.insert(*tag, table::Extent { min, max });
+            }
+            let mut columns = table::Columns::default();
+            let extent = |tag: &i32| self.cells.get(tag).copied().unwrap_or_default();
+            for (tag, at, _) in cells.iter().filter(|cell| cell.2 == 1) {
+                columns.single(*at, extent(tag), &self.nodes[tag].props);
+            }
+            for (tag, at, span) in cells.iter().filter(|cell| cell.2 > 1) {
+                columns.spanning(*at, *span, extent(tag));
+            }
+            let tracks = columns.tracks();
+            for row in rows {
+                let node = &self.nodes[&row];
+                let Some(id) = node.taffy else { continue };
+                let mut style = style_for(node.kind, &node.props);
+                style.grid_template_columns = tracks.clone();
+                if self.tree.style(id).map_err(|e| e.to_string())? != &style {
+                    self.tree.set_style(id, style).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        Ok(measures)
     }
 
     /// Refuse a tree taffy would recurse into deeper than `MAX_DEPTH`: the
@@ -1157,103 +1408,18 @@ impl Host {
         self.tree
             .set_style(root_id, root_style)
             .map_err(|e| e.to_string())?;
-        {
-            let inputs: HashSet<i32> = self
-                .nodes
-                .iter()
-                .filter(|(_, n)| n.kind == Kind::TextInput)
-                .map(|(t, _)| *t)
-                .collect();
-            let Host {
-                tree,
-                spans,
-                measure_cache,
-                measure,
-                ..
-            } = self;
-            let measure = *measure;
-            let mut measures = 0u32;
-            tree.compute_layout_with_measure(
-                root_id,
-                Size {
-                    width: AvailableSpace::Definite(self.viewport.0),
-                    height: AvailableSpace::Definite(self.viewport.1),
-                },
-                |input, _id, ctx, style| {
-                    // Since taffy 0.14 the leaf's box model (padding, border,
-                    // min/max, aspect ratio) is the caller's: compute_leaf_layout
-                    // applies it around the content measure, as taffy did itself.
-                    let tag = ctx.map(|t| *t);
-                    taffy::compute_leaf_layout(
-                        input,
-                        style,
-                        |_, _| 0.0,
-                        |known, available| {
-                            if let (Some(w), Some(h)) = (known.width, known.height) {
-                                return Size {
-                                    width: w,
-                                    height: h,
-                                };
-                            }
-                            let Some(tag) = tag else {
-                                return Size::ZERO;
-                            };
-                            let Some(encoded) = spans.get(&tag) else {
-                                return Size::ZERO;
-                            };
-                            let max_width = known.width.unwrap_or(match available.width {
-                                AvailableSpace::Definite(w) => w,
-                                AvailableSpace::MinContent => 0.0,
-                                AvailableSpace::MaxContent => f32::INFINITY,
-                            });
-                            let mut hasher = DefaultHasher::new();
-                            encoded.hash(&mut hasher);
-                            let hash = hasher.finish();
-                            let mut call = |width: f32| {
-                                measures += 1;
-                                match measure {
-                                    Some(f) => {
-                                        let packed = f(encoded.as_ptr(), encoded.len(), width);
-                                        (
-                                            f32::from_bits((packed >> 32) as u32),
-                                            f32::from_bits(packed as u32),
-                                        )
-                                    }
-                                    // Desktop tests: 7 dp per byte, 16 dp per line.
-                                    None => ((encoded.len() as f32 * 7.0).min(width), 16.0),
-                                }
-                            };
-                            // One platform call per text in the common case: its natural
-                            // size answers every constraint at least that wide. Only a
-                            // narrower constraint (wrapping) costs another call.
-                            let natural = *measure_cache
-                                .entry((hash, f32::INFINITY.to_bits()))
-                                .or_insert_with(|| call(f32::INFINITY));
-                            let (w, h) = if max_width >= natural.0 {
-                                natural
-                            } else {
-                                *measure_cache
-                                    .entry((hash, max_width.to_bits()))
-                                    .or_insert_with(|| call(max_width))
-                            };
-                            // A field is as wide as its box says, like an HTML input:
-                            // its text does not size it. 160 dp when nothing does.
-                            let w = if inputs.contains(&tag) {
-                                DEFAULT_INPUT_WIDTH
-                            } else {
-                                w
-                            };
-                            Size {
-                                width: known.width.unwrap_or(w),
-                                height: known.height.unwrap_or(h),
-                            }
-                        },
-                    )
-                },
-            )
-            .map_err(|e| e.to_string())?;
-            info.measures = measures;
-        }
+        let inputs: HashSet<i32> = self
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.kind == Kind::TextInput)
+            .map(|(t, _)| *t)
+            .collect();
+        info.measures = self.fit_tables(&inputs)?;
+        let room = Size {
+            width: AvailableSpace::Definite(self.viewport.0),
+            height: AvailableSpace::Definite(self.viewport.1),
+        };
+        info.measures += self.lay_out(root_id, room, &inputs)?;
         info.layout_us = t1.elapsed().as_micros();
 
         let t2 = Instant::now();
@@ -2194,6 +2360,115 @@ mod tests {
         assert_eq!(filled[3], [0.0, 10.0, 100.0, 10.0]);
         let down = r#""gridAutoFlow":"column","gridAutoColumns":"1fr""#;
         assert_eq!(grid(down, &["", ""])[1], [150.0, 0.0, 150.0, 10.0]);
+    }
+
+    #[test]
+    fn inline_boxes_share_a_line_while_they_are_alone() {
+        let mut host = Host::default();
+        host.set_viewport(300.0, 600.0);
+        let boxed = |tag: i32| {
+            format!(
+                r#"["c",{tag},"RCTView",{{"inline":"right","padding":5}}],["c",{0},"RCTView",{{"width":30,"height":10}}],["k",{tag},[{0}]]"#,
+                tag + 1
+            )
+        };
+        let ops = format!(
+            r#"[["c",1,"RCTView",{{}}],["c",2,"RCTView",{{}}],{},{},["k",2,[3,5]],["k",1,[2]],["r",1]]"#,
+            boxed(3),
+            boxed(5)
+        );
+        commit(&mut host, &ops);
+        let at = |host: &Host| host.frames(&[3, 5, 7]).map_whole();
+        assert_eq!(
+            at(&host)[..2],
+            [[220.0, 0.0, 40.0, 20.0], [260.0, 0.0, 40.0, 20.0]]
+        );
+        assert!(commit(&mut host, "[]").0.is_empty());
+        // Beside a block: each on its own.
+        commit(
+            &mut host,
+            r#"[["c",7,"RCTView",{"height":10}],["k",2,[3,7,5]]]"#,
+        );
+        assert_eq!(
+            at(&host),
+            [
+                [260.0, 0.0, 40.0, 20.0],
+                [260.0, 30.0, 40.0, 20.0],
+                [0.0, 20.0, 300.0, 10.0],
+            ]
+        );
+        // None left: blocks again.
+        commit(&mut host, r#"[["k",2,[7]]]"#);
+        assert_eq!(at(&host)[2], [0.0, 0.0, 300.0, 10.0]);
+    }
+
+    /// A cell with a text of `letters` letters (7 dp each, and what encodes it).
+    fn cell(tag: i32, letters: usize, props: &str) -> String {
+        let (text, raw) = (tag + 1, tag + 2);
+        format!(
+            r#"["c",{tag},"RCTView",{{"table":"cell"{props}}}],["c",{text},"RCTView",{{"width":{letters},"height":10}}],
+               ["c",{raw},"RCTView",{{}}],["k",{tag},[{text},{raw}]]"#
+        )
+    }
+
+    #[test]
+    fn a_table_s_rows_share_their_columns() {
+        let mut host = Host::default();
+        host.set_viewport(300.0, 600.0);
+        let row = |tag: i32, cells: [i32; 2]| {
+            format!(
+                r#"["c",{tag},"RCTView",{{"table":"row"}}],["k",{tag},[{},{}]]"#,
+                cells[0], cells[1]
+            )
+        };
+        let ops = [
+            r#"["c",1,"RCTView",{}],["c",2,"RCTView",{"table":"table"}],["c",3,"RCTView",{}]"#
+                .to_owned(),
+            cell(10, 20, ""),
+            cell(20, 50, ""),
+            cell(30, 100, ""),
+            cell(40, 10, r#","height":40"#),
+            row(4, [10, 20]),
+            row(5, [30, 40]),
+            r#"["k",3,[4,5]],["k",2,[3]],["k",1,[2]],["r",1]"#.to_owned(),
+        ];
+        commit(&mut host, &format!("[{}]", ops.join(",")));
+        let at = |host: &Host| host.frames(&[10, 20, 30, 40]).map_whole();
+        // 100 and 50 wide at most: two thirds of the room, and one.
+        assert_eq!(
+            at(&host),
+            [
+                [0.0, 0.0, 200.0, 10.0],
+                [200.0, 0.0, 100.0, 10.0],
+                [0.0, 10.0, 200.0, 40.0],
+                [200.0, 10.0, 100.0, 40.0],
+            ]
+        );
+        // Nothing changed: no cell is measured, no row told again.
+        let (out, _) = commit(&mut host, "[]");
+        assert!(out.is_empty());
+
+        // A column that says its width leaves the rest to the other.
+        commit(&mut host, r#"[["u",20,{"width":60}]]"#);
+        assert_eq!(at(&host)[3], [240.0, 10.0, 60.0, 40.0]);
+        // A cell that grows, in a table with no room left: at its content.
+        commit(&mut host, r#"[["u",31,{"width":280}]]"#);
+        assert_eq!(at(&host)[1], [280.0, 0.0, 60.0, 10.0]);
+        // One over both columns.
+        commit(
+            &mut host,
+            r#"[["u",20,{"width":null}],["u",31,{"width":100}],["u",30,{"colspan":2}],["k",5,[30]]]"#,
+        );
+        assert_eq!(host.frames(&[30]).map_whole()[0][2], 300.0);
+    }
+
+    trait Whole {
+        fn map_whole(self) -> Vec<[f32; 4]>;
+    }
+    impl Whole for Vec<Option<[f32; 4]>> {
+        fn map_whole(self) -> Vec<[f32; 4]> {
+            self.into_iter().map(Option::unwrap_or_default).collect()
+        }
     }
 
     #[test]
