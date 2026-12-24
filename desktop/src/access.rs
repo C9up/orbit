@@ -31,6 +31,8 @@ pub struct Says {
     pub layer: bool,
     pub modal: bool,
     pub tabindex: Option<i64>,
+    /// A toolbar whose arrows are up and down.
+    pub vertical: bool,
     label: String,
     pub id: String,
     labelled_by: String,
@@ -46,6 +48,11 @@ pub struct Says {
 }
 
 impl Says {
+    /// Its controls are one stop for Tab, and the arrows go among them.
+    pub fn toolbar(&self) -> bool {
+        self.role == "toolbar"
+    }
+
     pub fn read(said: &Value) -> Says {
         let text = |key: &str| said[key].as_str().unwrap_or("").to_owned();
         let flag = |key: &str| said[key].as_bool().unwrap_or(false);
@@ -61,6 +68,7 @@ impl Says {
             layer: flag("layer"),
             modal: flag("modal"),
             tabindex: said["tabindex"].as_i64(),
+            vertical: flag("vertical"),
             label: text("label"),
             id: text("id"),
             labelled_by: text("labelledby"),

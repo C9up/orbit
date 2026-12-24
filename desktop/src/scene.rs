@@ -9,6 +9,7 @@ use parley::Layout;
 use serde_json::Value;
 use vello::kurbo::{BezPath, Cap, Join, Point};
 use vello::peniko::Fill;
+use winit::keyboard::NamedKey;
 
 use crate::access::Says;
 use crate::field::Field;
@@ -221,6 +222,8 @@ pub struct Scene {
     pub root: Option<i32>,
     /// The field, or what can be pressed, that has the keyboard.
     pub focus: Option<i32>,
+    /// The control each toolbar was left on.
+    left_on: HashMap<i32, i32>,
     /// What had it when it went into each layer that had it.
     entered: Vec<(i32, i32)>,
     /// The layer that had it closed: what gets it back.
@@ -296,6 +299,7 @@ impl Scene {
             }
             2 => {
                 self.forget(tag);
+                self.left_on.remove(&tag);
                 if let Some(view) = self.views.remove(&tag) {
                     if view.image.is_some() {
                         self.images.release(tag);
@@ -593,7 +597,70 @@ impl Scene {
         };
         let mut all = self.reachable();
         all.retain(|tag| !skipped(tag));
+        // Of a toolbar's, the one that has the keyboard, else the one it was
+        // left on, else its first.
+        let bars = self.in_toolbars();
+        let mut stops: HashMap<i32, (u8, i32)> = HashMap::new();
+        for tag in &all {
+            let Some(bar) = bars.get(tag) else { continue };
+            let claim = if self.focus == Some(*tag) {
+                2
+            } else {
+                u8::from(self.left_on.get(bar) == Some(tag))
+            };
+            let stop = stops.entry(*bar).or_insert((claim, *tag));
+            if claim > stop.0 {
+                *stop = (claim, *tag);
+            }
+        }
+        all.retain(|tag| {
+            let stop = bars.get(tag).and_then(|bar| stops.get(bar));
+            stop.is_none_or(|(_, stop)| stop == tag)
+        });
         all
+    }
+
+    /// The toolbar each view in one is in.
+    fn in_toolbars(&self) -> HashMap<i32, i32> {
+        let mut out = HashMap::new();
+        let mut left: Vec<(i32, Option<i32>)> =
+            self.root.map(|root| (root, None)).into_iter().collect();
+        while let Some((tag, bar)) = left.pop() {
+            let Some(view) = self.views.get(&tag) else {
+                continue;
+            };
+            if let Some(bar) = bar {
+                out.insert(tag, bar);
+            }
+            let own = view.says.as_ref().is_some_and(|says| says.toolbar());
+            let bar = if own { Some(tag) } else { bar };
+            left.extend(view.children.iter().map(|child| (*child, bar)));
+        }
+        out
+    }
+
+    /// Where an arrow, Home or End goes from the focus in its toolbar, around
+    /// its ends. `None` for any other key, or out of a toolbar.
+    pub fn along_toolbar(&mut self, key: NamedKey) -> Option<i32> {
+        let focus = self.focus?;
+        let bars = self.in_toolbars();
+        let bar = *bars.get(&focus)?;
+        let vertical = self.views.get(&bar)?.says.as_ref()?.vertical;
+        let mut inside = self.reachable();
+        inside.retain(|tag| bars.get(tag) == Some(&bar));
+        let at = inside.iter().position(|tag| *tag == focus)?;
+        let last = inside.len() - 1;
+        let to = match (key, vertical) {
+            (NamedKey::ArrowLeft, false) | (NamedKey::ArrowUp, true) => {
+                at.checked_sub(1).unwrap_or(last)
+            }
+            (NamedKey::ArrowRight, false) | (NamedKey::ArrowDown, true) => (at + 1) % (last + 1),
+            (NamedKey::Home, _) => 0,
+            (NamedKey::End, _) => last,
+            _ => return None,
+        };
+        self.left_on.insert(bar, inside[to]);
+        Some(inside[to])
     }
 
     /// What Tab goes to from the focus, which it may itself skip.
@@ -1237,6 +1304,44 @@ mod tests {
         scene.focus = Some(7);
         commit(&mut host, &mut scene, r#"[["k",1,[]]]"#);
         assert!(scene.focus.is_none() && !scene.views.contains_key(&7));
+    }
+
+    #[test]
+    fn a_toolbar_is_one_stop_and_arrows_go_along_it() {
+        let (mut host, mut scene) = (Host::default(), Scene::default());
+        let button = r#""RCTView",{"height":20,"semantics":{"press":true}}"#;
+        let off = r#""RCTView",{"height":20,"semantics":{"press":true,"disabled":true}}"#;
+        let bar = r#""RCTView",{"semantics":{"role":"toolbar"}}"#;
+        commit(
+            &mut host,
+            &mut scene,
+            &format!(
+                r#"[["c",1,"RCTView",{{}}],["c",2,{button}],["c",3,{bar}],["c",4,{button}],["c",5,{off}],
+                ["c",6,{button}],["c",7,{button}],["k",3,[4,5,6]],["k",1,[2,3,7]],["r",1]]"#
+            ),
+        );
+        assert_eq!(scene.focusables(), [2, 4, 7]);
+        scene.focus = Some(2);
+        assert_eq!(scene.along_toolbar(NamedKey::ArrowRight), None);
+        scene.focus = scene.after_focus(false);
+        assert_eq!(scene.along_toolbar(NamedKey::ArrowDown), None);
+        assert_eq!(scene.along_toolbar(NamedKey::ArrowLeft), Some(6));
+        scene.focus = scene.along_toolbar(NamedKey::ArrowRight);
+        assert_eq!(scene.focus, Some(6));
+        // Tab leaves it, and comes back where it was left.
+        assert_eq!(scene.after_focus(false), Some(7));
+        assert_eq!(scene.after_focus(true), Some(2));
+        scene.focus = Some(7);
+        assert_eq!(scene.after_focus(true), Some(6));
+        scene.focus = Some(6);
+        assert_eq!(scene.along_toolbar(NamedKey::Home), Some(4));
+        commit(
+            &mut host,
+            &mut scene,
+            r#"[["u",3,{"semantics":{"role":"toolbar","vertical":true}}]]"#,
+        );
+        assert_eq!(scene.along_toolbar(NamedKey::ArrowRight), None);
+        assert_eq!(scene.along_toolbar(NamedKey::ArrowDown), Some(4));
     }
 
     #[test]

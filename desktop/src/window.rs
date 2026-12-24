@@ -987,6 +987,9 @@ impl App {
     /// scrolls.
     fn command(&mut self, key: &Key, back: bool, repeat: bool) {
         let Key::Named(key) = key else { return };
+        if let Some(next) = self.scene.along_toolbar(*key) {
+            return self.go_to(next);
+        }
         // It may have been disabled or covered since it got the keyboard.
         let on = self.scene.focus.filter(|focus| {
             let says = self.scene.views.get(focus).and_then(|v| v.says.as_ref());

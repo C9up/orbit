@@ -2,6 +2,7 @@ import { type Signal, signal } from "@c9up/aurora/core";
 import { E_ORBIT_STYLE_TABLE } from "./errors.js";
 import { type Finish, finishes, finishOf } from "./finish.js";
 import { line, tracks } from "./grid.js";
+import { has } from "./has.js";
 import { inlineDeclarations } from "./inlineStyle.js";
 import { STATES, type State, type Style } from "./node.js";
 
@@ -27,6 +28,7 @@ export type StyleCondition =
 	| { state: string }
 	| { scheme: "dark" }
 	| { class: string }
+	| { tag: string }
 	| { not: StyleCondition[] }
 	| { any: StyleCondition[] }
 	| { all: StyleCondition[] }
@@ -98,6 +100,8 @@ export interface StyledElement {
 	readonly parent: StyledElement | null;
 	/** The element sibling just before this one, if any. */
 	readonly previous: StyledElement | null;
+	/** The elements it holds, one level down, in no order; none without the method. */
+	held?(): Iterable<StyledElement>;
 	/** Its place among the elements of its parent; first and last without the method. */
 	place?(): Place;
 	/** Custom properties this element passes down (resolved), set once computed. */
@@ -321,7 +325,9 @@ function holds(cond: StyleCondition, el: StyledElement): boolean {
 	if ("state" in cond && isState(cond.state))
 		return el.state?.(cond.state) ?? false;
 	if ("position" in cond) return stands(cond, el);
-	// orbit does not see the other states or :has() yet.
+	if ("tag" in cond) return el.tag === cond.tag;
+	if ("has" in cond) return has(cond.has, el, holds);
+	// orbit does not see the other states.
 	return false;
 }
 
@@ -1297,7 +1303,7 @@ function compact(style: Style, current: string | undefined): void {
 
 /** What an element's tag and classes say about sharing its style. */
 interface Shape {
-	/** The conditions that look at ancestors or siblings: whether they hold. */
+	/** The conditions that look at other elements: whether they hold. */
 	around: StyleCondition[];
 	/** Attributes the rules that may apply look at. */
 	attributes: string[];
@@ -1345,6 +1351,7 @@ function structural(cond: StyleCondition, attributes: Set<string>): boolean {
 	if ("any" in cond) return cond.any.some((c) => structural(c, attributes));
 	if ("all" in cond) return cond.all.some((c) => structural(c, attributes));
 	return (
+		"has" in cond ||
 		"ancestor" in cond ||
 		"parent" in cond ||
 		"previous" in cond ||

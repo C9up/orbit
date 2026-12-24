@@ -69,6 +69,7 @@ import {
 	type FocusHandlers,
 	flatten,
 	forgetPlace,
+	Held,
 	type MenuPress,
 	type MouseCrossing,
 	type MouseHandlers,
@@ -636,6 +637,19 @@ function refill(live: Live, next: TemplateResult): boolean {
 	return true;
 }
 
+/** Build what the reactive scope around a slot owns, from within the slot. */
+function within<T>(scope: Array<() => void> | null, build: () => T): T {
+	const prevOwner = setOwner(scope ?? undefined);
+	const prevCollecting = collecting;
+	collecting = scope;
+	try {
+		return build();
+	} finally {
+		collecting = prevCollecting;
+		setOwner(prevOwner);
+	}
+}
+
 /** Run `build` as a scope of its own: what it creates is ended by the returned disposers. */
 function scoped<T>(build: () => T): [T, Array<() => void>] {
 	const scope: Array<() => void> = [];
@@ -657,25 +671,36 @@ function scoped<T>(build: () => T): [T, Array<() => void>] {
  * number or `true` joins the text around it as one raw run, updated in place;
  * anything else is built by `other`. Nothing at first (`null`, `undefined`,
  * `false`: `${() => open() ? Panel() : null}`) is not text — what comes later
- * is most often an element, which a text run cannot hold. Nor is `""` where no
- * text stands around it (`alone`).
+ * is most often an element, which a text run cannot hold. Where no text stands
+ * around it, `alone` makes a run of its text, and any change of kind is fine.
  */
 function reactiveSlot(
 	slot: () => unknown,
 	other: (value: unknown) => Child[],
-	alone = false,
+	alone: ((raw: NativeNode) => NativeNode) | null = null,
 ): { child: Region; text: boolean } {
 	const kind = { known: false, text: false };
+	const outside = collecting;
 	let raw: NativeNode | null = null;
+	let own: NativeNode | null = null;
 	const child = region(slot, (value) => {
+		const said = isPrimitive(value) && value !== null && value !== false;
+		if (alone) {
+			// Nothing is said beside it: text now, an icon later, or nothing.
+			if (!said || value === undefined || value === "") return other(value);
+			const text = str(value);
+			if (raw) raw.setProps({ text });
+			else {
+				const first = rawText(text);
+				raw = first;
+				// It outlives this value.
+				own = within(outside, () => alone(first));
+			}
+			return own ? [own] : [];
+		}
 		if (!kind.known) {
 			kind.known = true;
-			kind.text =
-				isPrimitive(value) &&
-				value !== null &&
-				value !== undefined &&
-				value !== false &&
-				!(alone && value === "");
+			kind.text = said && value !== undefined;
 		}
 		if (!kind.text) return other(value);
 		if (raw) raw.setProps({ text: str(value) });
@@ -1268,6 +1293,8 @@ interface Styled {
 	placed: Placed;
 }
 
+const holds = new WeakMap<StyledElement, Held<StyledElement>>();
+
 /** An element as the style table sees it, and its computed style (reactive). */
 function styled(tag: string, attrs: Attrs, ctx: Ctx, root = false): Styled {
 	const { className, states } = attrs;
@@ -1280,7 +1307,7 @@ function styled(tag: string, attrs: Attrs, ctx: Ctx, root = false): Styled {
 	}
 	const holder: { computed: (() => Computed) | null } = { computed: null };
 	const placed = new Placed(tag);
-	collecting?.push(() => forgetPlace(placed));
+	const held = new Held<StyledElement>();
 	const el: StyledElement = {
 		tag,
 		root,
@@ -1290,12 +1317,20 @@ function styled(tag: string, attrs: Attrs, ctx: Ctx, root = false): Styled {
 		state: states ? (name) => states.read(name) : undefined,
 		parent: ctx.parent,
 		previous: ctx.siblings.last,
+		held: () => held.read(),
 		place: () => placed.read(),
 		get vars() {
 			return holder.computed?.().vars;
 		},
 	};
 	ctx.siblings.last = el;
+	holds.set(el, held);
+	const around = ctx.parent ? holds.get(ctx.parent) : undefined;
+	around?.add(el);
+	collecting?.push(() => {
+		forgetPlace(placed);
+		around?.remove(el);
+	});
 	const computed = memo(() => computeStyle(el, ctx.text()));
 	holder.computed = computed;
 	if (states) states.cursor = () => computed().cursor;
@@ -3291,7 +3326,9 @@ function viewChildren(
 				const slot = reactiveSlot(
 					v,
 					(value) => viewValue(value, ctx),
-					run.length === 0 && standsAlone(nodes, n),
+					run.length === 0 && standsAlone(nodes, n)
+						? (raw) => textRun(ctx, [raw])
+						: null,
 				);
 				if (slot.text) {
 					flushText();

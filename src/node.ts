@@ -1,4 +1,4 @@
-import { effect, type Signal, signal } from "@c9up/aurora/core";
+import { effect, type Signal, signal, untrack } from "@c9up/aurora/core";
 import { colorToArgb } from "./color.js";
 import type { OrbitHost } from "./host.js";
 import type { KeyHandlers } from "./keys.js";
@@ -78,10 +78,41 @@ export function forgetPlace(placed: Placed): void {
 	asked.delete(placed);
 }
 
-/** Tell the elements that asked where they stand, if any node came or went. */
+/** What an element holds, for the styles that ask (`:has()`). */
+export class Held<T> {
+	readonly #inside = new Set<T>();
+	#version: Signal<number> | null = null;
+
+	read(): Iterable<T> {
+		this.#version ??= signal(0);
+		this.#version();
+		return this.#inside;
+	}
+	add(one: T): void {
+		this.#inside.add(one);
+		if (this.#version) changed.add(this);
+	}
+	remove(one: T): void {
+		if (this.#inside.delete(one) && this.#version) changed.add(this);
+	}
+	/** Tell those that asked. */
+	settle(): void {
+		const version = this.#version;
+		version?.(untrack(() => version()) + 1);
+	}
+}
+
+const changed = new Set<Held<unknown>>();
+
+/** Tell the elements that asked where they stand, or what they hold, if it changed. */
 export function settlePlaces(): void {
 	// What a place changes may add nodes in turn; a loop of it ends here.
-	for (let round = 0; round < 4 && settled !== structure; round += 1) {
+	for (let round = 0; round < 4; round += 1) {
+		if (settled === structure && changed.size === 0) return;
+		const held = [...changed];
+		changed.clear();
+		for (const one of held) one.settle();
+		if (settled === structure) continue;
 		settled = structure;
 		const parents = new Map<NativeNode, NativeNode[]>();
 		for (const placed of asked) {
@@ -295,7 +326,11 @@ export class NativeNode {
 	}
 
 	setProps(patch: Props): void {
-		Object.assign(this.props, patch);
+		// `null` takes a prop away: said of a node not yet sent, or sent anew, a
+		// `paddingLeft` of null would be one of 0.
+		for (const [key, value] of Object.entries(patch))
+			if (value === null) delete this.props[key];
+			else this.props[key] = value;
 		this.pendingProps = this.pendingProps
 			? Object.assign(this.pendingProps, patch)
 			: { ...patch };

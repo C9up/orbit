@@ -100,4 +100,13 @@ describe("an element inside a text, on a desktop", () => {
 		const texts = host.all("RCTText").map(([tag]) => host.text(tag));
 		expect(texts).toEqual(["12 9", "a b"]);
 	});
+
+	it("tells which way a toolbar goes", () => {
+		const { host } = show(
+			html`<div><div role="toolbar" aria-orientation="vertical"></div><div role="toolbar" aria-orientation="horizontal"></div></div>`,
+		);
+		const said = host.all("RCTView").map(([, node]) => node.props.semantics);
+		expect(said).toContainEqual({ role: "toolbar", vertical: true });
+		expect(said).toContainEqual({ role: "toolbar" });
+	});
 });

@@ -194,6 +194,8 @@ pub fn waits(key: &Key, in_field: bool) -> bool {
     match key {
         NamedKey::Enter | NamedKey::Tab | NamedKey::ArrowUp | NamedKey::ArrowDown => true,
         NamedKey::Space
+        | NamedKey::ArrowLeft
+        | NamedKey::ArrowRight
         | NamedKey::PageUp
         | NamedKey::PageDown
         | NamedKey::Home

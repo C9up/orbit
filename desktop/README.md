@@ -191,6 +191,7 @@ Tab goes through the fields and through everything with a `@click`, Enter and
 Space press, the arrows, Page Up, Page Down, Home and End scroll. A blue ring
 shows where the keyboard is, once it has been used. `tabindex="-1"` skips an
 element, `disabled` turns it off, and an `aria-modal` keeps Tab inside it.
+A `role="toolbar"` is one stop: the arrows, Home and End go among its controls.
 
 `@keydown` and `@keyup` hear the keys as in a browser: from what has the
 keyboard up to the app's root, which hears them all, with `key`, `code`, `ctrlKey`…,
