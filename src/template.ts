@@ -53,6 +53,7 @@ import {
 	E_ORBIT_INVALID_SCROLL_BINDING,
 	E_ORBIT_UNSUPPORTED_ELEMENT,
 } from "./errors.js";
+import { bindFinish } from "./finish.js";
 import { currentHost } from "./host.js";
 import type { KeyHandlers, KeyPress } from "./keys.js";
 import {
@@ -75,7 +76,7 @@ import {
 	States,
 	type Style,
 } from "./node.js";
-import { type OverlayOptions, setLayers } from "./overlay.js";
+import { boxesOf, type OverlayOptions, setLayers } from "./overlay.js";
 import { report, setErrorListener } from "./report.js";
 import { bindSemantics, type Semantics } from "./semantics.js";
 import { Stack } from "./stack.js";
@@ -557,11 +558,13 @@ function scoped<T>(build: () => T): [T, Array<() => void>] {
  * number or `true` joins the text around it as one raw run, updated in place;
  * anything else is built by `other`. Nothing at first (`null`, `undefined`,
  * `false`: `${() => open() ? Panel() : null}`) is not text — what comes later
- * is most often an element, which a text run cannot hold.
+ * is most often an element, which a text run cannot hold. Nor is `""` where no
+ * text stands around it (`alone`).
  */
 function reactiveSlot(
 	slot: () => unknown,
 	other: (value: unknown) => Child[],
+	alone = false,
 ): { child: Region; text: boolean } {
 	const kind = { known: false, text: false };
 	let raw: NativeNode | null = null;
@@ -572,7 +575,8 @@ function reactiveSlot(
 				isPrimitive(value) &&
 				value !== null &&
 				value !== undefined &&
-				value !== false;
+				value !== false &&
+				!(alone && value === "");
 		}
 		if (!kind.text) return other(value);
 		if (raw) raw.setProps({ text: str(value) });
@@ -1259,6 +1263,7 @@ function withSemantics(
 	s: Styled,
 ): NativeNode {
 	node.states = attrs.states;
+	bindFinish(node, () => s.computed().finish);
 	if (attrs.attributes.has("id")) node.id = () => attributeOf(attrs, "id");
 	// A field says its own.
 	if (node.viewName !== "OrbitTextInput") node.focusing = attrs.focusing;
@@ -1638,6 +1643,222 @@ function toggleElement(
 	return withMotion(withEvents(node, attrs), attrs);
 }
 
+/** How far each key takes a range, in steps of a tenth or of its own. */
+const RANGE_KEYS: Record<
+	string,
+	"least" | "most" | [steps: number, big: 0 | 1]
+> = {
+	ArrowLeft: [-1, 0],
+	ArrowDown: [-1, 0],
+	ArrowRight: [1, 0],
+	ArrowUp: [1, 0],
+	PageDown: [-1, 1],
+	PageUp: [1, 1],
+	Home: "least",
+	End: "most",
+};
+
+/**
+ * `<input type="range">`: pressed, dragged, or moved by the arrows, Page Up,
+ * Page Down, Home and End. It moves at once and says so, `@input` as it goes
+ * and `@change` once let go, with `target.value`; a bound value moves it when
+ * it changes. `aria-orientation="vertical"` stands it up, its least at the
+ * bottom. With `appearance-none` only its thumb is drawn, as tall as it is.
+ */
+function rangeElement(
+	el: TElement,
+	values: readonly unknown[],
+	ctx: Ctx,
+	attrs: Attrs,
+): NativeNode {
+	const raw = new Map<string, unknown>();
+	for (const attr of el.attrs) raw.set(attr.name, attrValue(attr, values));
+	const given = (name: string, otherwise: number): number => {
+		const value = raw.get(raw.has(`.${name}`) ? `.${name}` : name);
+		const read = isGetter(value) ? value() : value;
+		const text = read === null || read === undefined ? "" : str(read);
+		return text.trim() === "" || !Number.isFinite(Number(text))
+			? otherwise
+			: Number(text);
+	};
+	const least = () => given("min", 0);
+	const most = () => Math.max(least(), given("max", 100));
+	const step = () => {
+		const said = given("step", 1);
+		return said > 0 ? said : 1;
+	};
+	/** On a step, and in the range, without a float's dust. */
+	const kept = (value: number): number => {
+		const [low, high, by] = [least(), most(), step()];
+		const steps = Math.min(
+			Math.round((value - low) / by),
+			Math.floor((high - low) / by + 1e-9),
+		);
+		return Number((low + Math.max(0, steps) * by).toPrecision(12));
+	};
+	const wanted = memo(() => given("value", (least() + most()) / 2));
+	const moved = signal(untrack(wanted));
+	let first = true;
+	effect(() => {
+		const next = wanted();
+		if (!first) moved(next);
+		first = false;
+	});
+	const current = memo(() => kept(moved()));
+	const part = memo(() => {
+		const span = most() - least();
+		return span > 0 ? (current() - least()) / span : 0;
+	});
+	const upright = () => attributeOf(attrs, "aria-orientation") === "vertical";
+	for (const [name, read] of [
+		["aria-valuenow", current],
+		["aria-valuemin", least],
+		["aria-valuemax", most],
+	] as const)
+		attrs.attributes.set(name, () => String(read()));
+
+	const s = styled(el.tag, attrs, ctx);
+	const bare = memo(() => s.computed().bare === true);
+	const size = memo(() => {
+		const { box } = s.computed();
+		const across = upright() ? box.width : box.height;
+		return bare() && typeof across === "number" ? across : 16;
+	});
+	const child = (style: () => Style): NativeNode => {
+		const node = new NativeNode("RCTView", {}, []);
+		node.props = flatten(bindStyle(node, style));
+		return node;
+	};
+	/** A bar along the range, from its least. */
+	const bar = (color: string, share: () => number) =>
+		child(() => ({
+			position: "absolute",
+			borderRadius: 2,
+			backgroundColor: color,
+			...(bare() ? { display: "none" } : {}),
+			...(upright()
+				? {
+						left: size() / 2 - 2,
+						width: 4,
+						bottom: 0,
+						height: percent(share()),
+					}
+				: { top: size() / 2 - 2, height: 4, left: 0, width: percent(share()) }),
+		}));
+	const thumb = child(() => {
+		const at = upright() ? 1 - part() : part();
+		return {
+			position: "absolute",
+			width: size(),
+			height: size(),
+			borderRadius: size() / 2,
+			// Its middle would leave the range at both ends: it stays inside.
+			...(upright()
+				? { left: 0, top: percent(at), shiftYPercent: -100 * at }
+				: { top: 0, left: percent(at), shiftXPercent: -100 * at }),
+			...(bare()
+				? { backgroundColor: "#ffffff", borderWidth: 1, borderColor: "#a1a1aa" }
+				: { backgroundColor: CHOSEN }),
+		};
+	});
+	const node = new NativeNode("RCTView", {}, [
+		bar("#d4d4d8", () => 1),
+		bar(CHOSEN, part),
+		thumb,
+	]);
+	node.props = flatten(
+		bindStyle(node, () => {
+			const box = boxOf(s.computed(), ctx);
+			if (bare()) return box;
+			// Over the box: Tailwind's base layer strips every field bare.
+			const along = upright() ? "height" : "width";
+			return {
+				...box,
+				[along]: box[along] ?? 129,
+				[upright() ? "width" : "height"]: size(),
+			};
+		}),
+	);
+
+	const off = () => attributeOf(attrs, "disabled") !== null;
+	const tell = (type: "input" | "change") => {
+		const target = {
+			value: String(current()),
+			valueAsNumber: current(),
+			name: attributeOf(attrs, "name") ?? "",
+		};
+		call(raw.get(`@${type}`), { type, target, currentTarget: target });
+	};
+	/** Whether it moved. */
+	const go = (to: number): boolean => {
+		const before = current();
+		moved(kept(to));
+		if (current() === before) return false;
+		tell("input");
+		return true;
+	};
+	const toPoint = (event: GestureEvent): boolean => {
+		const box = boxesOf(node);
+		if (!box) return false;
+		const long = (upright() ? box.height : box.width) - size();
+		if (long <= 0) return false;
+		const along = upright()
+			? box.y + box.height - Number(event.pageY)
+			: Number(event.pageX) - box.x;
+		const share = Math.min(1, Math.max(0, (along - size() / 2) / long));
+		return go(least() + share * (most() - least()));
+	};
+	const pressed = attrs.gestures.get("@click");
+	attrs.gestures.set("@click", (event) => {
+		untrack(() => {
+			if (!off() && toPoint(event)) tell("change");
+		});
+		pressed?.(event);
+	});
+	let dragged = false;
+	const panned = attrs.gestures.get("@pan");
+	attrs.gestures.set("@pan", (event) => {
+		untrack(() => {
+			if (off()) return;
+			if (event.phase === "start") dragged = false;
+			if (event.phase !== "cancel" && toPoint(event)) dragged = true;
+			if (event.phase === "end" || event.phase === "cancel") {
+				if (dragged) tell("change");
+				dragged = false;
+			}
+		});
+		panned?.(event);
+	});
+	const typed = attrs.keys?.keydown;
+	attrs.keys = {
+		...attrs.keys,
+		keydown: (event) => {
+			typed?.(event);
+			if (event.defaultPrevented || off()) return;
+			// A press by the keyboard is one in the middle.
+			if (event.key === "Enter" || event.key === " ") event.preventDefault();
+			const by = RANGE_KEYS[event.key];
+			if (by === undefined || event.ctrlKey || event.altKey || event.metaKey)
+				return;
+			event.preventDefault();
+			untrack(() => {
+				const big = Math.max(step(), (most() - least()) / 10);
+				const to =
+					by === "least"
+						? least()
+						: by === "most"
+							? most()
+							: current() + by[0] * (by[1] ? big : step());
+				if (go(to)) tell("change");
+			});
+		},
+	};
+	withSemantics(node, { ...el, tag: "range" }, attrs, s);
+	return withMotion(withEvents(node, attrs), attrs);
+}
+
+const percent = (share: number): string => `${Math.round(share * 1e4) / 100}%`;
+
 /** The field a `<label>` holds, if it names none by its `for`. */
 function heldField(at: NativeNode): NativeNode | null {
 	for (const child of at.flatChildren()) {
@@ -1996,11 +2217,7 @@ function element(
 		if (type === "hidden") {
 			return new NativeNode("RCTView", { display: "none" }, []);
 		}
-		if (type === "range")
-			throw new E_ORBIT_UNSUPPORTED_ELEMENT([
-				'input type="range"',
-				"has no native mapping yet",
-			]);
+		if (type === "range") return rangeElement(el, values, ctx, attrs);
 	}
 	const s = styled(el.tag, attrs, ctx);
 	if (el.tag === "input" || el.tag === "textarea") {
@@ -2191,6 +2408,19 @@ function textValue(v: unknown, ctx: Ctx): Child[] {
 // Children inside an RCTView: elements, plus text runs wrapped in RCTText.
 // In a CSS flex container every child is its own flex item, inline or not;
 // elsewhere inline content flows into a shared text run.
+/** Whether a text node holds one value, with no text on either side. */
+function standsAlone(nodes: TNode[], node: TNode): boolean {
+	if (node.kind === "el") return false;
+	const at = nodes.indexOf(node);
+	const words = (n: TNode | undefined) => n?.kind === "el" && isInline(n);
+	return (
+		node.parts.filter((part) => typeof part !== "string" || /\S/.test(part))
+			.length === 1 &&
+		!words(nodes[at - 1]) &&
+		!words(nodes[at + 1])
+	);
+}
+
 function viewChildren(
 	nodes: TNode[],
 	values: readonly unknown[],
@@ -2239,7 +2469,11 @@ function viewChildren(
 			if (pending.add(v)) {
 				// joined to the text around it
 			} else if (isGetter(v) && !readEach(v)) {
-				const slot = reactiveSlot(v, (value) => viewValue(value, ctx));
+				const slot = reactiveSlot(
+					v,
+					(value) => viewValue(value, ctx),
+					run.length === 0 && standsAlone(nodes, n),
+				);
 				if (slot.text) {
 					flushText();
 					run.push(slot.child);

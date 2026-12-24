@@ -14,6 +14,7 @@ mod access;
 mod assets;
 mod field;
 mod files;
+mod finish;
 mod folders;
 mod images;
 mod js;

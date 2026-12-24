@@ -52,6 +52,8 @@ const OP_EFFECTS: u8 = 10;
 const OP_VECTOR: u8 = 11;
 /// Sent only where JS sends `semantics`: a desktop (src/semantics.ts).
 const OP_SEMANTICS: u8 = 12;
+/// Likewise (src/finish.ts).
+const OP_FINISH: u8 = 13;
 
 const KIND_VIEW: u8 = 0;
 const KIND_TEXT: u8 = 1;
@@ -165,6 +167,7 @@ struct Mounted {
     visual: Option<Visual>,
     effects: Option<Effects>,
     semantics: Option<Value>,
+    finish: Option<Value>,
     text: Vec<u8>,
     children: Vec<i32>,
 }
@@ -1258,14 +1261,19 @@ impl Host {
                 attrs.push(u8::from(effects.clip));
                 mounted.effects = Some(effects);
             }
-            let semantics = node.props.get("semantics").filter(|s| !s.is_null());
-            if semantics != mounted.semantics.as_ref() {
-                let encoded = semantics.map_or_else(|| "{}".to_owned(), Value::to_string);
-                attrs.push(OP_SEMANTICS);
-                put_i32(&mut attrs, tag);
-                put_i32(&mut attrs, encoded.len() as i32);
-                attrs.extend_from_slice(encoded.as_bytes());
-                mounted.semantics = semantics.cloned();
+            for (op, name, sent) in [
+                (OP_SEMANTICS, "semantics", &mut mounted.semantics),
+                (OP_FINISH, "finish", &mut mounted.finish),
+            ] {
+                let value = node.props.get(name).filter(|s| !s.is_null());
+                if value != sent.as_ref() {
+                    let encoded = value.map_or_else(|| "{}".to_owned(), Value::to_string);
+                    attrs.push(op);
+                    put_i32(&mut attrs, tag);
+                    put_i32(&mut attrs, encoded.len() as i32);
+                    attrs.extend_from_slice(encoded.as_bytes());
+                    *sent = value.cloned();
+                }
             }
             if node.kind == Kind::Vector {
                 if node.vector != mounted.text {
@@ -1679,7 +1687,9 @@ mod tests {
                 OP_FRAME => 16,
                 OP_VIEW_STYLE => 20,
                 OP_EFFECTS => 25,
-                OP_TEXT | OP_INPUT | OP_IMAGE | OP_VECTOR | OP_SEMANTICS => 4 + i32_at(i),
+                OP_TEXT | OP_INPUT | OP_IMAGE | OP_VECTOR | OP_SEMANTICS | OP_FINISH => {
+                    4 + i32_at(i)
+                }
                 _ => panic!("unknown op {code}"),
             };
         }

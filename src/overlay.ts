@@ -66,7 +66,8 @@ export function overlay(
 	return open(content, options);
 }
 
-function boxesOf(node: NativeNode | null): Box | null {
+/** @internal `boxOf`, of a node. */
+export function boxesOf(node: NativeNode | null): Box | null {
 	if (!node) return null;
 	const boxes: unknown = JSON.parse(treeHost().layout(`[${node.tag}]`));
 	const box: unknown = Array.isArray(boxes) ? boxes[0] : null;

@@ -191,8 +191,24 @@ mouse ignores the latter.
 
 `<input type="checkbox">` and `type="radio"` are pressed, by the mouse, the
 keyboard or their `<label>`; `checked:` and `peer-checked:` follow.
-`pointer-events-none` lets the mouse through. `translate-*` moves an element at
-once, without the transition; the other transforms are not drawn.
+`pointer-events-none` lets the mouse through. `<input type="range">` is pressed,
+dragged, or moved by the arrows, Page Up, Page Down, Home and End.
+
+## What moves
+
+`transition-*` plays the changes of colours, `opacity`, `box-shadow`,
+`translate-*`, `scale-*` and `rotate-*`, with its duration, delay and curve.
+`animate-spin`, `-pulse`, `-ping` and `-bounce` play too, and tw-animate's
+`animate-in` and `animate-out`. orbit sends how once (`src/finish.ts`) and the
+window's thread plays them (`src/finish.rs`): a busy app does not stop them. One
+that never ends costs nothing once scrolled away.
+
+Not played: a text's colour and changes of size or layout, which come at once;
+other `@keyframes`; skews and 3D. What the app removes goes at once, without its
+`animate-out`.
+
+Each corner and each side of a border may differ (`rounded-t-xl`, `border-b`).
+A phone is sent none of this section and draws as before.
 
 ## Languages
 
@@ -277,7 +293,7 @@ one on screen and is drawn again with more.
   `autocomplete` do nothing.
 - Animated images (the first frame shows), AVIF, SVG files. Backdrop blur.
 - Dragging the scrollbar, selecting text outside a field, several windows, menu bars.
-- `<select>` and `<input type="range">`, refused by name.
+- `<select>`, refused by name.
 - The user's folders: a dialog chooses files only, and what it chose is
   forgotten when the app closes. The Linux dialog's “read-only” is not heeded. Dropping files on the window.
 - Files read or written piece by piece: they cross to JS whole, as base64, up

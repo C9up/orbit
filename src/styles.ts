@@ -1,5 +1,6 @@
 import { type Signal, signal } from "@c9up/aurora/core";
 import { E_ORBIT_STYLE_TABLE } from "./errors.js";
+import { type Finish, finishes, finishOf } from "./finish.js";
 import { STATES, type State, type Style } from "./node.js";
 
 /**
@@ -98,6 +99,10 @@ export interface Computed {
 	cursor?: string;
 	/** `pointer-events: none`. */
 	through?: boolean;
+	/** `appearance: none`. */
+	bare?: boolean;
+	/** Its own corners, turn and scale, and how it moves. */
+	finish?: Finish;
 	/** `::placeholder`'s colour, for a text field. */
 	placeholder?: string;
 	vars: ReadonlyMap<string, string>;
@@ -417,6 +422,8 @@ function substitute(
 		if (resolved === null) return null;
 		out += resolved;
 		rest = rest.slice(end + 1);
+		// `var(--a)var(--b)`: two words, once their values stand there.
+		if (/^[\w#-]/.test(rest)) out += " ";
 	}
 }
 
@@ -571,6 +578,15 @@ function viewBox(v: string): string | undefined {
 function length(v: string, fontSize: number): number | string | undefined {
 	if (v === "auto") return "auto";
 	if (v.endsWith("%")) return v;
+	const least = /^min\(([^,()]+),([^,()]+)\)$/.exec(v);
+	if (least) {
+		const [a, b] = [least[1], least[2]].map((x = "") =>
+			length(x.trim(), fontSize),
+		);
+		return typeof a === "number" && typeof b === "number"
+			? Math.min(a, b)
+			: undefined;
+	}
 	const m = /^(-?\d*\.?\d+(?:e-?\d+)?)(px|em|vw|vh|dvh|svh|lvh)?$/.exec(v);
 	if (!m) return undefined;
 	const n = Number(m[1]);
@@ -661,6 +677,7 @@ function apply(
 		color?: string;
 		cursor?: string;
 		through?: boolean;
+		bare?: boolean;
 		/** `position: fixed`: its percentages are the window's. */
 		fixed?: boolean;
 		/** Sizes that mix a percentage and a length, by the host's key. */
@@ -886,6 +903,17 @@ function apply(
 					delete out[`border${s}Width`];
 				}
 			return;
+		case "border-inline-width":
+		case "border-block-width": {
+			const [a, b = a] = split(v, " ");
+			const [x, y] =
+				prop === "border-inline-width" ? ["Left", "Right"] : ["Top", "Bottom"];
+			if (a !== undefined && b !== undefined) {
+				set(`border${x}Width`, len(a));
+				set(`border${y}Width`, len(b));
+			}
+			return;
+		}
 		case "border-top-width":
 		case "border-right-width":
 		case "border-bottom-width":
@@ -899,6 +927,8 @@ function apply(
 			else delete out.borderStyleNone;
 			return;
 		case "border-color":
+		case "border-inline-color":
+		case "border-block-color":
 		case "border-top-color":
 		case "border-bottom-color":
 		case "border-left-color":
@@ -923,6 +953,9 @@ function apply(
 			}
 			return;
 		}
+		case "appearance":
+			state.bare = v === "none";
+			return;
 		case "opacity":
 			set(
 				"opacity",
@@ -1038,9 +1071,10 @@ function shadow(v: string, out: Style, current: string | undefined): void {
 /**
  * Equal sides back into one key (`padding`, `marginHorizontal`, `gap`), and
  * nothing the host already assumes (a zero margin or padding, a border colour
- * without a border): the base layer sets those on every element.
+ * without a border): the base layer sets those on every element. A border
+ * nothing colours takes the text's, `current`.
  */
-function compact(style: Style): void {
+function compact(style: Style, current: string | undefined): void {
 	for (const [key, value] of Object.entries(style))
 		if (value === 0 && /^(margin|padding)/.test(key)) delete style[key];
 	const bordered = [
@@ -1051,6 +1085,8 @@ function compact(style: Style): void {
 		"borderLeftWidth",
 	].some((k) => typeof style[k] === "number" && style[k] !== 0);
 	if (!bordered) delete style.borderColor;
+	else if (style.borderColor === undefined && current !== undefined)
+		style.borderColor = current;
 	for (const base of ["padding", "margin"]) {
 		const [t, r, b, l] = SIDES.map((side) => style[`${base}${side}`]);
 		if (t !== undefined && t === r && r === b && b === l) {
@@ -1289,6 +1325,7 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 		color: typeof inheritedColor === "string" ? inheritedColor : undefined,
 		cursor: undefined as string | undefined,
 		through: false,
+		bare: false,
 		fixed: false,
 		mixed: undefined as Map<string, string> | undefined,
 	};
@@ -1301,10 +1338,17 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 		...declared.filter(([p]) => first(p)),
 		...declared.filter(([p]) => !first(p)),
 	];
+	const finished = new Map<string, string>();
 	for (const [prop, raw] of ordered) {
 		const v = substitute(raw, lookup);
 		if (v === null) continue;
-		apply(prop, evaluateCalc(v).trim(), style, state);
+		const value = evaluateCalc(v).trim();
+		apply(prop, value, style, state);
+		if (finishes(prop)) {
+			// In the order they were said, the last one last.
+			finished.delete(prop);
+			finished.set(prop, value);
+		}
 	}
 	if (state.fixed) {
 		for (const [key, value] of state.mixed ?? []) {
@@ -1314,7 +1358,7 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 			style[key] = Math.max(0, (percent / 100) * of + dp);
 		}
 	}
-	compact(style);
+	compact(style, state.color);
 	if (style.borderStyleNone !== undefined) {
 		delete style.borderStyleNone;
 		style.borderWidth = 0;
@@ -1332,7 +1376,19 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 		scroll: state.scroll,
 		vars,
 	};
+	const dp = (key: (typeof SHIFTS)[number]) => Number(box[key] ?? 0);
+	const finish = finishOf(
+		finished,
+		lookup,
+		(text) => length(evaluateCalc(text), state.fontSize),
+		[dp("shiftX"), dp("shiftXPercent"), dp("shiftY"), dp("shiftYPercent")],
+		SIDES.map((side) =>
+			Number(box[`border${side}Width`] ?? box.borderWidth ?? 0),
+		),
+	);
+	if (finish) computed.finish = finish;
 	if (state.through) computed.through = true;
+	if (state.bare) computed.bare = true;
 	if (state.cursor !== undefined) computed.cursor = state.cursor;
 	for (const [prop, raw] of placeholder) {
 		const v = substitute(raw, lookup);

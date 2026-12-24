@@ -10,6 +10,7 @@ use vello::peniko::Fill;
 
 use crate::access::Says;
 use crate::field::Field;
+use crate::finish::{Finish, Playing, Shown};
 use crate::images::{Images, Props};
 use crate::text::{self, Ink};
 
@@ -58,7 +59,7 @@ pub enum Kind {
     Vector,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Look {
     pub background: u32,
     pub border_color: u32,
@@ -128,6 +129,8 @@ pub struct View {
     pub image: Option<Box<Props>>,
     /// What it is, for the keyboard and for a screen reader.
     pub says: Option<Box<Says>>,
+    /// Its corners, and what of it moves.
+    pub playing: Option<Box<Playing>>,
     /// A scroll view's offset, and where a wheel notch is taking it.
     pub scroll: f32,
     pub scroll_target: f32,
@@ -140,6 +143,14 @@ pub struct View {
 }
 
 impl View {
+    /// How it shows now.
+    pub fn shown(&self) -> Shown {
+        self.playing.as_ref().map_or_else(
+            || Shown::plain(self.look, self.effects),
+            |playing| playing.shown(),
+        )
+    }
+
     fn new(kind: Kind) -> View {
         View {
             kind,
@@ -156,6 +167,7 @@ impl View {
             field: (kind == Kind::Input).then(Box::default),
             image: None,
             says: None,
+            playing: None,
             scroll: 0.0,
             scroll_target: 0.0,
             to_end: 0.0,
@@ -199,6 +211,11 @@ pub struct Scene {
     pub images: Images,
     /// Motion values that reached a view before its creation.
     early: HashMap<i32, Vec<(u8, f32)>>,
+    /// What the ops being applied say of a view's finish, or of what it plays.
+    finished: HashMap<i32, Option<Finish>>,
+    /// The views that have a finish, and the frames painted.
+    players: HashMap<i32, Finish>,
+    pub frame: u64,
     scrolls: Vec<i32>,
 }
 
@@ -220,6 +237,7 @@ impl Scene {
         while !r.is_empty() {
             self.apply_one(&mut r).ok_or(BadOps)?;
         }
+        self.finish();
         self.give_back(had);
         self.clamp_scrolls();
         Ok(())
@@ -228,6 +246,9 @@ impl Scene {
     fn apply_one(&mut self, r: &mut Reader) -> Option<()> {
         let code = r.u8()?;
         let tag = r.i32()?;
+        if matches!(code, 4 | 5 | 10) && self.players.contains_key(&tag) {
+            self.finished.entry(tag).or_default();
+        }
         match code {
             1 => {
                 let kind = match r.u8()? {
@@ -256,6 +277,8 @@ impl Scene {
                 }
                 self.scrolls.retain(|t| *t != tag);
                 self.early.remove(&tag);
+                self.players.remove(&tag);
+                self.finished.remove(&tag);
             }
             3 => {
                 let children = (0..r.i32()?).map(|_| r.i32()).collect::<Option<_>>()?;
@@ -308,6 +331,10 @@ impl Scene {
                 let drawing = read_drawing(r.blob()?)?;
                 self.views.get_mut(&tag)?.drawing = drawing;
             }
+            13 => {
+                let finish = serde_json::from_slice(r.blob()?).ok()?;
+                self.finished.insert(tag, Some(Finish::read(&finish)));
+            }
             12 => {
                 let said = serde_json::from_slice(r.blob()?).ok()?;
                 self.views.get_mut(&tag)?.says = Some(Box::new(Says::read(&said)));
@@ -315,6 +342,46 @@ impl Scene {
             _ => return None,
         }
         Some(())
+    }
+
+    /// The ops are all read: what they changed starts to play.
+    fn finish(&mut self) {
+        for (tag, finish) in std::mem::take(&mut self.finished) {
+            let Some(finish) = finish.or_else(|| self.players.get(&tag).copied()) else {
+                continue;
+            };
+            let Some(view) = self.views.get_mut(&tag) else {
+                continue;
+            };
+            self.players.insert(tag, finish);
+            let plain = Shown::plain(view.look, view.effects);
+            let size = [view.frame[2], view.frame[3]];
+            match &mut view.playing {
+                Some(playing) => playing.change(finish, plain, size),
+                None => view.playing = Some(Box::new(Playing::new(finish, plain, size))),
+            }
+        }
+    }
+
+    /// Transitions and animations, `now` seconds from the app's start.
+    pub fn play(&mut self, now: f64) {
+        for tag in self.players.keys() {
+            if let Some(View {
+                playing: Some(playing),
+                ..
+            }) = self.views.get_mut(tag)
+            {
+                playing.tick(now);
+            }
+        }
+    }
+
+    /// Whether they need another frame than the one just painted.
+    pub fn plays(&self) -> bool {
+        self.players.keys().any(|tag| {
+            let playing = self.views.get(tag).and_then(|view| view.playing.as_ref());
+            playing.is_some_and(|playing| playing.moves(self.frame))
+        })
     }
 
     fn forget(&mut self, tag: i32) {
