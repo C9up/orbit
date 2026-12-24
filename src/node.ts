@@ -238,7 +238,11 @@ export class NativeNode {
 	}
 
 	setProps(patch: Props): void {
-		Object.assign(this.props, patch);
+		// `null` takes a prop away: said of a node not yet sent, or sent anew, a
+		// `paddingLeft` of null would be one of 0.
+		for (const [key, value] of Object.entries(patch))
+			if (value === null) delete this.props[key];
+			else this.props[key] = value;
 		this.pendingProps = this.pendingProps
 			? Object.assign(this.pendingProps, patch)
 			: { ...patch };

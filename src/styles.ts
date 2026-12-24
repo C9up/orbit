@@ -3,6 +3,7 @@ import { colorToArgb } from "./color.js";
 import { E_ORBIT_STYLE_TABLE } from "./errors.js";
 import { type Finish, finishes, finishOf } from "./finish.js";
 import { linearGradient } from "./gradient.js";
+import { has } from "./has.js";
 import { inlineDeclarations } from "./inlineStyle.js";
 import { STATES, type State, type Style } from "./node.js";
 
@@ -28,6 +29,7 @@ export type StyleCondition =
 	| { state: string }
 	| { scheme: "dark" }
 	| { class: string }
+	| { tag: string }
 	| { not: StyleCondition[] }
 	| { any: StyleCondition[] }
 	| { all: StyleCondition[] }
@@ -289,7 +291,6 @@ export function useStyles(table: unknown): void {
 	positionRules = table.rules.some((rule) =>
 		[...(rule.when ?? []), ...targetWhen(rule)].some(usesPosition),
 	);
-	hasSelectors.clear();
 	table.rules.forEach((written, order) => {
 		const rule = withoutHoverMedia(written);
 		if (rule.class === undefined) {
@@ -369,7 +370,8 @@ function holds(cond: StyleCondition, el: StyledElement): boolean {
 	if ("previousAdjacent" in cond)
 		return el.previous !== null && matches(el.previous, cond.previousAdjacent);
 	if ("dir" in cond) return cond.dir === "ltr";
-	if ("has" in cond) return contains(el, cond.has);
+	if ("tag" in cond) return el.tag === cond.tag;
+	if ("has" in cond) return has(cond.has, el, holds);
 	if ("position" in cond) return atPosition(el, cond.position, cond.of);
 	// hover, focus, active: only where a pointer and a keyboard are (a
 	// desktop); a touch screen never is.
@@ -486,139 +488,6 @@ function usesEmpty(cond: StyleCondition): boolean {
 	if ("previousAdjacent" in cond)
 		return cond.previousAdjacent.when.some(usesEmpty);
 	return false;
-}
-
-// ─── :has() ──────────────────────────────────────────────────────────
-
-/** One compound selector of a `:has()`: a tag (or any) and its conditions. */
-interface Compound {
-	tag: string | null;
-	when: StyleCondition[];
-}
-
-/** A `:has()` argument: its children only (`>`) or all descendants; any of `of`. */
-interface HasSelector {
-	child: boolean;
-	of: Compound[];
-}
-
-/** Parsed `:has()` arguments, null when orbit cannot read one (it then never holds). */
-const hasSelectors = new Map<string, HasSelector | null>();
-
-/** Pseudo-classes as the stylesheet's own variants read them (`disabled:` is the attribute). */
-const PSEUDO: { [name: string]: StyleCondition } = {
-	checked: { attribute: "checked", equals: null },
-	disabled: { attribute: "disabled", equals: null },
-	enabled: { not: [{ attribute: "disabled", equals: null }] },
-};
-
-const ATTRIBUTE =
-	/^\[\s*([\w-]+)\s*(?:([*^$~|]?)=\s*(?:"([^"]*)"|'([^']*)'|([^\]\s"']+))\s*)?\]/;
-
-const isOperator = (op: string): op is "*" | "^" | "$" | "~" | "|" =>
-	op.length === 1 && "*^$~|".includes(op);
-
-/** `svg`, `[data-slot="x"]`, `.a:checked`: one compound, or null past what orbit reads. */
-function compound(text: string): Compound | null {
-	let rest = text;
-	let tag: string | null = null;
-	const head = /^(\*|[a-zA-Z][\w-]*)/.exec(rest);
-	if (head) {
-		tag = head[0] === "*" ? null : head[0].toLowerCase();
-		rest = rest.slice(head[0].length);
-	}
-	const when: StyleCondition[] = [];
-	while (rest !== "") {
-		const attr = ATTRIBUTE.exec(rest);
-		if (attr) {
-			const [all, name, op, dq, sq, bare] = attr;
-			if (name === undefined) return null;
-			const value = dq ?? sq ?? bare;
-			if (value === undefined) when.push({ attribute: name, equals: null });
-			else if (op === "" || op === undefined)
-				when.push({ attribute: name, equals: value });
-			else if (isOperator(op))
-				when.push({ attribute: name, operator: op, value });
-			else return null;
-			rest = rest.slice(all.length);
-			continue;
-		}
-		const other = /^([.:])([\w-]+)/.exec(rest);
-		if (!other) return null;
-		const [all, kind, name] = other;
-		if (name === undefined) return null;
-		if (kind === ".") when.push({ class: name });
-		// A state orbit does not follow (`:focus-visible`) never holds, as in `hits`.
-		else when.push(PSEUDO[name] ?? { state: name });
-		rest = rest.slice(all.length);
-	}
-	return tag === null && when.length === 0 && !head ? null : { tag, when };
-}
-
-/** `> svg`, `:is([data-slot=x], img)`: what `has-*` compiles to. */
-function parseHas(selector: string): HasSelector | null {
-	let text = selector.trim();
-	const child = text.startsWith(">");
-	if (child) text = text.slice(1).trim();
-	const list =
-		text.startsWith(":is(") && text.endsWith(")")
-			? splitTop(text.slice(4, -1))
-			: [text];
-	const of: Compound[] = [];
-	for (const item of list) {
-		const c = compound(item.trim());
-		// A descendant chain or a combinator inside is past what orbit reads.
-		if (!c) return null;
-		of.push(c);
-	}
-	return of.length > 0 ? { child, of } : null;
-}
-
-/** `a, b` split at its top-level commas. */
-function splitTop(text: string): string[] {
-	const out: string[] = [];
-	let depth = 0;
-	let start = 0;
-	for (let i = 0; i < text.length; i++) {
-		const ch = text[i];
-		if (ch === "(" || ch === "[") depth++;
-		else if (ch === ")" || ch === "]") depth--;
-		else if (ch === "," && depth === 0) {
-			out.push(text.slice(start, i));
-			start = i + 1;
-		}
-	}
-	out.push(text.slice(start));
-	return out;
-}
-
-function selectorOf(text: string): HasSelector | null {
-	if (hasSelectors.has(text)) return hasSelectors.get(text) ?? null;
-	const parsed = parseHas(text);
-	if (hasSelectors.size >= CACHE_LIMIT) hasSelectors.clear();
-	hasSelectors.set(text, parsed);
-	return parsed;
-}
-
-/** `:has(<selector>)` on `el`: a child (`>`) or a descendant matches. */
-function contains(el: StyledElement, selector: string): boolean {
-	const sel = selectorOf(selector);
-	if (!sel) return false;
-	const visit = (parent: StyledElement): boolean => {
-		for (const kid of parent.children?.() ?? []) {
-			if (sel.of.some((c) => matchesCompound(kid, c))) return true;
-			if (!sel.child && visit(kid)) return true;
-		}
-		return false;
-	};
-	return visit(el);
-}
-
-function matchesCompound(el: StyledElement, c: Compound): boolean {
-	return (
-		(c.tag === null || el.tag === c.tag) &&
-		c.when.every((cond) => holds(cond, el))
-	);
 }
 
 function mediaHolds(media: StyleRule["media"]): boolean {
@@ -1704,7 +1573,7 @@ function compact(style: Style, current: string | undefined): void {
 
 /** What an element's tag and classes say about sharing its style. */
 interface Shape {
-	/** The conditions that look at ancestors or siblings: whether they hold. */
+	/** The conditions that look at other elements: whether they hold. */
 	around: StyleCondition[];
 	/** Attributes the rules that may apply look at. */
 	attributes: string[];
@@ -1752,6 +1621,7 @@ function structural(cond: StyleCondition, attributes: Set<string>): boolean {
 	if ("any" in cond) return cond.any.some((c) => structural(c, attributes));
 	if ("all" in cond) return cond.all.some((c) => structural(c, attributes));
 	return (
+		"has" in cond ||
 		"ancestor" in cond ||
 		"parent" in cond ||
 		"previous" in cond ||

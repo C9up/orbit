@@ -26,6 +26,8 @@ export type Semantics = {
 	layer?: true;
 	modal?: true;
 	tabindex?: number;
+	/** A toolbar's, whose arrows are then up and down. */
+	vertical?: true;
 	/** `aria-label`: said instead of its text. */
 	label?: string;
 	/** Its `id`, and those of the elements that name or describe it. */
@@ -106,6 +108,8 @@ function semanticsOf(
 	const tabindex = read("tabindex");
 	if (tabindex !== null && Number.isInteger(Number(tabindex)))
 		out.tabindex = Number(tabindex);
+	if (role === "toolbar" && read("aria-orientation") === "vertical")
+		out.vertical = true;
 	const label = read("aria-label")?.trim();
 	if (label) out.label = label;
 	const id = read("id");
