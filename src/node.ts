@@ -178,6 +178,9 @@ export class MenuPress {
 export interface FocusHandlers {
 	focus?: (event: { type: string }) => void;
 	blur?: (event: { type: string }) => void;
+	/** The same of what the element holds, itself counted, as they bubble. */
+	focusin?: (event: { type: string }) => void;
+	focusout?: (event: { type: string }) => void;
 }
 
 export class NativeNode {

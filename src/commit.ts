@@ -490,7 +490,11 @@ class Attention {
 		node?.states?.set("focus-visible", visible);
 		if (before === node) return;
 		tell(before?.focusing?.blur, { type: "blur" });
+		for (let at = before; at; at = at.parent)
+			tell(at.focusing?.focusout, { type: "focusout" });
 		tell(node?.focusing?.focus, { type: "focus" });
+		for (let at = node; at; at = at.parent)
+			tell(at.focusing?.focusin, { type: "focusin" });
 	}
 }
 

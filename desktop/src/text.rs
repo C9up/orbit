@@ -62,7 +62,7 @@ pub fn plain(encoded: &[u8]) -> String {
 /// Lay out encoded runs no wider than `max_width`, nor narrower than the
 /// widest word (CSS min-content). Without a `max_width`, on natural lines.
 /// None for a malformed encoding.
-fn build(encoded: &[u8], max_width: f32) -> Option<(Layout<Ink>, u8)> {
+fn build(encoded: &[u8], max_width: f32) -> Option<Layout<Ink>> {
     let mut r = Reader::new(encoded);
     let align = r.u8()?;
     let line_height = r.f32()?;
@@ -110,15 +110,22 @@ fn build(encoded: &[u8], max_width: f32) -> Option<(Layout<Ink>, u8)> {
     let limit = max_width
         .is_finite()
         .then(|| max_width.max(layout.calculate_content_widths().min.ceil()));
+    // Read as the lines are broken: set after, it changes nothing.
+    let align = match align {
+        1 => Alignment::Center,
+        2 => Alignment::End,
+        _ => Alignment::Start,
+    };
+    layout.set_alignment(align, AlignmentOptions::default());
     layout.break_all_lines(limit);
-    Some((layout, align))
+    Some(layout)
 }
 
 /// The size of encoded runs under a maximum width, for taffy.
 pub fn measure(encoded: &[u8], max_width: f32) -> (f32, f32) {
     match build(encoded, max_width) {
         // Rounded up: a box a fraction narrower than its text would wrap it.
-        Some((layout, _)) => (layout.width().ceil(), layout.height().ceil()),
+        Some(layout) => (layout.width().ceil(), layout.height().ceil()),
         None => (0.0, 0.0),
     }
 }
@@ -136,14 +143,7 @@ pub extern "C" fn measure_c(spans: *const u8, len: usize, max_width: f32) -> u64
 
 /// Encoded runs as a view `width` wide draws them.
 pub fn layout(encoded: &[u8], width: f32) -> Option<Layout<Ink>> {
-    let (mut layout, align) = build(encoded, width)?;
-    let align = match align {
-        1 => Alignment::Center,
-        2 => Alignment::End,
-        _ => Alignment::Start,
-    };
-    layout.set_alignment(align, AlignmentOptions::default());
-    Some(layout)
+    build(encoded, width)
 }
 
 /// One style as orbit-host encodes it, for what the host does not encode
@@ -174,6 +174,22 @@ mod tests {
         assert!(h >= one_line * 2.0 - 1.0);
         // The measured box holds the text on as many lines.
         assert_eq!(layout(&text, natural).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_text_is_aligned_in_the_width_it_is_given() {
+        let start = |align| {
+            let laid = layout(&encode("a", 0xff00_0000, 16.0, 400, align), 100.0).unwrap();
+            let line = laid.lines().next().unwrap();
+            let first = line.items().next();
+            let Some(parley::PositionedLayoutItem::GlyphRun(run)) = first else {
+                panic!("no glyph");
+            };
+            run.offset()
+        };
+        assert_eq!(start(0), 0.0);
+        assert!((40.0..50.0).contains(&start(1)));
+        assert!(start(2) > 85.0);
     }
 
     #[test]
