@@ -218,6 +218,8 @@ export class NativeNode {
 	}
 	/** On a host that says them. */
 	states: States | null = null;
+	/** A lazy list's spacer: how many rows it stands for. */
+	standsFor = 0;
 	/** An image's bytes, sent to the host's memory with the next commit. */
 	pendingBytes: Uint8Array | null = null;
 	/** A scroll view's offset readers (dp), told on each native scroll. */

@@ -72,6 +72,30 @@ function finishes(
 }
 
 describe("finish", () => {
+	it("tells the host a table's parts", () => {
+		const host = new DesktopHost();
+		const over = signal(2);
+		const { root } = finishes(
+			html`<table><tbody><tr><th>Name</th></tr><tr><td colspan="${over}" .style="white-space: nowrap; vertical-align: top">Ada</td></tr></tbody></table>`,
+			host,
+		);
+		const parts = () =>
+			host
+				.all("RCTView")
+				.map(([, node]) => node.props)
+				.filter((props) => props.table !== undefined);
+		expect(
+			parts()
+				.map((props) => props.table)
+				.sort(),
+		).toEqual(["cell", "cell", "row", "row", "table"]);
+		const cell = () => parts().find((props) => props.nowrap === 1);
+		expect(cell()).toMatchObject({ colspan: 2, justifyContent: "flex-start" });
+		over(3);
+		root.flush();
+		expect(cell()).toMatchObject({ colspan: 3 });
+	});
+
 	it("a class paints an svg over its attributes", () => {
 		const host = new DesktopHost();
 		finishes(

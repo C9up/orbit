@@ -240,7 +240,47 @@ const TAG_TEXT: { [tag: string]: Style } = {
 	ins: { textDecoration: "underline" },
 	s: { textDecoration: "line-through" },
 	del: { textDecoration: "line-through" },
+	th: { fontWeight: "700", textAlign: "center" },
+	caption: { textAlign: "center" },
 };
+
+/** What the host lays out as a table: its rows share their columns. */
+const TABLE: { [tag: string]: string } = {
+	table: "table",
+	tr: "row",
+	td: "cell",
+	th: "cell",
+};
+
+const VALIGN: { [value: string]: string } = {
+	top: "flex-start",
+	bottom: "flex-end",
+};
+
+/** On its parent's line, in the host's words, where the line's text would be. */
+function onLine(c: Computed, ctx: Ctx): Style {
+	if (!c.inline || ctx.flexParent) return NO_STYLE;
+	const at = ctx.text().textAlign;
+	return {
+		inline: at === "center" || at === "right" || at === "end" ? at : "left",
+	};
+}
+
+/** A table's part, in the host's words; nothing for any other element. */
+function tablePart(tag: string, attrs: Attrs, c: Computed): Style {
+	const part = TABLE[tag];
+	if (part === undefined) return NO_STYLE;
+	if (part === "row") return { table: part };
+	// As wide as its columns, unless it says.
+	if (part === "table") return { table: part, width: "fit-content" };
+	const said: Style = {
+		table: part,
+		colspan: Number(attributeOf(attrs, "colspan")) || 1,
+		nowrap: c.nowrap ? 1 : 0,
+	};
+	if (!c.flex) said.justifyContent = VALIGN[c.valign ?? ""] ?? "center";
+	return said;
+}
 
 const ENTITIES: { [name: string]: string } = {
 	amp: "&",
@@ -836,6 +876,12 @@ function lazyRegion(
 	const start = memo(() => win().start);
 	effect(() => {
 		const w = win();
+		const rest = untrack(keys).length - w.end;
+		if (before.standsFor !== w.start || after.standsFor !== rest) {
+			before.standsFor = w.start;
+			after.standsFor = rest;
+			reorder(before.parent);
+		}
 		before.setProps(spacerProps(w.before));
 		after.setProps(spacerProps(w.after));
 	});
@@ -1467,6 +1513,15 @@ function orderedKids(kids: Kids, fromEnd: boolean): readonly StyledElement[] {
 				walk(child.items);
 				continue;
 			}
+			// The rows a lazy list has not built count, as ones like their
+			// neighbours: the last row built is not the list's last.
+			if (child.standsFor > 0) {
+				const like = kids.list[0];
+				if (like)
+					for (let i = 0; i < child.standsFor; i++)
+						out.push(Object.create(like) as StyledElement);
+				continue;
+			}
 			const el = elementOfNode.get(child);
 			if (el && members.has(el)) out.push(el);
 			// A node of no child element (a scroll view's content) holds them.
@@ -1501,16 +1556,18 @@ function attach<T extends NativeNode>(s: Styled, node: T): T {
 
 // A list or branch set again may have moved, added or taken children: the
 // element whose node holds it (the nearest one up) sees its order anew.
-setRegionListener((parent) => {
+setRegionListener((parent) => reorder(parent));
+
+function reorder(parent: NativeNode | null): void {
 	if (!followsChildren()) return;
-	for (let n: NativeNode | null = parent; n; n = n.parent) {
+	for (let n = parent; n; n = n.parent) {
 		const kids = kidsOfNode.get(n);
 		if (kids) {
 			changed(kids);
 			return;
 		}
 	}
-});
+}
 
 setTextChangeListener((parent) => {
 	if (!followsChildren()) return;
@@ -3350,11 +3407,17 @@ function elementNode(
 	const line: Style = textBox && !first.flex ? LINE : NO_STYLE;
 	const alone: Style =
 		isInline(el) && !ctx.flexParent ? { alignSelf: "flex-start" } : NO_STYLE;
+	const part =
+		el.tag in TABLE ? () => tablePart(el.tag, attrs, s.computed()) : undefined;
 	node.props = flatten(
 		bindStyle(node, () =>
 			isText
 				? { ...line, ...alone, ...boxOf(s.computed(), ctx) }
-				: boxOf(s.computed(), ctx),
+				: {
+						...part?.(),
+						...onLine(s.computed(), ctx),
+						...boxOf(s.computed(), ctx),
+					},
 		),
 	);
 	if (el.tag === "label") nameHeld(node, attrs);

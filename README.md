@@ -40,6 +40,8 @@ mount(Counter({}), { viewport: Dimensions.get("window") });
 | `class="…"` | the app's own Tailwind build, compiled at build time (see Styles); text styles cascade |
 | `style="…"`, `.style=${() => "height: 40px"}` | the same properties as the classes read, over them; `transform` moves, turns and scales; colours as `#…`, `rgb()` or `hsl()` |
 | `fill-*`, `stroke-*` on an `<svg>` | what it paints with, over its attributes |
+| `<table>` | rows that share their columns, as wide as their cells ask; `colspan`, `align-top`, a width on a cell; a `<tbody>` that scrolls keeps the header above it. Not `rowspan`, nor a caption at the bottom |
+| `inline-flex`, `inline-block` in a block | as wide as what it holds, on a line with its like, where `text-align` says |
 | a `flex` container | each child its own item; `flex` is a row, as on the web |
 | a `grid` container | tracks, spans, gaps and alignment as on the web; no named lines or areas, no `subgrid` |
 | `overflow-y-auto` | a native scroll view around a content view |
