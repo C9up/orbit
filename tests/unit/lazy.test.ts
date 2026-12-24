@@ -1,6 +1,6 @@
 import { each, html, signal } from "@c9up/aurora/core";
 import { describe, expect, it } from "vitest";
-import { mount, useHost } from "../../src/index.js";
+import { mount, reveal, useHost } from "../../src/index.js";
 import { FakeHost } from "./fakeHost.js";
 
 // The fake lays out a column: the scroll view is the viewport's 800 tall.
@@ -16,14 +16,18 @@ async function settle(): Promise<void> {
 	for (let i = 0; i < 20; i++) await new Promise((r) => setTimeout(r, 0));
 }
 
+let lists = 0;
+
 function setup(
 	items: () => readonly Row[],
 	options: { estimate?: number; from?: "start" | "end" } = {},
 ) {
 	const host = new FakeHost();
 	useHost(host);
+	// The lists of the tests before are still mounted.
+	const id = `list-${++lists}`;
 	const root = mount(
-		html`<div class="flex-1 overflow-y-auto">${each(
+		html`<div id="${id}" class="flex-1 overflow-y-auto">${each(
 			items,
 			(row) => row.id,
 			(row, index) =>
@@ -40,7 +44,7 @@ function setup(
 	);
 	const [scrollTag] = host.all("RCTScrollView")[0] ?? [];
 	if (scrollTag === undefined) throw new Error("no scroll view");
-	return { host, root, scrollTag };
+	return { host, id, root, scrollTag };
 }
 
 /** The rows the host shows, as the index each one prints. */
@@ -103,7 +107,7 @@ describe("lazy each", () => {
 		const items = signal(rows(10_000));
 		const { host, scrollTag } = setup(items);
 		await settle();
-		host.scrollTo(scrollTag, 200_000);
+		host.swipeTo(scrollTag, 200_000);
 		await settle();
 		const ids = shown(host);
 		expect(ids).toContain(5000);
@@ -116,12 +120,12 @@ describe("lazy each", () => {
 		const items = signal(rows(2000, true));
 		const { host, scrollTag } = setup(items, { estimate: 40 });
 		await settle();
-		host.scrollTo(scrollTag, 30_000);
+		host.swipeTo(scrollTag, 30_000);
 		await settle();
 		const before = topRow(host, scrollTag);
 		// Scrolling up through rows never measured: corrections above the viewport.
 		for (let i = 0; i < 5; i++) {
-			host.scrollTo(scrollTag, (host.offsets.get(scrollTag) ?? 0) - 300);
+			host.swipeTo(scrollTag, (host.offsets.get(scrollTag) ?? 0) - 300);
 			await settle();
 		}
 		const after = topRow(host, scrollTag);
@@ -146,5 +150,31 @@ describe("lazy each", () => {
 		expect(shown(host)).toContain(5000);
 		// One more row of 40 at the end: the view moved down by one row.
 		expect(atEnd().index).toBe(first.index + 1);
+	});
+
+	it("shows a row it has not built, whole, whatever its estimate was", async () => {
+		const { host, id, root, scrollTag } = setup(() => rows(1000), {
+			estimate: 30,
+		});
+		await settle();
+		expect(shown(host)).not.toContain(700);
+		reveal(id, 700);
+		root.flush();
+		await settle();
+		const text = host.all("RCTText").find(([tag]) => host.text(tag) === "#700");
+		expect(text).toBeDefined();
+		const { index, offset } = topRow(host, scrollTag);
+		// Rows of 40 in 800: the 700th is the last of the twenty that show.
+		expect(index + (offset < 0 ? 1 : 0)).toBe(681);
+		expect(shown(host).length).toBeLessThan(60);
+		// Up by one more than shows, then to what shows already.
+		reveal(id, 681);
+		await settle();
+		expect(topRow(host, scrollTag)).toEqual({ index: 681, offset: 0 });
+		const scrolls = host.scrolls.length;
+		reveal(id, 690);
+		reveal(id, 5000);
+		await settle();
+		expect(host.scrolls).toHaveLength(scrolls);
 	});
 });

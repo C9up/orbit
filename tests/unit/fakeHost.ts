@@ -148,7 +148,7 @@ export class FakeHost implements OrbitHost {
 	}
 
 	/** The reader scrolls the view to `y`. */
-	scrollTo(tag: number, y: number): void {
+	swipeTo(tag: number, y: number): void {
 		this.offsets.set(tag, y);
 		this.handler?.(tag, "topScroll", 0, y, "");
 	}

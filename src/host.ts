@@ -39,6 +39,11 @@ export interface OrbitHost {
 	/** Scroll a scroll view by `by` dp, or to its end. */
 	scroll(tag: number, by: number, toEnd: boolean): void;
 	/**
+	 * Scroll a scroll view to `y` dp. For a host that scrolls by itself to what
+	 * takes the keyboard: a distance would add up with that.
+	 */
+	scrollTo?(tag: number, y: number): void;
+	/**
 	 * Events from host views: touches (React Native's touch event types, in dp),
 	 * text fields (`topChange`, `topFocus`, `topBlur`, `topSubmit`, with the
 	 * text in `data`), `topScroll` from a scroll view with its offset in `y`

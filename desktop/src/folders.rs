@@ -26,8 +26,12 @@ pub fn set_id(id: String) {
     let _ = ID.set(id);
 }
 
+pub fn id() -> Option<&'static str> {
+    ID.get().map(String::as_str).filter(|id| is_id(id))
+}
+
 fn own(base: Option<PathBuf>, folder: &str) -> Result<PathBuf, Failure> {
-    let id = ID.get().filter(|id| is_id(id)).ok_or_else(|| {
+    let id = id().ok_or_else(|| {
         Failure::new(
             "E_ORBIT_NO_APP_ID",
             "the app has no id to name its folders: run it with --id=com.example.app, or build it with ORBIT_APP_ID",

@@ -15,6 +15,7 @@
     "test:web": "node scripts/test-web.mjs",
     "test:intl": "node scripts/test-intl.mjs",
     "test:storage": "node scripts/test-storage.mjs",
+    "test:secure": "node scripts/test-secure.mjs",
     "test:picker": "node scripts/test-picker.mjs",
     "build:webview": "node scripts/build-webview.mjs",
     "demo:webview": "node scripts/run-webview.mjs",

@@ -2769,7 +2769,7 @@ mod tests {
 
     #[test]
     fn a_grid_places_its_items_in_tracks() {
-        let thirds = r#""gridTemplateColumns":"minmax(0,1fr) minmax(0,1fr) minmax(0,1fr)","columnGap":15,"rowGap":5"#;
+        let thirds = r#""gridTemplateColumns":"[{\"repeat\":3,\"tracks\":[{\"min\":0,\"max\":\"1fr\"}]}]","columnGap":15,"rowGap":5"#;
         assert_eq!(
             grid(thirds, &["", "", r#""gridColumnStart":"span 2""#, ""]),
             [
@@ -2783,15 +2783,15 @@ mod tests {
             grid(
                 thirds,
                 &[
-                    r#""gridColumnStart":"1","gridColumnEnd":"-1""#,
-                    r#""gridColumnStart":"3""#
+                    r#""gridColumnStart":1,"gridColumnEnd":-1"#,
+                    r#""gridColumnStart":3"#
                 ]
             ),
             [[0.0, 0.0, 300.0, 10.0], [210.0, 15.0, 90.0, 10.0]]
         );
         assert_eq!(
             grid(
-                r#""gridTemplateColumns":"50 1fr auto","width":200"#,
+                r#""gridTemplateColumns":"[50,\"1fr\",\"auto\"]","width":200"#,
                 &["", "", ""]
             ),
             [
@@ -2802,17 +2802,17 @@ mod tests {
         );
         // As many as there is room for.
         let filled = grid(
-            r#""gridTemplateColumns":"auto-fill(minmax(80,1fr))""#,
+            r#""gridTemplateColumns":"[{\"repeat\":\"auto-fill\",\"tracks\":[{\"min\":80,\"max\":\"1fr\"}]}]""#,
             &[""; 4],
         );
         assert_eq!(filled[3], [0.0, 10.0, 100.0, 10.0]);
-        let down = r#""gridAutoFlow":"column","gridAutoColumns":"1fr""#;
+        let down = r#""gridAutoFlow":"column","gridAutoColumns":"[\"1fr\"]""#;
         assert_eq!(grid(down, &["", ""])[1], [150.0, 0.0, 150.0, 10.0]);
     }
 
     #[test]
     fn a_grid_aligns_what_does_not_fill_its_cell() {
-        let halves = r#""gridTemplateColumns":"1fr 1fr","gridTemplateRows":"40""#;
+        let halves = r#""gridTemplateColumns":"[\"1fr\",\"1fr\"]","gridTemplateRows":"[40]""#;
         let centred = format!(r#"{halves},"justifyItems":"center","alignItems":"center""#);
         assert_eq!(grid(&centred, &[""]), [[65.0, 15.0, 20.0, 10.0]]);
         let fitted = [
@@ -2824,7 +2824,7 @@ mod tests {
             [[0.0, 0.0, 20.0, 40.0], [280.0, 0.0, 20.0, 10.0]]
         );
         // What clips closes with its row.
-        let closed = r#""gridTemplateRows":"0fr""#;
+        let closed = r#""gridTemplateRows":"[\"0fr\"]""#;
         assert_eq!(grid(closed, &[r#""overflow":"hidden""#])[0][3], 0.0);
         assert_eq!(grid(closed, &[""])[0][3], 10.0);
     }

@@ -100,8 +100,35 @@ when it is built, or `--id=`. Without one, both modules fail with
 | macOS   | `~/Library/Application Support/<id>` | `~/Library/Caches/<id>` |
 | Windows | `%LOCALAPPDATA%\<id>`                | `%LOCALAPPDATA%\<id>`   |
 
-Nothing is encrypted. Closing the window waits, up to 5 seconds, for the writes
+Neither is encrypted. Closing the window waits, up to 5 seconds, for the writes
 already asked.
+
+## Tokens, passwords and cookies
+
+[`@c9up/orbit-secure-store`](https://github.com/C9up/orbit-secure-store) works
+as on Android, bundled with the `react-native` condition as `ream` does:
+
+```ts
+import { getItem, setItem } from "@c9up/orbit-secure-store";
+
+await setItem("session", token);
+```
+
+Each value is a file in the app's data folder, `secure/`, sealed with
+AES-256-GCM. The key is the app's own, in the system's keychain: Credential
+Manager, macOS's Keychain, or on Linux what answers for the Secret Service
+(GNOME Keyring, KWallet). Any program the user runs may ask those for it, macOS
+aside: this protects a copied disk or backup, not from a hostile program.
+There is no biometric check: `requireAuthentication` fails with
+`E_ORBIT_SECURE_STORE_NO_BIOMETRICS`.
+
+Cookies that have an end (`Max-Age`, `Expires`) are kept the same way from one
+run to the next. The others end with the app, as in a browser. Two windows of
+an app do not share theirs: the last to write is the one kept.
+
+Without a keychain or an app id nothing is written, and never in the clear:
+`setItem` fails with `E_ORBIT_SECURE_STORE_FAILED`, and cookies last until the
+app closes, which it says on stderr.
 
 ## The user's files
 
@@ -172,7 +199,7 @@ ask for it (`src/semantics.ts`): phones do not yet.
 
 `overlay()` shows a template above the app, outside of any scroll or clipping;
 `boxOf()` and `watchBox()` say where an element is in the window, and
-`reveal()` scrolls a list to one of its rows;
+`reveal()` scrolls a list to one of its rows, a lazy one's built if need be;
 `onPressOutside()` tells when the mouse goes down elsewhere (`src/overlay.ts`, in
 orbit itself). A layer's `maxHeight` makes what it holds scroll, `windowSize()`
 is the window's and `textOf()` what an element shows. `pnpm demo:keys` builds its
@@ -236,6 +263,7 @@ pnpm test           # the Rust side
 pnpm test:web       # orbit's web API conformance suite, in the executable
 pnpm test:intl      # dates, numbers, plurals, order…
 pnpm test:storage   # files and databases, over two launches (Linux)
+pnpm test:secure    # tokens and cookies, with a GNOME Keyring of its own (Linux)
 pnpm test:picker    # the user's files, with a stand-in for the dialogs (Linux)
 ```
 
@@ -301,7 +329,6 @@ one on screen and is drawn again with more.
   to 256 MB for the user's.
 - atlas on the local database: the connection has its shape, but atlas itself
   still needs Node, as do other npm packages.
-- Encrypted storage for tokens and passwords.
-- Cookies kept from one run to the next; streamed uploads.
+- Streamed uploads.
 - Packaging: no installer, no signature. On Linux the executable needs the
   major version of ICU it was built with, or its own: see [Languages](#languages).

@@ -66,12 +66,12 @@ impl Module for Files {
     }
 }
 
-struct Root {
+pub struct Root {
     /// What the app sees.
-    files: PathBuf,
+    pub files: PathBuf,
     /// Where a file is written before it takes its place in `files`: beside
     /// it, so that it moves at once, and out of the app's sight.
-    drafts: PathBuf,
+    pub drafts: PathBuf,
 }
 
 pub fn failed(error: &std::io::Error, path: &str) -> Failure {
@@ -188,7 +188,7 @@ impl Root {
     }
 
     /// The whole file or none of it: a crash midway leaves the old one.
-    fn write(&self, to: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    pub fn write(&self, to: &Path, bytes: &[u8]) -> std::io::Result<()> {
         static DRAFTS: AtomicU32 = AtomicU32::new(0);
         let n = DRAFTS.fetch_add(1, Ordering::Relaxed);
         if n == 0 {
