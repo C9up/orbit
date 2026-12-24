@@ -11,6 +11,7 @@ use crate::files::Files;
 use crate::js;
 use crate::keyboard::Keyboard;
 use crate::picker::Picker;
+use crate::secure_store::SecureStore;
 use crate::sqlite::Sqlite;
 use crate::web::Web;
 
@@ -67,11 +68,12 @@ pub fn no_method() -> Failure {
 
 /// The modules by name, each made when the app first asks for it.
 type Entry = (&'static str, fn(Emit) -> Result<Box<dyn Module>, String>);
-const MODULES: [Entry; 5] = [
+const MODULES: [Entry; 6] = [
     ("OrbitWeb", |emit| Ok(Box::new(Web::new(emit)?))),
     ("OrbitFiles", |_| Ok(Box::new(Files::new()?))),
     ("OrbitKeyboard", |emit| Ok(Box::new(Keyboard::new(emit)))),
     ("OrbitPicker", |_| Ok(Box::new(Picker::new()?))),
+    ("OrbitSecureStore", |_| Ok(Box::new(SecureStore::new()?))),
     ("OrbitSqlite", |_| Ok(Box::<Sqlite>::default())),
 ];
 static MADE: [OnceLock<Result<Box<dyn Module>, String>>; MODULES.len()] =

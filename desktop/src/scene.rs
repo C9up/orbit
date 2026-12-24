@@ -817,6 +817,16 @@ impl Scene {
         }
     }
 
+    /// JS shows a row, which the keyboard may have shown already.
+    pub fn scroll_to(&mut self, tag: i32, y: f32) {
+        let range = self.scroll_range(tag);
+        if let Some(view) = self.views.get_mut(&tag) {
+            view.to_end = 0.0;
+            view.scroll = y.clamp(0.0, range);
+            view.scroll_target = view.scroll;
+        }
+    }
+
     /// The wheel over (x, y): the innermost scroll view that can still go
     /// that way takes it. `smooth` glides there (a notched wheel).
     pub fn wheel(&mut self, x: f32, y: f32, dy: f32, smooth: bool) {

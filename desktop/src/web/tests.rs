@@ -339,3 +339,33 @@ fn refuses_a_socket_whose_handshake_is_wrong() {
         ("socketClose", &json!(1006))
     );
 }
+
+#[test]
+fn recalls_the_cookies_that_last_as_they_were() {
+    let jar = &mut Jar::default();
+    let good = "https://good.example/";
+    let set = [
+        "session=1; Path=/",
+        "token=2; Max-Age=600; Path=/; Secure",
+        "wide=3; Max-Age=600; Path=/; Domain=good.example",
+    ];
+    let empty = jar.lasting();
+    cookies(jar, good, &set[..1], good);
+    assert_eq!(jar.lasting(), empty);
+    cookies(jar, good, &set, good);
+    let kept = jar.lasting();
+
+    let again = &mut Jar::default();
+    again.recall(&kept);
+    assert_eq!(again.lasting(), kept);
+    assert_eq!(cookies(again, good, &[], good).unwrap(), "token=2; wide=3");
+    let sub = "https://sub.good.example/";
+    assert_eq!(cookies(again, good, &[], sub).unwrap(), "wide=3");
+    let plain = "http://good.example/";
+    assert_eq!(cookies(again, good, &[], plain).unwrap(), "wide=3");
+    // The server takes one back: it is gone from what is kept too.
+    cookies(again, good, &["token=; Max-Age=0; Path=/; Secure"], good);
+    assert_ne!(again.lasting(), kept);
+    again.recall(b"not json");
+    assert_eq!(cookies(again, good, &[], good).unwrap(), "wide=3");
+}

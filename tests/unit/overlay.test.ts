@@ -90,7 +90,7 @@ describe("watchBox", () => {
 		const seen: Array<number | null> = [];
 		const stop = watchBox("row", (box) => seen.push(box?.y ?? null));
 		const [scroll] = host.all("RCTScrollView")[0] ?? [-1];
-		host.scrollTo(scroll, 15);
+		host.swipeTo(scroll, 15);
 		expect(boxOf("row")).toMatchObject({ y: 25, height: 60 });
 		above(false);
 		root.flush();

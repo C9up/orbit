@@ -31,6 +31,7 @@ namespace jsi = facebook::jsi;
 extern "C" {
 void desktop_ops(OrbitBuf ops);
 void desktop_scroll(int32_t tag, float by, bool toEnd);
+void desktop_scroll_to(int32_t tag, float y);
 void desktop_wake();
 void desktop_image_bytes(int32_t tag, const uint8_t* data, size_t len);
 void desktop_request_frame();
@@ -317,6 +318,10 @@ void installHost(jsi::Runtime& rt) {
       throw jsi::JSError(rt, json);
     }
     return jsi::Value(jsi::String::createFromUtf8(rt, json));
+  });
+  method(rt, out, "scrollTo", 2, [](jsi::Runtime&, const jsi::Value* a) {
+    desktop_scroll_to(i32(a[0]), static_cast<float>(a[1].asNumber()));
+    return jsi::Value::undefined();
   });
   method(rt, out, "scroll", 3, [](jsi::Runtime&, const jsi::Value* a) {
     desktop_scroll(i32(a[0]), static_cast<float>(a[1].asNumber()), a[2].asBool());

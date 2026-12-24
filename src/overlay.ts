@@ -30,6 +30,8 @@ export interface Place {
 	width?: number;
 	/** At most this high: what it holds shrinks, and scrolls if it can. */
 	maxHeight?: number;
+	/** Custom properties for what it holds: `{ "--room": "320px" }`. */
+	vars?: { readonly [name: `--${string}`]: string };
 }
 
 export interface OverlayOptions {
@@ -47,6 +49,15 @@ export type OpenLayer = (
 ) => () => void;
 
 let open: OpenLayer | null = null;
+
+let revealRow: ((holder: NativeNode, key: unknown) => void) | null = null;
+
+/** @internal What shows a row of the lazy lists right in an element. */
+export function setRowRevealer(
+	next: (holder: NativeNode, key: unknown) => void,
+): void {
+	revealRow = next;
+}
 
 /** @internal The mounted tree's layers. */
 export function setLayers(next: OpenLayer): void {
@@ -98,9 +109,16 @@ export function boxOf(id: string): Box | null {
  * Scroll the nearest view that scrolls around the element with this `id`, as
  * little as shows it whole: what a list does for the row its arrows are on,
  * when the keyboard stays in a field. Nothing when it shows already.
+ *
+ * With `key`, the element holds an `each(…, { lazy })`, and it is the row with
+ * that key which shows, built if it was not.
  */
-export function reveal(id: string): void {
+export function reveal(id: string, key?: unknown): void {
 	const node = namedNode(id);
+	if (key !== undefined) {
+		if (node) revealRow?.(node, key);
+		return;
+	}
 	let scroller = node?.parent ?? null;
 	while (scroller && scroller.viewName !== "RCTScrollView")
 		scroller = scroller.parent;
@@ -110,9 +128,7 @@ export function reveal(id: string): void {
 	const below = box.y + box.height - seen.y - seen.height;
 	const by = above < 0 ? above : Math.max(0, Math.min(below, above));
 	if (by === 0) return;
-	treeHost().scroll(scroller.tag, by, false);
-	// The host tells of it later, and another call may come before.
-	scroller.scrollTop += by;
+	scroller.scrollTo(treeHost(), scroller.scrollTop + by);
 }
 
 /** The text an element shows, and what it holds; "" when there is none. */

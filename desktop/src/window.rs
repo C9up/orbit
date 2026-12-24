@@ -51,6 +51,10 @@ pub enum Post {
         by: f32,
         to_end: bool,
     },
+    ScrollTo {
+        tag: i32,
+        y: f32,
+    },
     /// An image a view waits for (images.rs).
     Image {
         key: ImageKey,
@@ -1238,6 +1242,7 @@ impl App {
                     }
                 }
                 Post::Scroll { tag, by, to_end } => self.scene.scroll_by(tag, by, to_end),
+                Post::ScrollTo { tag, y } => self.scene.scroll_to(tag, y),
                 Post::Image { key, image } => self.scene.images.loaded(&key, image),
                 Post::Listened => self.untold = true,
                 Post::Asked(request) => self.asked(request),

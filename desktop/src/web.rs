@@ -7,10 +7,12 @@
 //!   `httpComplete`), or `httpError` {message, timeout} at any point;
 //! - `socketOpen`, `socketMessage`, `socketError`, `socketClose`.
 //!
-//! The same contract as OrbitWebModule.kt, redirects and cookies included.
+//! The same contract as OrbitWebModule.kt, redirects and cookies included;
+//! here the cookies that say until when they last are kept, encrypted.
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -30,6 +32,8 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 
 use crate::modules::{Emit, Module};
+use crate::vault;
+use crate::worker::Worker;
 
 /// Headers a redirect to another origin drops, as OrbitWebModule.kt says.
 const CREDENTIALS: [&str; 5] = [
@@ -54,6 +58,9 @@ struct Shared {
     /// HTTP/1.1 only: a WebSocket's handshake has no HTTP/2 form here.
     upgrades: Client,
     cookies: Mutex<Jar>,
+    /// Set once the cookies of the runs before are in the jar.
+    recalled: tokio::sync::OnceCell<()>,
+    keeper: Keeper,
     /// The requests in flight. Whoever takes one out reports its end.
     exchanges: Mutex<HashMap<i64, AbortHandle>>,
     sockets: Mutex<HashMap<i64, UnboundedSender<Order>>>,
@@ -82,6 +89,8 @@ impl Web {
                 client: build(client())?,
                 upgrades: build(client().http1_only())?,
                 cookies: Mutex::default(),
+                recalled: tokio::sync::OnceCell::new(),
+                keeper: Keeper::new().map_err(|e| e.to_string())?,
                 exchanges: Mutex::default(),
                 sockets: Mutex::default(),
             }),
@@ -361,6 +370,37 @@ impl Shared {
         (self.emit)(event, payload);
     }
 
+    /// Before the first cookies are sent: those kept by the runs before.
+    async fn recall(&self) {
+        self.recalled
+            .get_or_init(|| async {
+                // It may wait for the user to unlock their keychain.
+                let read = tokio::task::spawn_blocking(|| vault::read(COOKIES)).await;
+                match read {
+                    Ok(Ok(Some(kept))) => lock(&self.cookies).recall(&kept),
+                    // Sealed with a key that is gone: they start over.
+                    Ok(Ok(None) | Err(vault::Trouble::KeyGone)) | Err(_) => {}
+                    Ok(Err(vault::Trouble::Failed(why))) => self.keeper.give_up(&why),
+                }
+            })
+            .await;
+    }
+
+    fn take_cookies(&self, url: &Url, headers: &HeaderMap) {
+        if !headers.contains_key(header::SET_COOKIE) {
+            return;
+        }
+        let lasting = {
+            let mut jar = lock(&self.cookies);
+            let before = jar.lasting();
+            jar.take(url, headers);
+            Some(jar.lasting()).filter(|now| *now != before)
+        };
+        if let Some(lasting) = lasting {
+            self.keeper.keep(lasting);
+        }
+    }
+
     /// The last event of an exchange, unless it was aborted.
     fn end(&self, id: i64, event: &str, payload: Value) {
         if lock(&self.exchanges).remove(&id).is_some() {
@@ -383,6 +423,7 @@ impl Shared {
                 sent.remove(header::CONTENT_TYPE);
             }
             if spec.credentials {
+                self.recall().await;
                 if let Some(cookies) = lock(&self.cookies).header(&url) {
                     sent.insert(header::COOKIE, cookies);
                 }
@@ -396,7 +437,7 @@ impl Shared {
             }
             let response = request.send().await.map_err(|e| reason(&e))?;
             if spec.credentials {
-                lock(&self.cookies).take(&url, response.headers());
+                self.take_cookies(&url, response.headers());
             }
             let status = response.status();
             let location = response.headers().get(header::LOCATION);
@@ -515,11 +556,81 @@ fn take_text(bytes: &mut Vec<u8>, last: bool) -> String {
     text
 }
 
-/// Cookies as RFC 6265 keeps them, in memory.
+const COOKIES: &str = "cookies";
+
+/// Writes the cookies that last, one jar after the other, off the requests.
+struct Keeper {
+    worker: Worker,
+    /// Without an id or a keychain, or if the user keeps theirs locked, the
+    /// cookies live as long as the app. Said once, not asked again.
+    off: Arc<AtomicBool>,
+    /// The latest jar not written yet.
+    next: Arc<Mutex<Option<Vec<u8>>>>,
+}
+
+impl Keeper {
+    fn new() -> std::io::Result<Keeper> {
+        Ok(Keeper {
+            worker: Worker::new("orbit-cookies")?,
+            off: Arc::new(AtomicBool::new(crate::folders::id().is_none())),
+            next: Arc::default(),
+        })
+    }
+
+    fn give_up(&self, why: &str) {
+        give_up(&self.off, why);
+    }
+
+    fn keep(&self, lasting: Vec<u8>) {
+        if self.off.load(Ordering::Acquire) {
+            return;
+        }
+        if lock(&self.next).replace(lasting).is_some() {
+            return; // The write under way to its turn takes this one instead.
+        }
+        let (off, next) = (self.off.clone(), self.next.clone());
+        self.worker.run(
+            move || {
+                let lasting = lock(&next).take();
+                if let Some(lasting) = lasting.filter(|_| !off.load(Ordering::Acquire)) {
+                    match vault::keep(COOKIES, &lasting) {
+                        Ok(()) => {}
+                        Err(vault::Trouble::KeyGone) => give_up(&off, "its key is gone"),
+                        Err(vault::Trouble::Failed(why)) => give_up(&off, &why),
+                    }
+                }
+                Ok(Value::Null)
+            },
+            Box::new(|_| {}),
+        );
+    }
+}
+
+fn give_up(off: &AtomicBool, why: &str) {
+    if !off.swap(true, Ordering::AcqRel) {
+        eprintln!("cookies are not kept after the app closes: {why}");
+    }
+}
+
+/// Cookies as RFC 6265 keeps them.
 #[derive(Default)]
 struct Jar(CookieStore);
 
 impl Jar {
+    /// Those with a date to end on, not reached: a browser keeps no others.
+    fn lasting(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        // Into memory, of strings and dates: it has no way to fail.
+        let _ = cookie_store::serde::json::save(&self.0, &mut out);
+        out
+    }
+
+    fn recall(&mut self, kept: &[u8]) {
+        if let Ok(store) = cookie_store::serde::json::load(kept) {
+            self.0 = store;
+        }
+    }
+
     fn take(&mut self, url: &Url, headers: &HeaderMap) {
         for value in headers.get_all(header::SET_COOKIE) {
             let Ok(text) = std::str::from_utf8(value.as_bytes()) else {
@@ -661,11 +772,12 @@ impl Shared {
         if !protocols.is_empty() {
             request = request.header(header::SEC_WEBSOCKET_PROTOCOL, protocols.join(", "));
         }
+        self.recall().await;
         if let Some(cookies) = lock(&self.cookies).header(&url) {
             request = request.header(header::COOKIE, cookies);
         }
         let response = request.send().await.map_err(|e| reason(&e))?;
-        lock(&self.cookies).take(&url, response.headers());
+        self.take_cookies(&url, response.headers());
         if response.status() != StatusCode::SWITCHING_PROTOCOLS {
             return Err(format!("the server answered {}", response.status()));
         }

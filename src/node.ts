@@ -1,5 +1,6 @@
 import { effect, type Signal, signal } from "@c9up/aurora/core";
 import { colorToArgb } from "./color.js";
+import type { OrbitHost } from "./host.js";
 import type { KeyHandlers } from "./keys.js";
 import type { Place } from "./styles.js";
 
@@ -251,6 +252,13 @@ export class NativeNode {
 	select = false;
 	/** A scroll view's offset (dp), as last heard from the host. */
 	scrollTop = 0;
+
+	/** Scroll this scroll view to `y` dp; the host tells of it later. */
+	scrollTo(host: OrbitHost, y: number): void {
+		if (host.scrollTo) host.scrollTo(this.tag, y);
+		else host.scroll(this.tag, y - this.scrollTop, false);
+		this.scrollTop = y;
+	}
 	/** On a host that says them. */
 	states: States | null = null;
 	/** An element's: a run of text has none. */

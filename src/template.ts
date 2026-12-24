@@ -85,6 +85,7 @@ import {
 	boxesOf,
 	type OverlayOptions,
 	setLayers,
+	setRowRevealer,
 } from "./overlay.js";
 import { report, setErrorListener } from "./report.js";
 import { bindSemantics, type Semantics } from "./semantics.js";
@@ -741,6 +742,15 @@ function framesOf(nodes: readonly NativeNode[]): Array<Frame | null> {
 const spacerProps = (height: number) =>
 	height > 0 ? { height, display: "flex" } : { height: 0, display: "none" };
 
+/** What scrolls each lazy list to a row, by the spacer above its rows. */
+const lazyRows = new Map<NativeNode, (key: unknown) => void>();
+
+setRowRevealer((holder, key) => {
+	const inside =
+		holder.viewName === "RCTScrollView" ? holder.flatChildren()[0] : holder;
+	for (const child of inside?.flatChildren() ?? []) lazyRows.get(child)?.(key);
+});
+
 /**
  * aurora's lazy `each` on native: only the rows intersecting the nearest
  * scroll view's viewport, plus `overscan` dp on each side, exist — as a keyed
@@ -815,6 +825,9 @@ function lazyRegion(
 	});
 	out.set([before, rows, after]);
 
+	/** The row to show, until it is built and the panel has its height. */
+	let wanted: { key: unknown } | null = null;
+
 	afterCommit(() => {
 		let scroll: NativeNode | null = before.parent;
 		while (scroll !== null && scroll.viewName !== "RCTScrollView")
@@ -823,6 +836,8 @@ function lazyRegion(
 		if (!scroll || !content) return;
 		const scroller = scroll;
 		let offset = 0;
+		/** Where to look while the panel, as tall as its rows, cannot scroll. */
+		let aim = 0;
 		let pinned = lazy.from === "end";
 		/** The row to keep in place across the next commit, and where it was. */
 		let anchor: { key: unknown; top: number } | null = null;
@@ -848,15 +863,16 @@ function lazyRegion(
 			});
 			const afterFrame = frames.get(after);
 			const tailFrame = tail ? frames.get(tail) : undefined;
+			// By the frames, not the props: those may have changed since.
 			const bottom =
-				after.props.display !== "none" && afterFrame
+				afterFrame && afterFrame[3] > 0
 					? afterFrame[1]
 					: tailFrame
 						? tailFrame[1] + tailFrame[3]
 						: Number.NaN;
 			const beforeFrame = frames.get(before);
 			const listTop =
-				before.props.display !== "none" && beforeFrame
+				beforeFrame && beforeFrame[3] > 0
 					? beforeFrame[1]
 					: (tops[0]?.[1] ?? afterFrame?.[1] ?? 0);
 			return {
@@ -878,8 +894,9 @@ function lazyRegion(
 					changed = true;
 			});
 			// The viewport's top, in root coordinates of the unscrolled layout.
-			const top = inner[1] + offset;
-			const height = port[3];
+			// A panel not given its height yet is as tall as all the rows.
+			const height = Math.min(port[3], viewportSize().height);
+			const top = inner[1] + (port[3] > height ? aim : offset);
 			const first = tops.find(
 				([, rowTop], i) =>
 					(tops[i + 1]?.[1] ?? bottom) > top && rowTop <= top + height,
@@ -895,12 +912,55 @@ function lazyRegion(
 			});
 		};
 
+		/**
+		 * Scroll as little as shows the row whole; it is built if it was not.
+		 * False when there was nothing to do.
+		 */
+		const show = (key: unknown): boolean => {
+			const all = untrack(keys);
+			const at = all.findIndex((each) => Object.is(each, key));
+			const { tops, bottom, listTop, port, inner } = rowTops();
+			if (at < 0) wanted = null;
+			if (at < 0 || !port || !inner) return false;
+			const placedAt = tops.findIndex(([each]) => Object.is(each, key));
+			const built = tops[placedAt];
+			const next = tops[placedAt + 1]?.[1] ?? bottom;
+			const tall =
+				built && Number.isFinite(next) ? next - built[1] : layout.heightOf(key);
+			const top =
+				(built?.[1] ?? listTop + layout.spacers(all, at, at + 1).before) -
+				inner[1];
+			const seen = Math.min(port[3], viewportSize().height);
+			const bounded = port[3] === seen;
+			const from = bounded ? offset : aim;
+			const lowest = top + tall - seen;
+			const target = Math.max(0, Math.min(Math.max(from, lowest), top));
+			if (bounded && built) wanted = null;
+			if (Math.abs(target - from) < 0.5) return false;
+			if (bounded) {
+				scroller.scrollTo(treeHost(), target);
+				offset = target;
+			} else aim = target;
+			pinned = false;
+			refresh();
+			return true;
+		};
+		lazyRows.set(before, (key) => {
+			wanted = { key };
+			show(key);
+		});
+		collecting?.push(() => lazyRows.delete(before));
+
 		// After a commit: hold what was on screen, follow the end, measure anew.
 		const stop = onEveryCommit(() => {
 			const held = anchor;
 			anchor = null;
+			const asked = wanted;
 			if (pinned) {
 				treeHost().scroll(scroller.tag, 0, true);
+			} else if (asked) {
+				// Where it is, now that more is laid out and less guessed.
+				if (show(asked.key)) return;
 			} else if (held) {
 				const now = rowTops().tops.find(([key]) => Object.is(key, held.key));
 				if (now && Math.abs(now[1] - held.top) > 0.5)
@@ -3232,13 +3292,31 @@ function layerNode(
 	{ at }: OverlayOptions,
 	ctx: Ctx,
 ): NativeNode {
+	const place = memo(() => at?.() ?? null);
+	// As text: a new place with the same ones restyles nothing.
+	const said = memo(() => JSON.stringify(place()?.vars ?? {}));
+	const vars = memo(() => {
+		const given = Object.entries<string>(JSON.parse(said()));
+		return given.length === 0
+			? ctx.parent?.vars
+			: new Map([...(ctx.parent?.vars ?? []), ...given]);
+	});
+	const parent: StyledElement = {
+		tag: "",
+		classes: () => [],
+		attribute: () => null,
+		parent: ctx.parent,
+		previous: null,
+		get vars() {
+			return vars();
+		},
+	};
 	const node = new NativeNode(
 		"RCTView",
 		{},
 		// What it holds shrinks to its `maxHeight`.
-		untrack(() => build({ ...ctx, flexParent: true })),
+		untrack(() => build({ ...ctx, parent, flexParent: true })),
 	);
-	const place = memo(() => at?.() ?? null);
 	node.props = flatten(
 		bindStyle(node, () => {
 			const style: Style = { position: "absolute", left: 0, top: 0 };

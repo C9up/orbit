@@ -245,7 +245,8 @@ the offset and picks the window once per frame; after each commit it reads
 its rows' frames from the host, and when a measure corrects an estimate
 above the viewport it scrolls the native view by the difference, so what is
 on screen stays put. `from: 'end'` starts at the bottom and follows new rows
-while the reader is there: a conversation.
+while the reader is there: a conversation. `reveal(id, key)` scrolls to the
+row with that key, built or not, in the list that the element `id` holds.
 
 On the maintainer's phone, a conversation of 10 000 messages of varying
 length mounts in about 70 ms (30 messages: about 40 ms, the same rows built)
