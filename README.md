@@ -38,6 +38,8 @@ mount(Counter({}), { viewport: Dimensions.get("window") });
 | inline elements (`span`, `strong`, `a`, `u`, `kbd`, …) | a run inside the surrounding text |
 | text sitting in a view | wrapped in an anonymous text, as CSS does |
 | `class="…"` | the app's own Tailwind build, compiled at build time (see Styles); text styles cascade |
+| `style="…"`, `.style=${() => "height: 40px"}` | the same properties as the classes read, over them; `transform` moves, turns and scales; colours as `#…`, `rgb()` or `hsl()` |
+| `fill-*`, `stroke-*` on an `<svg>` | what it paints with, over its attributes |
 | a `flex` container | each child its own item; `flex` is a row, as on the web |
 | a `grid` container | tracks, spans, gaps and alignment as on the web; no named lines or areas, no `subgrid` |
 | `overflow-y-auto` | a native scroll view around a content view |

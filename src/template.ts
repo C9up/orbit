@@ -1042,6 +1042,8 @@ type Attrs = {
 	keys: KeyHandlers | null;
 	focusing: FocusHandlers | null;
 	mouse: MouseHandlers | null;
+	/** Its own `style`, as text. */
+	inline: (() => string) | null;
 	contextmenu: ((event: MenuPress) => void) | null;
 	/** On a host that says them: what `hover:`, `focus:`… test. */
 	states: States | null;
@@ -1058,6 +1060,7 @@ function readAttrs(el: TElement, values: readonly unknown[]): Attrs {
 		keys: null,
 		focusing: null,
 		mouse: null,
+		inline: null,
 		contextmenu: null,
 		states: currentHost().states === true ? new States() : null,
 		attributes: new Map(),
@@ -1078,6 +1081,15 @@ function readAttrs(el: TElement, values: readonly unknown[]): Attrs {
 					})
 					.join("");
 			attrs.className = reactive ? compute : compute();
+		} else if (attr.name === "style" || attr.name === ".style") {
+			attrs.inline = () =>
+				attr.parts
+					.map((p) => {
+						if (typeof p === "string") return p;
+						const v = values[p];
+						return str(isGetter(v) ? v() : v);
+					})
+					.join("");
 		} else if (isGestureName(attr.name)) {
 			const slot = attr.parts[0];
 			const handler = typeof slot === "number" ? values[slot] : undefined;
@@ -1232,6 +1244,7 @@ function styled(tag: string, attrs: Attrs, ctx: Ctx, root = false): Styled {
 		root,
 		classes,
 		attribute: (name) => attributeOf(attrs, name),
+		inline: attrs.inline ?? undefined,
 		state: states ? (name) => states.read(name) : undefined,
 		parent: ctx.parent,
 		previous: ctx.siblings.last,
@@ -2916,10 +2929,14 @@ function svgElement(
 		const value = s.computed().text.color ?? ctx.text().color ?? "#000000";
 		return typeof value === "string" ? value : "#000000";
 	};
-	const describe = () => ({
-		color: colorToArgb(color()),
-		root: svgTree(el, values),
-	});
+	const describe = () => {
+		const root = svgTree(el, values);
+		const { fill, stroke, ...rest } = s.computed().paint ?? {};
+		if (fill !== undefined) root.a.fill = svgPaint(fill);
+		if (stroke !== undefined) root.a.stroke = svgPaint(stroke);
+		Object.assign(root.a, rest);
+		return { color: colorToArgb(color()), root };
+	};
 	let first = true;
 	let initial: ReturnType<typeof describe> | null = null;
 	effect(() => {
@@ -3373,6 +3390,7 @@ export function mount(result: TemplateResult, options: MountOptions): Root {
 			keys: null,
 			focusing: null,
 			mouse: null,
+			inline: null,
 			contextmenu: null,
 			states: null,
 			attributes: new Map(),

@@ -2,6 +2,7 @@ import { type Signal, signal } from "@c9up/aurora/core";
 import { E_ORBIT_STYLE_TABLE } from "./errors.js";
 import { type Finish, finishes, finishOf } from "./finish.js";
 import { line, tracks } from "./grid.js";
+import { inlineDeclarations } from "./inlineStyle.js";
 import { STATES, type State, type Style } from "./node.js";
 
 /**
@@ -90,6 +91,8 @@ export interface StyledElement {
 	classes(): readonly string[];
 	/** The attribute's value, `""` when present without one, null when absent. */
 	attribute(name: string): string | null;
+	/** What its own `style` says; the last word, after every class. */
+	inline?(): string;
 	/** Whether it is hovered, focused…; never, without the method. */
 	state?(name: State): boolean;
 	readonly parent: StyledElement | null;
@@ -99,6 +102,12 @@ export interface StyledElement {
 	place?(): Place;
 	/** Custom properties this element passes down (resolved), set once computed. */
 	vars?: ReadonlyMap<string, string>;
+}
+
+export interface Paint {
+	fill?: string;
+	stroke?: string;
+	"stroke-width"?: string;
 }
 
 /** An element's computed style, read into the host's keys. */
@@ -115,6 +124,8 @@ export interface Computed {
 	through?: boolean;
 	/** `appearance: none`. */
 	bare?: boolean;
+	/** What an `<svg>` paints with, over its attributes. */
+	paint?: Paint;
 	/** Its own corners, turn and scale, and how it moves. */
 	finish?: Finish;
 	/** `::placeholder`'s colour, for a text field. */
@@ -751,6 +762,7 @@ function apply(
 		weight: number;
 		color?: string;
 		cursor?: string;
+		paint?: Paint;
 		through?: boolean;
 		bare?: boolean;
 		/** `position: fixed`: its percentages are the window's. */
@@ -995,6 +1007,17 @@ function apply(
 			return;
 		case "pointer-events":
 			state.through = v === "none";
+			return;
+		case "fill":
+		case "stroke": {
+			const paint = /^(none|currentcolor)$/i.test(v)
+				? v.replace(/^currentcolor$/i, "currentColor")
+				: cssColor(v, state.color);
+			if (paint !== undefined) state.paint = { ...state.paint, [prop]: paint };
+			return;
+		}
+		case "stroke-width":
+			state.paint = { ...state.paint, [prop]: v.replace(/px$/, "") };
 			return;
 		case "cursor":
 			state.cursor = v;
@@ -1327,6 +1350,8 @@ function shapeOf(
 
 /** The key `el`'s style is shared under; null: computed for `el` alone. */
 function cacheKey(el: StyledElement, inherited: Style): string | null {
+	// Written for one element, and often again at each move.
+	if (el.inline?.()) return null;
 	const classes = el.classes();
 	const head = `${el.root ? "!" : ""}${el.tag} ${classes.join(" ")}`;
 	const shape = shapeOf(el, classes, head);
@@ -1406,6 +1431,12 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 			else declared.push([prop, v]);
 		}
 	}
+	const inline = el.inline?.();
+	if (inline)
+		for (const [prop, value] of inlineDeclarations(inline)) {
+			if (prop.startsWith("--")) own.set(prop, value);
+			else declared.push([prop, value]);
+		}
 	const parentVars = el.parent?.vars;
 	const resolving = new Set<string>();
 	const lookup = (name: string): string | null => {
@@ -1447,6 +1478,7 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 		weight: Number.isFinite(inheritedWeight) ? inheritedWeight : 400,
 		color: typeof inheritedColor === "string" ? inheritedColor : undefined,
 		cursor: undefined as string | undefined,
+		paint: undefined as Paint | undefined,
 		through: false,
 		bare: false,
 		fixed: false,
@@ -1521,6 +1553,7 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 	if (finish) computed.finish = finish;
 	if (state.through) computed.through = true;
 	if (state.bare) computed.bare = true;
+	if (state.paint !== undefined) computed.paint = state.paint;
 	if (state.cursor !== undefined) computed.cursor = state.cursor;
 	for (const [prop, raw] of placeholder) {
 		const v = substitute(raw, lookup);

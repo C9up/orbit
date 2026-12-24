@@ -29,6 +29,11 @@ const classes: Record<string, Array<[string, string]>> = {
 		["border-bottom-width", "1px"],
 	],
 	line: [["border-width", "1px"]],
+	filled: [
+		["fill", "currentColor"],
+		["stroke", "#ff0000ff"],
+		["stroke-width", "3px"],
+	],
 	bars: [["border-block-width", "1px"]],
 	sides: [["border-inline-width", "1px"]],
 	entering: [
@@ -67,6 +72,40 @@ function finishes(
 }
 
 describe("finish", () => {
+	it("a class paints an svg over its attributes", () => {
+		const host = new DesktopHost();
+		finishes(
+			html`<svg class="filled" fill="none" stroke="currentColor" viewBox="0 0 9 9"><path d="M0 0h9" /></svg>`,
+			host,
+		);
+		const vector = [...host.nodes.values()].find((n) => n.props.vector)?.props
+			.vector;
+		expect(vector).toMatchObject({
+			root: {
+				a: { fill: "currentColor", stroke: -65536, "stroke-width": "3" },
+			},
+		});
+	});
+
+	it("an element's own style has the last word, and follows its value", () => {
+		const host = new DesktopHost();
+		const size = signal(10);
+		const { root } = finishes(
+			html`<div class="line round" .style="${() => `height: ${size()}px; transform: translateY(${size() * 2}px) scale(0.5); border-width: 3px`}"></div>
+			<div style="width: 25%; background: hsl(120 100% 25%); color: red; nonsense; margin-top:"></div>`,
+			host,
+		);
+		const boxes = () => host.all("RCTView").map(([, node]) => node.props);
+		const tall = () => boxes().find((props) => "height" in props);
+		expect(tall()).toMatchObject({ height: 10, shiftY: 20, borderWidth: 3 });
+		size(30);
+		root.flush();
+		expect(tall()).toMatchObject({ height: 30, shiftY: 60 });
+		expect(boxes().find((props) => props.width === "25%")).toMatchObject({
+			backgroundColor: -16744448,
+		});
+	});
+
 	it("four sides said apart and all the same are one border", () => {
 		const host = new DesktopHost();
 		finishes(
