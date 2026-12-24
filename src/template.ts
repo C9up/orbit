@@ -66,6 +66,7 @@ import {
 	type Child,
 	type FocusHandlers,
 	flatten,
+	type MenuPress,
 	type MouseHandlers,
 	NativeNode,
 	type Props,
@@ -919,6 +920,7 @@ type Attrs = {
 	keys: KeyHandlers | null;
 	focusing: FocusHandlers | null;
 	mouse: MouseHandlers | null;
+	contextmenu: ((event: MenuPress) => void) | null;
 	/** On a host that says them: what `hover:`, `focus:`… test. */
 	states: States | null;
 	/** The others (`data-*`, `aria-*`, `disabled`…), as written: what styles may test. */
@@ -934,6 +936,7 @@ function readAttrs(el: TElement, values: readonly unknown[]): Attrs {
 		keys: null,
 		focusing: null,
 		mouse: null,
+		contextmenu: null,
 		states: currentHost().states === true ? new States() : null,
 		attributes: new Map(),
 	};
@@ -984,6 +987,11 @@ function readAttrs(el: TElement, values: readonly unknown[]): Attrs {
 					...attrs.mouse,
 					[attr.name.slice(1)]: (event: unknown) => void handler(event),
 				};
+		} else if (attr.name === "@contextmenu") {
+			const slot = attr.parts[0];
+			const handler = typeof slot === "number" ? values[slot] : undefined;
+			if (typeof handler === "function")
+				attrs.contextmenu = (event) => void handler(event);
 		} else if (attr.name === "motion" || attr.name === "scroll-y") {
 			const slot = attr.parts[0];
 			const value = typeof slot === "number" ? values[slot] : undefined;
@@ -1256,6 +1264,7 @@ function withSemantics(
 	if (node.viewName !== "OrbitTextInput") node.focusing = attrs.focusing;
 	node.keys = attrs.keys;
 	node.mouse = attrs.mouse;
+	node.contextmenu = attrs.contextmenu;
 	bindSemantics(
 		node,
 		el.tag,
@@ -2349,6 +2358,7 @@ export function mount(result: TemplateResult, options: MountOptions): Root {
 			keys: null,
 			focusing: null,
 			mouse: null,
+			contextmenu: null,
 			states: null,
 			attributes: new Map(),
 		},

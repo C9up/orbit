@@ -188,6 +188,10 @@ pub struct Scene {
     pub root: Option<i32>,
     /// The field, or what can be pressed, that has the keyboard.
     pub focus: Option<i32>,
+    /// What had it when it went into each layer that had it.
+    entered: Vec<(i32, i32)>,
+    /// The layer that had it closed: what gets it back.
+    pub back: Option<i32>,
     /// It got it from the keyboard: a ring shows where it is.
     pub ring: bool,
     /// Whether its caret shows now, as it blinks.
@@ -212,9 +216,11 @@ const END_FOLLOWED: f32 = 0.3;
 impl Scene {
     pub fn apply(&mut self, ops: &[u8]) -> Result<(), BadOps> {
         let mut r = Reader::new(ops);
+        let had = self.focus.is_some();
         while !r.is_empty() {
             self.apply_one(&mut r).ok_or(BadOps)?;
         }
+        self.give_back(had);
         self.clamp_scrolls();
         Ok(())
     }
@@ -313,6 +319,38 @@ impl Scene {
 
     fn forget(&mut self, tag: i32) {
         self.focus = self.focus.filter(|focus| *focus != tag);
+    }
+
+    /// The layer above the app a view is in.
+    fn layer_of(&self, tag: i32) -> Option<i32> {
+        let at = *self.path_to(tag)?.get(1)?;
+        let says = self.views.get(&at)?.says.as_ref()?;
+        says.layer.then_some(at)
+    }
+
+    /// The keyboard goes to `tag`: what a layer gives it back to.
+    pub fn entering(&mut self, tag: i32) {
+        let Some(layer) = self.layer_of(tag) else {
+            return;
+        };
+        let Some(from) = self.focus.filter(|on| self.layer_of(*on) != Some(layer)) else {
+            return;
+        };
+        self.entered.retain(|(at, _)| *at != layer);
+        self.entered.push((layer, from));
+    }
+
+    /// Layers may have closed: the keyboard one of them had goes back to what
+    /// had it before, itself in a layer still open.
+    fn give_back(&mut self, had: bool) {
+        let (open, closed): (Vec<_>, Vec<_>) = std::mem::take(&mut self.entered)
+            .into_iter()
+            .partition(|(layer, _)| self.views.contains_key(layer));
+        self.entered = open;
+        if had && self.focus.is_none() {
+            let mut before = closed.iter().rev().map(|(_, from)| *from);
+            self.back = before.find(|from| self.focusable(*from));
+        }
     }
 
     pub fn field(&mut self, tag: i32) -> Option<&mut Field> {
@@ -458,15 +496,26 @@ impl Scene {
     }
 
     /// The view shown with this `id`, if the keyboard can go to it.
-    pub fn focusable_named(&self, id: &str) -> Option<i32> {
-        let mut found = None;
+    pub fn focusable_named(&self, id: &str, inside: bool) -> Option<i32> {
+        let named = |view: &View| view.says.as_ref().is_some_and(|says| says.id == id);
+        let (mut found, mut around) = (None, None);
         self.shown(self.root?, &mut |tag, view| {
-            let named = view.says.as_ref().is_some_and(|says| says.id == id);
-            if found.is_none() && named && self.focusable(tag) {
-                found = Some(tag);
+            if named(view) {
+                around = around.or(Some(tag));
+                found = found.or(Some(tag).filter(|tag| self.focusable(*tag)));
             }
         });
-        found
+        let mut first = None;
+        if let Some(around) = around.filter(|_| inside) {
+            self.shown(around, &mut |tag, view| {
+                let index = view.says.as_ref().and_then(|says| says.tabindex);
+                let stop = tag != around && index.is_none_or(|index| index >= 0);
+                if first.is_none() && stop && self.focusable(tag) {
+                    first = Some(tag);
+                }
+            });
+        }
+        first.or(found)
     }
 
     /// Whether the keyboard can go to something in this view.
@@ -932,8 +981,37 @@ mod tests {
         assert!(scene.hears_keys(Some(3)) && scene.hears_keys(Some(2)));
         assert!(!scene.hears_keys(Some(4)) && !scene.hears_keys(None));
         // What Tab skips, the app can still go to; not what takes no focus.
-        assert_eq!(scene.focusable_named("in"), Some(3));
-        assert_eq!(scene.focusable_named("out"), None);
+        assert_eq!(scene.focusable_named("in", false), Some(3));
+        assert_eq!(scene.focusable_named("out", false), None);
+    }
+
+    #[test]
+    fn a_layer_gives_the_keyboard_back_when_it_closes() {
+        let (mut host, mut scene) = (Host::default(), Scene::default());
+        commit(
+            &mut host,
+            &mut scene,
+            r#"[["c",1,"RCTView",{}],["c",2,"RCTView",{"height":40,"semantics":{"press":true}}],
+            ["c",10,"RCTView",{"semantics":{"layer":true}}],
+            ["c",11,"RCTView",{"height":40,"semantics":{"id":"panel","tabindex":-1}}],
+            ["c",12,"RCTView",{"height":9,"semantics":{"press":true,"tabindex":-1}}],
+            ["c",13,"RCTView",{"height":9,"semantics":{"press":true}}],
+            ["c",20,"RCTView",{"semantics":{"layer":true}}],
+            ["c",21,"RCTView",{"height":40,"semantics":{"press":true}}],
+            ["k",11,[12,13]],["k",10,[11]],["k",20,[21]],["k",1,[2,10,20]],["r",1]]"#,
+        );
+        assert_eq!(scene.focusable_named("panel", false), Some(11));
+        assert_eq!(scene.focusable_named("panel", true), Some(13));
+        for tag in [2, 13, 21] {
+            scene.entering(tag);
+            scene.focus = Some(tag);
+        }
+        // The one that had it, then both: to what is left.
+        commit(&mut host, &mut scene, r#"[["k",1,[2,10]]]"#);
+        assert_eq!(scene.back.take(), Some(13));
+        scene.focus = Some(13);
+        commit(&mut host, &mut scene, r#"[["k",1,[2]]]"#);
+        assert_eq!(scene.back.take(), Some(2));
     }
 
     #[test]

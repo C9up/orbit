@@ -132,6 +132,29 @@ export interface MouseHandlers {
 	mouseleave?: (event: MouseCrossing) => void;
 }
 
+/** What `@contextmenu` is given: the right button, or the keyboard's menu key. */
+export class MenuPress {
+	readonly type = "contextmenu";
+	defaultPrevented = false;
+	/** @internal */
+	stopped = false;
+
+	/** Where in the window, in dp. */
+	constructor(
+		readonly clientX: number,
+		readonly clientY: number,
+	) {}
+
+	/** For code shared with a browser: orbit shows no menu of its own there. */
+	preventDefault(): void {
+		this.defaultPrevented = true;
+	}
+
+	stopPropagation(): void {
+		this.stopped = true;
+	}
+}
+
 /** `@focus` and `@blur`, of an element that is no field. */
 export interface FocusHandlers {
 	focus?: (event: { type: string }) => void;
@@ -150,6 +173,7 @@ export class NativeNode {
 	keys: KeyHandlers | null = null;
 	focusing: FocusHandlers | null = null;
 	mouse: MouseHandlers | null = null;
+	contextmenu: ((event: MenuPress) => void) | null = null;
 	/** Its `id` attribute (reactive), if it has one. */
 	id: (() => string | null) | null = null;
 	/** A checkbox or a radio button: what a press on it does. */

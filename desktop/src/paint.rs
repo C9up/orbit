@@ -120,6 +120,10 @@ fn paint_taken(
     let radius = f64::from(view.look.radius).min(w.min(h) / 2.0);
     let shape = bounds.to_rounded_rect(radius);
     let clips = view.effects.clip || view.kind == Kind::Scroll;
+    // `sr-only`: a text for screen readers, clipped to a pixel.
+    if clips && w <= 1.0 && h <= 1.0 {
+        return;
+    }
     let [shadow_x, shadow_y, blur, spread] = view.effects.shadow.map(f64::from);
     // Outside what shows, a leaf or a box that clips draws nothing; any other
     // box may hold a child that overflows it.
@@ -441,5 +445,11 @@ mod tests {
     fn a_text_in_a_hidden_box_is_not_drawn() {
         assert_eq!(drawn("{}"), 5);
         assert_eq!(drawn(r#"{"display":"none"}"#), 0);
+    }
+
+    #[test]
+    fn a_text_for_screen_readers_is_not_drawn() {
+        assert_eq!(drawn(r#"{"width":1,"height":1,"overflow":"hidden"}"#), 0);
+        assert_eq!(drawn(r#"{"width":1,"height":1}"#), 5);
     }
 }

@@ -8,6 +8,7 @@ import {
 import { currentHost, type OrbitHost } from "./host.js";
 import { dispatchKey } from "./keys.js";
 import {
+	MenuPress,
 	type NativeNode,
 	type Props,
 	type State,
@@ -524,6 +525,16 @@ export function mountTree(tree: NativeNode, options: MountOptions): Root {
 		}
 		if (type === "topHover") {
 			attention.hover(byTag.get(tag) ?? null, data === "moved");
+			return;
+		}
+		if (type === "topContextMenu") {
+			const event = new MenuPress(x, y);
+			for (
+				let at = byTag.get(tag) ?? null;
+				at && !event.stopped;
+				at = at.parent
+			)
+				tell(at.contextmenu ?? undefined, event);
 			return;
 		}
 		if (type === "topActive") {

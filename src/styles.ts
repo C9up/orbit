@@ -661,6 +661,10 @@ function apply(
 		color?: string;
 		cursor?: string;
 		through?: boolean;
+		/** `position: fixed`: its percentages are the window's. */
+		fixed?: boolean;
+		/** Sizes that mix a percentage and a length, by the host's key. */
+		mixed?: Map<string, string>;
 	},
 ): void {
 	const len = (x: string) => length(x, state.fontSize);
@@ -688,6 +692,12 @@ function apply(
 		case "max-width":
 		case "max-height": {
 			const key = prop.replace(/-(\w)/, (_, c: string) => c.toUpperCase());
+			state.mixed?.delete(key);
+			if (v.startsWith("calc(") && v.includes("%")) {
+				state.mixed ??= new Map();
+				state.mixed.set(key, v);
+				return;
+			}
 			// `max-w-none` lifts a limit set before it (the preflight's
 			// `max-width: 100%` on an image).
 			if (v === "none") {
@@ -843,6 +853,7 @@ function apply(
 			return;
 		}
 		case "position":
+			state.fixed = v === "fixed";
 			set(
 				"position",
 				v === "absolute" || v === "fixed" ? "absolute" : "relative",
@@ -1278,6 +1289,8 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 		color: typeof inheritedColor === "string" ? inheritedColor : undefined,
 		cursor: undefined as string | undefined,
 		through: false,
+		fixed: false,
+		mixed: undefined as Map<string, string> | undefined,
 	};
 	const style: Style = {};
 	// font-size, color and font-weight first: em lengths, currentcolor and
@@ -1292,6 +1305,14 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 		const v = substitute(raw, lookup);
 		if (v === null) continue;
 		apply(prop, evaluateCalc(v).trim(), style, state);
+	}
+	if (state.fixed) {
+		for (const [key, value] of state.mixed ?? []) {
+			const [dp, percent] = shift(value, state.fontSize);
+			const { width, height } = viewportSize();
+			const of = /width$/i.test(key) ? width : height;
+			style[key] = Math.max(0, (percent / 100) * of + dp);
+		}
 	}
 	compact(style);
 	if (style.borderStyleNone !== undefined) {

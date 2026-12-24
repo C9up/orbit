@@ -24,13 +24,17 @@ impl Keyboard {
 
 impl Module for Keyboard {
     fn methods(&self) -> &'static [&'static str] {
-        &["shortcuts", "focus"]
+        &["shortcuts", "focus", "focusIn"]
     }
 
     fn call(&self, method: usize, args: &[Value]) -> Result<Value, String> {
         let first = args.first().unwrap_or(&Value::Null);
-        if method == 1 {
-            post(Post::Focus(first.as_str().map(str::to_owned)));
+        if method > 0 {
+            let id = first.as_str().map(str::to_owned);
+            post(Post::Focus {
+                id,
+                inside: method == 2,
+            });
             return Ok(Value::Null);
         }
         let written = first.as_array().map_or(&[][..], Vec::as_slice);

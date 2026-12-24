@@ -65,7 +65,11 @@ pub enum Post {
         prevented: bool,
     },
     /// Give the keyboard to the element with this `id`, or to none.
-    Focus(Option<String>),
+    /// To what has this `id`, or the first thing inside; to nothing.
+    Focus {
+        id: Option<String>,
+        inside: bool,
+    },
     /// The mouse's shape over what is under it, or the usual one.
     Cursor(Option<CursorIcon>),
     /// Open or Save As (picker.rs).
@@ -309,7 +313,7 @@ struct App {
     /// The keyboard was used last, not the mouse.
     keyed: bool,
     /// What the app gives the keyboard to once it shows, and since when.
-    wanted: Option<(String, Instant)>,
+    wanted: Option<(String, bool, Instant)>,
     /// What Space holds down, pressed when it is released.
     held: Option<i32>,
     /// Something a screen reader has not been told, and when it last was.
@@ -643,6 +647,9 @@ impl App {
                 Self::tell(old, "topBlur", field.value());
             }
         }
+        if let Some(tag) = tag {
+            self.scene.entering(tag);
+        }
         self.scene.focus = tag;
         self.tell_states(false);
         if let Some((tag, field)) = tag.and_then(|tag| Some((tag, self.scene.field(tag)?))) {
@@ -731,15 +738,29 @@ impl App {
         }
     }
 
-    /// The right button went down: the menu of the field under the mouse.
+    /// The app's own menu was asked for, on a view, at a point of the window.
+    fn tell_menu(tag: i32, (x, y): (f32, f32)) {
+        dispatch(Event {
+            tag,
+            kind: "topContextMenu".to_owned(),
+            x: f64::from(x),
+            y: f64::from(y),
+            data: String::new(),
+        });
+    }
+
+    /// The right button went down: the menu of the field under the mouse, or
+    /// the app's.
     fn right_click(&mut self) {
+        self.keyed = false;
         self.menu = None;
         self.untold = true;
         self.redraw();
-        let Some(tag) = self.field_under() else {
-            return;
-        };
         let (x, y) = self.cursor;
+        let Some(tag) = self.field_under() else {
+            let on = self.scene.path_at(x, y).last().copied();
+            return Self::tell_menu(on.unwrap_or(0), (x, y));
+        };
         self.focus(Some(tag), false);
         let Some(origin) = self.scene.origin_of(tag) else {
             return;
@@ -751,11 +772,16 @@ impl App {
         self.open_menu((x, y), 0.0);
     }
 
-    /// The menu key: the focused field's menu, under its caret.
+    /// The menu key: the focused field's menu, under its caret, or the app's
+    /// under what has the keyboard.
     fn menu_key(&mut self) {
         let Some(tag) = self.scene.focus else { return };
-        let (Some((x, y)), Some(field)) = (self.scene.origin_of(tag), self.scene.field(tag)) else {
+        let Some((x, y)) = self.scene.origin_of(tag) else {
             return;
+        };
+        let height = self.scene.views.get(&tag).map_or(0.0, |v| v.frame[3]);
+        let Some(field) = self.scene.field(tag) else {
+            return Self::tell_menu(tag, (x, y + height));
         };
         field.settle();
         let [left, top, _, height] = field.ime_area();
@@ -896,12 +922,12 @@ impl App {
 
     /// Give the keyboard to what the app wants, once it shows.
     fn focus_wanted(&mut self) {
-        let Some((id, since)) = &self.wanted else {
+        let Some((id, inside, since)) = &self.wanted else {
             return;
         };
         if since.elapsed() > FOCUS_WAIT {
             self.wanted = None;
-        } else if let Some(tag) = self.scene.focusable_named(id) {
+        } else if let Some(tag) = self.scene.focusable_named(id, *inside) {
             self.wanted = None;
             self.focus(Some(tag), self.keyed);
             self.scene.reveal(tag);
@@ -1207,6 +1233,9 @@ impl App {
                         self.fail(event_loop, "unreadable mount operations".to_owned());
                         return false;
                     }
+                    if let Some(tag) = self.scene.back.take() {
+                        self.focus(Some(tag), self.keyed);
+                    }
                 }
                 Post::Scroll { tag, by, to_end } => self.scene.scroll_by(tag, by, to_end),
                 Post::Image { key, image } => self.scene.images.loaded(&key, image),
@@ -1217,8 +1246,11 @@ impl App {
                     self.shape_cursor();
                 }
                 Post::KeyAnswer { id, prevented } => self.answered(id, prevented),
-                Post::Focus(Some(id)) => self.wanted = Some((id, Instant::now())),
-                Post::Focus(None) => {
+                Post::Focus {
+                    id: Some(id),
+                    inside,
+                } => self.wanted = Some((id, inside, Instant::now())),
+                Post::Focus { id: None, .. } => {
                     self.wanted = None;
                     self.focus(None, false);
                 }

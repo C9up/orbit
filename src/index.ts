@@ -36,6 +36,7 @@ export {
 	type SpringOptions,
 	type TimingOptions,
 } from "./motion.js";
+export type { MenuPress, MouseCrossing } from "./node.js";
 /** What floats above the app: menus, popovers, dialogs. */
 export {
 	type Box,
