@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "../../android/src/main/cpp/orbit_host.h"
+#include "intl.h"
 
 namespace jsi = facebook::jsi;
 
@@ -535,6 +536,7 @@ extern "C" void orbit_js_run(const uint8_t* bundle, size_t len, float width, flo
   installGlobals(rt, width, height);
   installHost(rt);
   installModules(rt);
+  installIntl(rt);
   if (guarded(rt, [&] { rt.evaluateJavaScript(std::make_shared<Bundle>(bundle, len), "app.js"); })) {
     loop(rt);
   }

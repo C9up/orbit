@@ -13,6 +13,7 @@
     "bench": "node scripts/run.mjs --bench=600",
     "test": "cargo test",
     "test:web": "node scripts/test-web.mjs",
+    "test:intl": "node scripts/test-intl.mjs",
     "test:storage": "node scripts/test-storage.mjs",
     "test:picker": "node scripts/test-picker.mjs",
     "build:webview": "node scripts/build-webview.mjs",

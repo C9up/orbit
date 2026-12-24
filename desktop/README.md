@@ -15,7 +15,7 @@ the published package, and changes nothing outside this folder.
 
 Building needs Rust, Node 22, CMake, Ninja, a C++ compiler, and the `ream` CLI
 (or `REAM=/path/to/ream`) for the style table; on Linux, ICU's headers too
-(`libicu-dev`). Running needs none of them. On Windows (10 1703 or later), build
+(`libicu-dev`). Running needs none of them. On Windows (10 1903 or later), build
 from the "x64 Native Tools" prompt of Visual Studio, whose compiler Hermes
 needs.
 
@@ -194,18 +194,37 @@ keyboard or their `<label>`; `checked:` and `peer-checked:` follow.
 `pointer-events-none` lets the mouse through. `translate-*` moves an element at
 once, without the transition; the other transforms are not drawn.
 
+## Languages
+
+`js/run.ts` brings `Intl` whole: `DateTimeFormat`, `NumberFormat`, `Collator`,
+`PluralRules`, `ListFormat`, `RelativeTimeFormat`, `DisplayNames`, `Segmenter`
+and `Locale`, and the methods that go through them, such as
+`toLocaleDateString` and `localeCompare`. `js/intl/` follows the standard on top
+of the system's ICU, so the wording is that of its version, as from one browser
+to another. An AM or PM follows a plain space, as browsers write it.
+
+On Windows that is `icu.dll`, there since Windows 10 1903. Windows 10's is old:
+an "or" list is only worded in the common languages, others get a `/`, and a range
+of numbers is two numbers and a dash.
+
+On Linux an executable needs the ICU of the machine that built it, by major
+version. `ORBIT_STATIC_ICU=1` at build time puts it inside, for 34 MB more: do
+so for one you give to others. It needs ICU's `.a` files (`libicu-dev`), looked
+for in the usual folders and in `ORBIT_ICU_DIR`.
+
 ## Tests
 
 ```sh
 pnpm test           # the Rust side
 pnpm test:web       # orbit's web API conformance suite, in the executable
+pnpm test:intl      # dates, numbers, plurals, order…
 pnpm test:storage   # files and databases, over two launches (Linux)
 pnpm test:picker    # the user's files, with a stand-in for the dialogs (Linux)
 ```
 
 Only Linux is tried for real. The Windows executable was built with MinGW, with
-stand-ins for what it lacks (ICU among them), and passes the same suites under
-Wine; Microsoft's compiler and a real Windows were not tried. For macOS the Rust
+stand-ins for what it lacks and ICU 75 beside it, and passes the same suites
+under Wine; Microsoft's compiler and a real Windows were not tried. For macOS the Rust
 side was type-checked, no more: neither Hermes nor the app was built for it.
 
 ## What the benchmark prints
@@ -267,6 +286,5 @@ one on screen and is drawn again with more.
   still needs Node, as do other npm packages.
 - Encrypted storage for tokens and passwords.
 - Cookies kept from one run to the next; streamed uploads.
-- `Intl`: Hermes is built without it.
 - Packaging: no installer, no signature. On Linux the executable needs the
-  major version of ICU it was built with.
+  major version of ICU it was built with, or its own: see [Languages](#languages).
