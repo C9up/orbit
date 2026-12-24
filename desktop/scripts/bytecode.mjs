@@ -17,8 +17,26 @@ export async function bytecode(options) {
 			"async-generator": false,
 			"for-await": false,
 		},
+		// A package's side for an app, as in ream's bundler.
+		conditions: ["react-native"],
+		// atlas's decorators, and the class names it infers foreign keys from.
+		tsconfigRaw: {
+			compilerOptions: {
+				target: "es2022",
+				experimentalDecorators: true,
+				useDefineForClassFields: false,
+			},
+		},
+		keepNames: true,
 		define: { "process.env.NODE_ENV": '"production"' },
 		...options,
+		alias: {
+			"@c9up/orbit/modules": join(
+				import.meta.dirname,
+				...["..", "..", "src", "modules.ts"],
+			),
+			...options.alias,
+		},
 	});
 	const compiler = dirname(
 		createRequire(import.meta.url).resolve("hermes-compiler/package.json"),

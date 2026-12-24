@@ -12,6 +12,8 @@
 
 mod access;
 mod assets;
+mod atlas;
+mod engines;
 mod field;
 mod files;
 mod finish;
