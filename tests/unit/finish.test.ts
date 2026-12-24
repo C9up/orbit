@@ -29,6 +29,8 @@ const classes: Record<string, Array<[string, string]>> = {
 		["border-bottom-width", "1px"],
 	],
 	line: [["border-width", "1px"]],
+	bars: [["border-block-width", "1px"]],
+	sides: [["border-inline-width", "1px"]],
 	entering: [
 		[
 			"animation",
@@ -65,6 +67,21 @@ function finishes(
 }
 
 describe("finish", () => {
+	it("four sides said apart and all the same are one border", () => {
+		const host = new DesktopHost();
+		finishes(
+			html`<div class="bars sides"></div><div class="bars"></div>`,
+			host,
+		);
+		const [whole, two] = host
+			.all("RCTView")
+			.map(([, node]) => node.props)
+			.filter((props) => "borderWidth" in props || "borderTopWidth" in props);
+		expect(whole?.borderWidth).toBe(1);
+		expect(whole).not.toHaveProperty("borderTopWidth");
+		expect(two).toMatchObject({ borderTopWidth: 1, borderBottomWidth: 1 });
+	});
+
 	it("says the corners, the turn, the scale and the edges that are its own", () => {
 		const { all } = finishes(html`<div>
 			<div class="round flat"></div>

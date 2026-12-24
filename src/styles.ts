@@ -1486,6 +1486,14 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 		delete style.borderStyleNone;
 		style.borderWidth = 0;
 	}
+	// Said side by side and all the same: one border, which the host strokes.
+	const [top, ...others] = SIDES.map(
+		(side) => style[`border${side}Width`] ?? style.borderWidth ?? 0,
+	);
+	if (top !== undefined && others.every((width) => width === top)) {
+		if (top !== 0 || style.borderWidth !== undefined) style.borderWidth = top;
+		for (const side of SIDES) delete style[`border${side}Width`];
+	}
 	const box: Style = {};
 	const text: Style = {};
 	for (const [key, value] of Object.entries(style)) {
