@@ -1,6 +1,6 @@
 /**
- * Run tests/storage.ts in the built executable twice, the second launch
- * finding what the first kept. Linux: the app's folders are in a temporary
+ * Run a suite in the built executable twice, the second launch finding what
+ * the first kept: tests/storage.ts, or the one named (`atlas`). Linux: the app's folders are in a temporary
  * one, through XDG's variables. It opens a window.
  */
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -13,12 +13,13 @@ if (process.platform !== "linux") {
 	console.error("only Linux lets a test move the app's folders");
 	process.exit(1);
 }
+const name = process.argv[2] ?? "storage";
 const root = join(import.meta.dirname, "..");
 const dist = join(root, "tests", "dist");
 mkdirSync(dist, { recursive: true });
 const app = await bytecode({
-	entryPoints: [join(root, "tests", "storage.ts")],
-	outfile: join(dist, "storage.js"),
+	entryPoints: [join(root, "tests", `${name}.ts`)],
+	outfile: join(dist, `${name}.js`),
 });
 
 const home = mkdtempSync(join(tmpdir(), "orbit-storage-"));
