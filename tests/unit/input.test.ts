@@ -31,6 +31,20 @@ describe("text fields", () => {
 		expect(host.all("RCTView").at(-1)?.[1].props.display).toBe("none");
 	});
 
+	it("tells of a click, with its text", () => {
+		const host = setup();
+		const clicks: string[] = [];
+		const click = (event: Event) => {
+			event.preventDefault();
+			event.stopPropagation();
+			const { target } = event;
+			if (target && "value" in target) clicks.push(String(target.value));
+		};
+		mount(html`<input value="Ana" @click=${click} />`, { viewport });
+		field(host).send("topPress", '{"pageX":1,"pageY":2}');
+		expect(clicks).toEqual(["Ana"]);
+	});
+
 	it("maps an input with its attributes, classes and inherited text style", () => {
 		const host = setup();
 		mount(

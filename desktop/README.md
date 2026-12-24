@@ -172,7 +172,8 @@ ask for it (`src/semantics.ts`): phones do not yet.
 
 `overlay()` shows a template above the app, outside of any scroll or clipping;
 `boxOf()` and `watchBox()` say where an element is in the window, and
-`onPressOutside()` when the mouse goes down elsewhere (`src/overlay.ts`, in
+`reveal()` scrolls a list to one of its rows;
+`onPressOutside()` tells when the mouse goes down elsewhere (`src/overlay.ts`, in
 orbit itself). A layer's `maxHeight` makes what it holds scroll, `windowSize()`
 is the window's and `textOf()` what an element shows. `pnpm demo:keys` builds its
 menu with them. On a phone they work the same, but nothing says
@@ -273,7 +274,7 @@ pnpm bench:webview
 A webview always follows the screen's refresh, so compare `frameMs` without
 `--uncapped`. On macOS its processes are found by name: close Safari first.
 
-On one Linux machine without a GPU, the 10,000 messages took 185 MB here and
+On one Linux machine without a GPU, the 10,000 messages took 195 MB here and
 370 MB in the webview (3 processes), and showed after 0.3 to 0.4 s and 1.0 to
 1.4 s.
 
@@ -284,8 +285,8 @@ one on screen and is drawn again with more.
 
 ## Not there
 
-- An inline element inside a text is not hovered or pressed on its own. The
-  blue ring cannot be turned off (`outline-none`).
+- The blue ring cannot be turned off (`outline-none`). An inline element's
+  padding, border and background are not drawn.
 - `preventDefault()` on what is typed in a field, Enter, Tab and the up and
   down arrows aside.
 - In a field: spell checking, scrolling while a selection is
@@ -293,7 +294,7 @@ one on screen and is drawn again with more.
   `autocomplete` do nothing.
 - Animated images (the first frame shows), AVIF, SVG files. Backdrop blur.
 - Dragging the scrollbar, selecting text outside a field, several windows, menu bars.
-- `<select>`, refused by name.
+- `<select multiple>`, refused by name.
 - The user's folders: a dialog chooses files only, and what it chose is
   forgotten when the app closes. The Linux dialog's “read-only” is not heeded. Dropping files on the window.
 - Files read or written piece by piece: they cross to JS whole, as base64, up
