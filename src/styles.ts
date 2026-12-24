@@ -70,6 +70,17 @@ export interface StyleTable {
 	inert: string[];
 }
 
+/** An element among its siblings, text aside: counted from 0. */
+export interface Place {
+	index: number;
+	count: number;
+	/** The same, among those of its own tag. */
+	typeIndex: number;
+	typeCount: number;
+}
+
+const ALONE: Place = { index: 0, count: 1, typeIndex: 0, typeCount: 1 };
+
 /** What the resolver reads of an element: all reactive reads. */
 export interface StyledElement {
 	/** The tag; the root answers to `html` and `body` as well (`root`). */
@@ -83,6 +94,8 @@ export interface StyledElement {
 	readonly parent: StyledElement | null;
 	/** The element sibling just before this one, if any. */
 	readonly previous: StyledElement | null;
+	/** Its place among the elements of its parent; first and last without the method. */
+	place?(): Place;
 	/** Custom properties this element passes down (resolved), set once computed. */
 	vars?: ReadonlyMap<string, string>;
 }
@@ -289,8 +302,54 @@ function holds(cond: StyleCondition, el: StyledElement): boolean {
 	if ("dir" in cond) return cond.dir === "ltr";
 	if ("state" in cond && isState(cond.state))
 		return el.state?.(cond.state) ?? false;
-	// orbit does not see the other states, :has() or positions yet.
+	if ("position" in cond) return stands(cond, el);
+	// orbit does not see the other states or :has() yet.
 	return false;
+}
+
+/** `:first-child`, `:nth-child(2n+1)`… */
+function stands(
+	cond: { position: string; of?: string },
+	el: StyledElement,
+): boolean {
+	const at = el.place?.() ?? ALONE;
+	const ofType = cond.position.endsWith("-of-type");
+	const [index, count] = ofType
+		? [at.typeIndex, at.typeCount]
+		: [at.index, at.count];
+	switch (cond.position.replace(/-(child|of-type)$/, "")) {
+		case "first":
+			return index === 0;
+		case "last":
+			return index === count - 1;
+		case "only":
+			return count === 1;
+		case "nth":
+			return isNth(cond.of ?? "", index + 1);
+		case "nth-last":
+			return isNth(cond.of ?? "", count - index);
+		default:
+			return false;
+	}
+}
+
+/** Whether `n` is one of the numbers `odd`, `even`, `3` or `2n+1` names. */
+function isNth(formula: string, n: number): boolean {
+	const text = formula.trim().toLowerCase().replace(/\s+/g, "");
+	const written = text === "odd" ? "2n+1" : text === "even" ? "2n" : text;
+	const read = /^(?:([+-]?\d*)n)?([+-]?\d+)?$/.exec(written);
+	if (!read || written === "") return false;
+	const [, step, start] = read;
+	const by =
+		step === undefined
+			? 0
+			: step === "" || step === "+"
+				? 1
+				: step === "-"
+					? -1
+					: Number(step);
+	const from = n - Number(start ?? 0);
+	return by === 0 ? from === 0 : from % by === 0 && from / by >= 0;
 }
 
 function mediaHolds(media: StyleRule["media"]): boolean {
@@ -1176,7 +1235,8 @@ function structural(cond: StyleCondition, attributes: Set<string>): boolean {
 		"ancestor" in cond ||
 		"parent" in cond ||
 		"previous" in cond ||
-		"previousAdjacent" in cond
+		"previousAdjacent" in cond ||
+		"position" in cond
 	);
 }
 

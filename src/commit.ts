@@ -13,6 +13,7 @@ import {
 	type Props,
 	type State,
 	setDirtyListener,
+	settlePlaces,
 } from "./node.js";
 import { type ErrorListener, report } from "./report.js";
 import { viewportSize } from "./styles.js";
@@ -360,6 +361,7 @@ export class Root {
 	}
 
 	commit(): OrbitReport {
+		settlePlaces();
 		this.#scheduled = false;
 		const ops: unknown[] = this.#remount ? [["m", this.#tree.tag]] : [];
 		const bytes: Bytes = [];
@@ -490,7 +492,11 @@ class Attention {
 		node?.states?.set("focus-visible", visible);
 		if (before === node) return;
 		tell(before?.focusing?.blur, { type: "blur" });
+		for (let at = before; at; at = at.parent)
+			tell(at.focusing?.focusout, { type: "focusout" });
 		tell(node?.focusing?.focus, { type: "focus" });
+		for (let at = node; at; at = at.parent)
+			tell(at.focusing?.focusin, { type: "focusin" });
 	}
 }
 

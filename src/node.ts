@@ -1,6 +1,7 @@
 import { effect, type Signal, signal } from "@c9up/aurora/core";
 import { colorToArgb } from "./color.js";
 import type { KeyHandlers } from "./keys.js";
+import type { Place } from "./styles.js";
 
 /**
  * The tree orbit keeps in JS: one node per native element, with the props
@@ -42,6 +43,66 @@ export function flatten(style: Style): Props {
 	return out;
 }
 
+/** Counts the changes of which nodes there are, not of what they say. */
+let structure = 0;
+
+const NOWHERE: Place = { index: 0, count: 1, typeIndex: 0, typeCount: 1 };
+
+/** Where an element stands among its siblings, for the styles that ask. */
+export class Placed {
+	readonly #at = signal(NOWHERE, {
+		equals: (a, b) =>
+			a.index === b.index &&
+			a.count === b.count &&
+			a.typeIndex === b.typeIndex &&
+			a.typeCount === b.typeCount,
+	});
+	node: NativeNode | null = null;
+	constructor(readonly tag: string) {}
+
+	read(): Place {
+		asked.add(this);
+		return this.#at();
+	}
+	set(at: Place): void {
+		this.#at(at);
+	}
+}
+
+const asked = new Set<Placed>();
+let settled = -1;
+
+/** An element is gone: its place is no longer told. */
+export function forgetPlace(placed: Placed): void {
+	asked.delete(placed);
+}
+
+/** Tell the elements that asked where they stand, if any node came or went. */
+export function settlePlaces(): void {
+	// What a place changes may add nodes in turn; a loop of it ends here.
+	for (let round = 0; round < 4 && settled !== structure; round += 1) {
+		settled = structure;
+		const parents = new Map<NativeNode, NativeNode[]>();
+		for (const placed of asked) {
+			const { node } = placed;
+			const parent = node?.parent;
+			if (!node || !parent) continue;
+			let all = parents.get(parent);
+			if (!all) {
+				all = parent.flatChildren().filter((child) => child.placed);
+				parents.set(parent, all);
+			}
+			const alike = all.filter((child) => child.placed?.tag === placed.tag);
+			placed.set({
+				index: all.indexOf(node),
+				count: all.length,
+				typeIndex: alike.indexOf(node),
+				typeCount: alike.length,
+			});
+		}
+	}
+}
+
 /** Called whenever a node below `from` changed: the commit walks this path. */
 let onDirty: () => void = () => {};
 
@@ -62,6 +123,7 @@ export class Region {
 
 	set(items: Child[]): void {
 		this.items = items;
+		structure += 1;
 		for (const item of items) adopt(item, this.parent);
 		markChildrenDirty(this.parent);
 	}
@@ -159,6 +221,9 @@ export class MenuPress {
 export interface FocusHandlers {
 	focus?: (event: { type: string }) => void;
 	blur?: (event: { type: string }) => void;
+	/** The same of what the element holds, itself counted, as they bubble. */
+	focusin?: (event: { type: string }) => void;
+	focusout?: (event: { type: string }) => void;
 }
 
 export class NativeNode {
@@ -182,6 +247,8 @@ export class NativeNode {
 	scrollTop = 0;
 	/** On a host that says them. */
 	states: States | null = null;
+	/** An element's: a run of text has none. */
+	placed: Placed | null = null;
 	/** An image's bytes, sent to the host's memory with the next commit. */
 	pendingBytes: Uint8Array | null = null;
 	/** A scroll view's offset readers (dp), told on each native scroll. */
@@ -193,6 +260,7 @@ export class NativeNode {
 		readonly children: Child[],
 	) {
 		for (const child of children) adopt(child, this);
+		structure += 1;
 	}
 
 	flatChildren(): NativeNode[] {

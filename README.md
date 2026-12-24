@@ -111,7 +111,7 @@ Variants are conditions on orbit's own tree, followed when they change:
 - the viewport's width (`sm:`, `md:`).
 
 What a touch screen never is (`hover:` sits behind `@media (hover:hover)`),
-what orbit does not see yet (`:has()`, `:first-child`, `::after`) and what it
+what orbit does not see yet (`:has()`, `:empty`, `::after`) and what it
 does not draw (transitions, transforms, gradients, `grid` — laid out as a
 column) leave the class known and inert. A class the stylesheet does not have
 lands in `unknownClasses` (the first 1024 met).

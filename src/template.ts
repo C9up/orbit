@@ -67,9 +67,12 @@ import {
 	type Child,
 	type FocusHandlers,
 	flatten,
+	forgetPlace,
 	type MenuPress,
+	type MouseCrossing,
 	type MouseHandlers,
 	NativeNode,
+	Placed,
 	type Props,
 	Region,
 	rawText,
@@ -975,7 +978,7 @@ function readAttrs(el: TElement, values: readonly unknown[]): Attrs {
 					[type]: (event: KeyPress) => void handler(event),
 				};
 			}
-		} else if (attr.name === "@focus" || attr.name === "@blur") {
+		} else if (/^@(focus|blur|focusin|focusout)$/.test(attr.name)) {
 			const slot = attr.parts[0];
 			const handler = typeof slot === "number" ? values[slot] : undefined;
 			if (typeof handler === "function")
@@ -983,14 +986,25 @@ function readAttrs(el: TElement, values: readonly unknown[]): Attrs {
 					...attrs.focusing,
 					[attr.name.slice(1)]: (event: unknown) => void handler(event),
 				};
-		} else if (attr.name === "@mouseenter" || attr.name === "@mouseleave") {
+		} else if (/^@(mouse|pointer)(enter|leave)$/.test(attr.name)) {
 			const slot = attr.parts[0];
 			const handler = typeof slot === "number" ? values[slot] : undefined;
-			if (typeof handler === "function")
+			if (typeof handler === "function") {
+				// A mouse is the one pointer that comes over things here.
+				const name = attr.name.endsWith("enter") ? "mouseenter" : "mouseleave";
+				const before = attrs.mouse?.[name];
 				attrs.mouse = {
 					...attrs.mouse,
-					[attr.name.slice(1)]: (event: unknown) => void handler(event),
+					[name]: (event: MouseCrossing) => {
+						before?.(event);
+						handler({
+							...event,
+							type: attr.name.slice(1),
+							pointerType: "mouse",
+						});
+					},
 				};
+			}
 		} else if (attr.name === "@contextmenu") {
 			const slot = attr.parts[0];
 			const handler = typeof slot === "number" ? values[slot] : undefined;
@@ -1045,6 +1059,8 @@ interface Ctx {
 	/** The text style it inherits (reactive: a parent's state may change it). */
 	text: () => Style;
 	parent: StyledElement | null;
+	/** The parent's own box. */
+	around: () => Style;
 	/** The parent lays its children out as flex items: they shrink, as in CSS. */
 	flexParent: boolean;
 	/** In a `<label>` without `for`: the `id` a field there takes, for want of one. */
@@ -1080,6 +1096,7 @@ const NO_STYLE: Style = Object.freeze({});
 interface Styled {
 	el: StyledElement;
 	computed: () => Computed;
+	placed: Placed;
 }
 
 /** An element as the style table sees it, and its computed style (reactive). */
@@ -1093,6 +1110,8 @@ function styled(tag: string, attrs: Attrs, ctx: Ctx, root = false): Styled {
 		classes = memo(() => splitClasses(className()));
 	}
 	const holder: { computed: (() => Computed) | null } = { computed: null };
+	const placed = new Placed(tag);
+	collecting?.push(() => forgetPlace(placed));
 	const el: StyledElement = {
 		tag,
 		root,
@@ -1101,6 +1120,7 @@ function styled(tag: string, attrs: Attrs, ctx: Ctx, root = false): Styled {
 		state: states ? (name) => states.read(name) : undefined,
 		parent: ctx.parent,
 		previous: ctx.siblings.last,
+		place: () => placed.read(),
 		get vars() {
 			return holder.computed?.().vars;
 		},
@@ -1109,7 +1129,7 @@ function styled(tag: string, attrs: Attrs, ctx: Ctx, root = false): Styled {
 	const computed = memo(() => computeStyle(el, ctx.text()));
 	holder.computed = computed;
 	if (states) states.cursor = () => computed().cursor;
-	return { el, computed };
+	return { el, computed, placed };
 }
 
 // Computed styles are shared between elements alike (styles.ts); what is
@@ -1118,8 +1138,42 @@ function styled(tag: string, attrs: Attrs, ctx: Ctx, root = false): Styled {
 const shrinking = new WeakMap<Style, Style>();
 const mergedText = new WeakMap<Style, WeakMap<Style, Style>>();
 
+/**
+ * The box of an element with an `aspect-ratio`. The host works out the ratio's
+ * other side from a width that is a share before it knows of what, and a row
+ * then shrinks one without the other. Said as what it comes to, it does not:
+ * the item's basis in a row, and its parent's width in a block.
+ */
+function squared(box: Style, ctx: Ctx): Style {
+	const { width, height, ...rest } = box;
+	const out: Style = {
+		...(ctx.flexParent ? { flexShrink: 1 } : {}),
+		...rest,
+	};
+	const share = (size: unknown) =>
+		typeof size === "string" && size.endsWith("%");
+	const around = ctx.around();
+	const row =
+		ctx.flexParent && !String(around.flexDirection ?? "row").startsWith("col");
+	// A share of a height that nothing sets is none.
+	const unset = share(height) && around.height === undefined;
+	if (height !== undefined && !unset) out.height = height;
+	if (width === undefined) return out;
+	if (!share(width) || out.height !== undefined) out.width = width;
+	else if (
+		row &&
+		(box.flexBasis ?? "auto") === "auto" &&
+		box.flex === undefined
+	)
+		out.flexBasis = width;
+	else if (row || width !== "100%") out.width = width;
+	return out;
+}
+
 /** A view's box: its computed box, and CSS's flex-shrink in a flex container. */
 function boxOf(c: Computed, ctx: Ctx): Style {
+	if (c.box.aspectRatio !== undefined && c.box.position !== "absolute")
+		return squared(c.box, ctx);
 	if (!ctx.flexParent || c.box.flexShrink !== undefined) return c.box;
 	let box = shrinking.get(c.box);
 	if (!box) {
@@ -1165,6 +1219,7 @@ function childCtx(s: Styled, ctx: Ctx, own: Style = NO_STYLE): Ctx {
 	return {
 		text: memo(() => merged(merged(ctx.text(), own), s.computed().text)),
 		parent: s.el,
+		around: () => s.computed().box,
 		flexParent: untrack(s.computed).flex,
 		siblings: { last: null },
 		labelled: ctx.labelled,
@@ -1263,10 +1318,16 @@ function withSemantics(
 	s: Styled,
 ): NativeNode {
 	node.states = attrs.states;
+	node.placed = s.placed;
+	s.placed.node = node;
 	bindFinish(node, () => s.computed().finish);
 	if (attrs.attributes.has("id")) node.id = () => attributeOf(attrs, "id");
 	// A field says its own.
-	if (node.viewName !== "OrbitTextInput") node.focusing = attrs.focusing;
+	// A field tells its own focus and blur, with its text (`inputElement`).
+	node.focusing =
+		node.viewName === "OrbitTextInput" && attrs.focusing
+			? { ...attrs.focusing, focus: undefined, blur: undefined }
+			: attrs.focusing;
 	node.keys = attrs.keys;
 	node.mouse = attrs.mouse;
 	node.contextmenu = attrs.contextmenu;
@@ -1783,8 +1844,16 @@ function rangeElement(
 	const off = () => attributeOf(attrs, "disabled") !== null;
 	const tell = (type: "input" | "change") => {
 		const target = {
-			value: String(current()),
-			valueAsNumber: current(),
+			get value() {
+				return String(current());
+			},
+			// What a handler that refuses the move writes back.
+			set value(to: string) {
+				moved(kept(Number(to)));
+			},
+			get valueAsNumber() {
+				return current();
+			},
 			name: attributeOf(attrs, "name") ?? "",
 		};
 		call(raw.get(`@${type}`), { type, target, currentTarget: target });
@@ -2577,6 +2646,7 @@ export function mount(result: TemplateResult, options: MountOptions): Root {
 	const top: Ctx = {
 		text: () => ROOT_TEXT,
 		parent: null,
+		around: () => NO_STYLE,
 		flexParent: false,
 		siblings: { last: null },
 	};
