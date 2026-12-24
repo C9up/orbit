@@ -12,6 +12,7 @@ import { nativeModule } from "../../src/modules.js";
 interface NativeKeyboard {
 	shortcuts(written: string[]): void;
 	focus(id: string | null): void;
+	focusIn(id: string): void;
 }
 
 const native = () => nativeModule<NativeKeyboard>("OrbitKeyboard");
@@ -58,8 +59,16 @@ export function shortcut(keys: string, run: () => void): () => void {
 /**
  * Give the keyboard to the element with this `id`, as soon as it shows (it
  * may have just been added), or to none. It must be a field, or have a
- * `@click` or a `tabindex`.
+ * `@click` or a `tabindex`. A layer that closes gives back what it had.
  */
 export function focus(id: string | null): void {
 	native().focus(id);
+}
+
+/**
+ * Give the keyboard to the first thing in the element with this `id` that Tab
+ * stops on, or to the element itself when it holds none: a dialog that opens.
+ */
+export function focusIn(id: string): void {
+	native().focusIn(id);
 }

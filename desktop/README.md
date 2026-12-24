@@ -178,6 +178,13 @@ is the window's and `textOf()` what an element shows. `pnpm demo:keys` builds it
 menu with them. On a phone they work the same, but nothing says
 `onPressOutside`.
 
+When a layer that has the keyboard closes, it goes back to what had it before.
+`focusIn(id)` (`js/keyboard.ts`) gives it to the first thing in an element, a
+dialog's panel; with `aria-modal="true"` Tab stays in there.
+
+`@contextmenu` is the right button, or the menu key and Shift+F10 on what has the
+keyboard, with `clientX` and `clientY`. A field keeps its own menu.
+
 `@mouseenter` and `@mouseleave` say, in `event.moved`, whether the mouse moved or
 the element did, by a scroll: a list walked by the keyboard under a resting
 mouse ignores the latter.

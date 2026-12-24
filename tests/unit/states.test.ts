@@ -1,6 +1,6 @@
 import { html, signal } from "@c9up/aurora/core";
 import { beforeEach, describe, expect, it } from "vitest";
-import { mount, useHost, useStyles } from "../../src/index.js";
+import { type MenuPress, mount, useHost, useStyles } from "../../src/index.js";
 import { FakeHost } from "./fakeHost.js";
 
 const HOVER = { state: "hover" };
@@ -224,6 +224,60 @@ describe("cursor-*", () => {
 		host.over(0);
 		host.over(at(10), false);
 		expect(moved).toEqual([true, false]);
+	});
+});
+
+describe("@contextmenu", () => {
+	it("is heard from what was pressed up, with its place in the window", () => {
+		const heard: string[] = [];
+		const on =
+			(name: string, stops = false) =>
+			(event: MenuPress) => {
+				event.preventDefault();
+				if (stops) event.stopPropagation();
+				heard.push(`${name} ${event.clientX},${event.clientY}`);
+			};
+		const { host, at } = show(
+			html`<div @contextmenu=${on("page")}>
+				<div class="w-10" @contextmenu=${on("row")}><div class="w-20"></div></div>
+				<div class="w-30" @contextmenu=${on("own", true)}></div>
+			</div>`,
+			new DesktopHost(),
+		);
+		host.handler?.(at(20), "topContextMenu", 5, 6, "");
+		host.handler?.(at(30), "topContextMenu", 7, 8, "");
+		host.handler?.(0, "topContextMenu", 1, 1, "");
+		expect(heard).toEqual(["row 5,6", "page 5,6", "own 7,8"]);
+	});
+});
+
+describe("a size of the window less a length", () => {
+	it("is that of a fixed element, and gives way to a later one", () => {
+		const rule = (name: string, ...declarations: [string, string][]) => ({
+			class: name,
+			specificity: 10,
+			declarations,
+		});
+		useStyles({
+			version: 1,
+			properties: {},
+			inert: [],
+			rules: [
+				rule("less", ["max-width", "calc(100% - 32px)"]),
+				rule("fixed", ["position", "fixed"]),
+				rule("small", ["max-width", "100px"]),
+			],
+		});
+		const of = (className: string) => {
+			const { host } = show(
+				html`<div class=${className}></div>`,
+				new DesktopHost(),
+			);
+			return host.all("RCTView").at(-1)?.[1].props.maxWidth;
+		};
+		expect(of("less fixed")).toBe(400 - 32);
+		expect(of("less fixed small")).toBe(100);
+		expect(of("less")).toBeUndefined();
 	});
 });
 
