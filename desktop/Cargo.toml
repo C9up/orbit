@@ -21,7 +21,11 @@ orbit-host = { path = "../crates/orbit-host" }
 parley = "0.14"
 accesskit = "0.25"
 accesskit_winit = { version = "0.34", default-features = false, features = ["accesskit_unix", "tokio", "rwh_06"] }
-rusqlite = { version = "0.44", features = ["bundled"] }
+rusqlite = { version = "0.44", features = ["bundled", "column_decltype"] }
+# The Rust engines of @c9up/atlas and @c9up/chronos (engines.rs), which their
+# packages ship to Node as binaries.
+atlas-query = { git = "https://github.com/C9up/atlas", rev = "ce1c4a5af7f1b16964f19fd6747c5b839c5aca2e" }
+chronos-engine = { git = "https://github.com/C9up/chronos", rev = "9b091f6d09ebdbe90c2168913d9311b977f3e665" }
 serde_json = "1"
 sysinfo = "0.40"
 vello = "0.12"

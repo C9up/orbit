@@ -404,6 +404,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "atlas-query"
+version = "0.2.0"
+source = "git+https://github.com/C9up/atlas?rev=ce1c4a5af7f1b16964f19fd6747c5b839c5aca2e#ce1c4a5af7f1b16964f19fd6747c5b839c5aca2e"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "atomic-waker"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -690,6 +699,14 @@ dependencies = [
  "cfg-if",
  "cpufeatures",
  "rand_core",
+]
+
+[[package]]
+name = "chronos-engine"
+version = "0.1.4"
+source = "git+https://github.com/C9up/chronos?rev=9b091f6d09ebdbe90c2168913d9311b977f3e665#9b091f6d09ebdbe90c2168913d9311b977f3e665"
+dependencies = [
+ "jiff",
 ]
 
 [[package]]
@@ -1863,6 +1880,48 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "jiff"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
+dependencies = [
+ "jiff-core",
+ "jiff-static",
+ "jiff-tzdb",
+ "log",
+ "portable-atomic",
+ "portable-atomic-util",
+ "serde_core",
+]
+
+[[package]]
+name = "jiff-core"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c"
+dependencies = [
+ "log",
+]
+
+[[package]]
+name = "jiff-static"
+version = "1.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b"
+dependencies = [
+ "jiff-core",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "jiff-tzdb"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
+
+[[package]]
 name = "jni"
 version = "0.22.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2703,9 +2762,11 @@ dependencies = [
  "accesskit_winit",
  "apple-native-keyring-store",
  "arboard",
+ "atlas-query",
  "aws-lc-rs",
  "base64",
  "cc",
+ "chronos-engine",
  "cookie_store",
  "dirs",
  "futures-util",

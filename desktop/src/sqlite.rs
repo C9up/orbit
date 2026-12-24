@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use base64::prelude::{Engine, BASE64_STANDARD};
 use rusqlite::types::{Value as Cell, ValueRef};
-use rusqlite::{params_from_iter, Connection, ErrorCode, TransactionBehavior};
+use rusqlite::{params_from_iter, Connection, ErrorCode, Params, Statement, TransactionBehavior};
 use serde_json::{json, Map, Value};
 
 use crate::folders;
@@ -145,14 +145,19 @@ fn to_wal(connection: &Connection) -> Result<(), Failure> {
     }
 }
 
-fn prepare(connection: &mut Connection, migrations: Option<&Value>) -> Result<(), Failure> {
+/// What every connection of an app starts with.
+pub fn settings(connection: &Connection) -> Result<(), Failure> {
     // Another window of the app may be writing.
     connection.busy_timeout(PATIENCE).map_err(failed)?;
     // atlas's SQLITE_PROD_PRAGMAS, and the foreign keys SQLite leaves off.
     to_wal(connection)?;
     connection
         .execute_batch("PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;")
-        .map_err(failed)?;
+        .map_err(failed)
+}
+
+fn prepare(connection: &mut Connection, migrations: Option<&Value>) -> Result<(), Failure> {
+    settings(connection)?;
     let none = Vec::new();
     let migrations = migrations.and_then(Value::as_array).unwrap_or(&none);
     if migrations.is_empty() {
@@ -219,13 +224,19 @@ fn run(connection: &mut Connection, method: &str, args: &[Value]) -> Answer {
 
 /// How many rows it changed, those of its triggers left out.
 fn execute(connection: &Connection, sql: &str, params: Option<&Value>) -> Result<u64, Failure> {
-    let before = connection.total_changes();
     let mut statement = connection.prepare_cached(sql).map_err(failed)?;
-    let mut rows = statement
-        .query(params_from_iter(cells(params)?))
-        .map_err(failed)?;
-    // A statement may give rows back (RETURNING, a pragma): to its end.
-    while rows.next().map_err(failed)?.is_some() {}
+    finish(connection, &mut statement, params_from_iter(cells(params)?)).map_err(failed)
+}
+
+/// Run a statement to its end: it may give rows back (RETURNING, a pragma).
+pub fn finish(
+    connection: &Connection,
+    statement: &mut Statement<'_>,
+    params: impl Params,
+) -> rusqlite::Result<u64> {
+    let before = connection.total_changes();
+    let mut rows = statement.query(params)?;
+    while rows.next()?.is_some() {}
     // `changes` is the last writing statement's, which may be an earlier one.
     Ok(if connection.total_changes() == before {
         0
