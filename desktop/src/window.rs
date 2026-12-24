@@ -1309,6 +1309,8 @@ impl App {
             self.scene.animate(tag, prop, value);
         }
 
+        self.scene.play(self.started.elapsed().as_secs_f64());
+
         let scale = self.scale();
         let Some(gpu) = &mut self.gpu else { return };
         let config = &gpu.surface.config;
@@ -1329,7 +1331,11 @@ impl App {
             self.report.busy.push(ms_since(began) - waited);
         }
         // A held press is ticked until it is a long press.
-        let moving = gliding || animating || self.mouse_down || self.options.bench_frames > 0;
+        let moving = gliding
+            || animating
+            || self.scene.plays()
+            || self.mouse_down
+            || self.options.bench_frames > 0;
         self.last_frame = moving.then_some(began);
         let again = match &mut self.gpu {
             Some(gpu) if !moving => gpu.settle(),

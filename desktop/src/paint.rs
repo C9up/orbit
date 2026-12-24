@@ -1,11 +1,14 @@
 //! The mounted views, drawn into a vello scene.
 
 use parley::{BoundingBox, Layout, PositionedLayoutItem};
-use vello::kurbo::{Affine, BezPath, Rect, RoundedRect, Shape as _, Stroke, Vec2};
+use vello::kurbo::{
+    Affine, BezPath, Rect, RoundedRect, RoundedRectRadii, Shape as _, Stroke, Vec2,
+};
 use vello::peniko::{BlendMode, Color, Fill, ImageBrush, ImageQuality};
 use vello::{Glyph, Scene as Canvas};
 
 use crate::field::Field;
+use crate::finish::Shown;
 use crate::images::{Decoded, Props};
 use crate::menu::Menu;
 use crate::scene::{Kind, Scene, View};
@@ -31,6 +34,7 @@ const THUMB_WIDTH: f64 = 6.0;
 /// Draw the tree at `scale` device px per dp, for a surface `width` × `height` px.
 pub fn paint(scene: &mut Scene, canvas: &mut Canvas, scale: f64, width: f64, height: f64) {
     canvas.reset();
+    scene.frame += 1;
     if let Some(root) = scene.root {
         let window = Rect::new(0.0, 0.0, width, height);
         paint_view(scene, canvas, root, Affine::scale(scale), window);
@@ -96,6 +100,55 @@ fn paint_view(scene: &mut Scene, canvas: &mut Canvas, tag: i32, parent: Affine, 
     scene.views.insert(tag, view);
 }
 
+/// From a view's own space to the window's.
+fn place(view: &View, shown: &Shown, parent: Affine) -> Affine {
+    let [x, y, w, h] = view.frame.map(f64::from);
+    let (dx, dy) = view.animated.translate;
+    let [shift_x, shift_y] = shown.shift;
+    let mut at =
+        parent * Affine::translate((x + f64::from(dx + shift_x), y + f64::from(dy + shift_y)));
+    let middle = (w / 2.0, h / 2.0);
+    let scale = view.animated.scale * shown.scale;
+    if scale != 1.0 {
+        at *= Affine::scale_about(f64::from(scale), middle);
+    }
+    if shown.turn != 0.0 {
+        at *= Affine::rotate_about(f64::from(shown.turn).to_radians(), middle);
+    }
+    at
+}
+
+/// A view's corners, made smaller together when two do not fit on a side.
+fn radii_of(view: &View) -> RoundedRectRadii {
+    let [w, h] = [view.frame[2], view.frame[3]];
+    let own = view.playing.as_ref().and_then(|playing| playing.corners());
+    let [a, b, c, d] = own.unwrap_or([view.look.radius; 4]);
+    let fits = [(w, a + b), (w, d + c), (h, a + d), (h, b + c)]
+        .into_iter()
+        .filter(|(side, both)| both > side)
+        .map(|(side, both)| side / both)
+        .fold(1.0, f32::min);
+    let [a, b, c, d] = [a, b, c, d].map(|radius| f64::from(radius * fits));
+    RoundedRectRadii::new(a, b, c, d)
+}
+
+/// The corners of a box `gap` further out; a square one stays square.
+fn grown(radii: RoundedRectRadii, gap: f64) -> RoundedRectRadii {
+    let grow = |radius: f64| {
+        if radius > 0.0 {
+            (radius + gap).max(0.0)
+        } else {
+            0.0
+        }
+    };
+    RoundedRectRadii::new(
+        grow(radii.top_left),
+        grow(radii.top_right),
+        grow(radii.bottom_right),
+        grow(radii.bottom_left),
+    )
+}
+
 fn paint_taken(
     scene: &mut Scene,
     canvas: &mut Canvas,
@@ -105,26 +158,24 @@ fn paint_taken(
     parent: Affine,
     visible: Rect,
 ) {
-    let [x, y, w, h] = view.frame.map(f64::from);
+    let [_, _, w, h] = view.frame.map(f64::from);
     let animated = view.animated;
-    let opacity = animated.opacity.unwrap_or(view.look.opacity);
+    let shown = view.shown();
+    let look = shown.look;
+    let opacity = animated.opacity.unwrap_or(look.opacity);
     if !animated.visible || opacity <= 0.0 {
         return;
     }
-    let (dx, dy) = animated.translate;
-    let mut at = parent * Affine::translate((x + f64::from(dx), y + f64::from(dy)));
-    if animated.scale != 1.0 {
-        at *= Affine::scale_about(f64::from(animated.scale), (w / 2.0, h / 2.0));
-    }
+    let at = place(view, &shown, parent);
     let bounds = Rect::new(0.0, 0.0, w, h);
-    let radius = f64::from(view.look.radius).min(w.min(h) / 2.0);
-    let shape = bounds.to_rounded_rect(radius);
+    let radii = radii_of(view);
+    let shape = bounds.to_rounded_rect(radii);
     let clips = view.effects.clip || view.kind == Kind::Scroll;
     // `sr-only`: a text for screen readers, clipped to a pixel.
     if clips && w <= 1.0 && h <= 1.0 {
         return;
     }
-    let [shadow_x, shadow_y, blur, spread] = view.effects.shadow.map(f64::from);
+    let [shadow_x, shadow_y, blur, spread] = shown.shadow.map(f64::from);
     // Outside what shows, a leaf or a box that clips draws nothing; any other
     // box may hold a child that overflows it.
     let reach = blur + spread.abs() + shadow_x.abs().max(shadow_y.abs()) + 1.0;
@@ -150,11 +201,14 @@ fn paint_taken(
         );
     }
     if on_screen {
-        if !is_clear(view.effects.shadow_color) {
-            paint_shadow(canvas, view, at, shape);
+        if let Some(playing) = &mut view.playing {
+            playing.painted = scene.frame;
         }
-        if !is_clear(view.look.background) {
-            canvas.fill(Fill::NonZero, at, color(view.look.background), None, &shape);
+        if !is_clear(shown.shadow_color) {
+            paint_shadow(canvas, &shown, at, shape);
+        }
+        if !is_clear(look.background) {
+            canvas.fill(Fill::NonZero, at, color(look.background), None, &shape);
         }
         if let Some(props) = &view.image {
             // In device px, whatever scales the view.
@@ -165,15 +219,19 @@ fn paint_taken(
                 paint_image(canvas, props, &image, at, shape);
             }
         }
-        let border = f64::from(view.look.border_width);
-        if border > 0.0 && !is_clear(view.look.border_color) {
+        let edges = view.playing.as_ref().and_then(|playing| playing.edges());
+        if let Some(edges) = edges.filter(|_| !is_clear(look.border_color)) {
+            paint_edges(canvas, edges, look.border_color, at, shape);
+        }
+        let border = f64::from(look.border_width);
+        if edges.is_none() && border > 0.0 && !is_clear(look.border_color) {
             let inner = bounds.inset(-border / 2.0);
             canvas.stroke(
                 &Stroke::new(border),
                 at,
-                color(view.look.border_color),
+                color(look.border_color),
                 None,
-                &inner.to_rounded_rect((radius - border / 2.0).max(0.0)),
+                &inner.to_rounded_rect(grown(radii, -border / 2.0)),
             );
         }
         match view.kind {
@@ -243,7 +301,7 @@ fn paint_image(
     let brush = ImageBrush::new(image.data.clone()).with_quality(quality);
     let on = to_view.transform_rect_bbox(part);
     let inside = on.intersect(bounds) == on;
-    let clips = !inside || shape.radii().top_left > 0.0;
+    let clips = !inside || !shape.radii().as_single_radius().is_some_and(|r| r == 0.0);
     if clips {
         canvas.push_clip_layer(Fill::NonZero, at, &shape);
     }
@@ -253,13 +311,52 @@ fn paint_image(
     }
 }
 
+/// Borders of several widths: what is in the box and not within them.
+fn paint_edges(canvas: &mut Canvas, edges: [f32; 4], ink: u32, at: Affine, shape: RoundedRect) {
+    let [top, right, bottom, left] = edges.map(f64::from);
+    // Past the box where there is no border: two outlines in one place would
+    // leave a trace between them.
+    let from = |width: f64| if width > 0.0 { width } else { -1.0 };
+    let Rect { x0, y0, x1, y1 } = shape.rect();
+    let inner = Rect::new(
+        x0 + from(left),
+        y0 + from(top),
+        x1 - from(right),
+        y1 - from(bottom),
+    );
+    let mut ring = BezPath::new();
+    ring.extend(shape.rect().inflate(2.0, 2.0).path_elements(0.1));
+    if inner.width() > 0.0 && inner.height() > 0.0 {
+        let radii = shape.radii();
+        let less = |radius: f64, a: f64, b: f64| (radius - a.max(b)).max(0.0);
+        let inside = RoundedRectRadii::new(
+            less(radii.top_left, top, left),
+            less(radii.top_right, top, right),
+            less(radii.bottom_right, bottom, right),
+            less(radii.bottom_left, bottom, left),
+        );
+        ring.extend(inner.to_rounded_rect(inside).path_elements(0.1));
+    }
+    canvas.push_clip_layer(Fill::NonZero, at, &shape);
+    canvas.fill(Fill::EvenOdd, at, color(ink), None, &ring);
+    canvas.pop_layer();
+}
+
 /// CSS's box shadow: a blurred box, painted outside the view only, so a
 /// translucent one does not show its own.
-fn paint_shadow(canvas: &mut Canvas, view: &View, at: Affine, shape: RoundedRect) {
-    let [x, y, blur, spread] = view.effects.shadow.map(f64::from);
+fn paint_shadow(canvas: &mut Canvas, shown: &Shown, at: Affine, shape: RoundedRect) {
+    let [x, y, blur, spread] = shown.shadow.map(f64::from);
     let shadow = shape.rect().inflate(spread, spread) + Vec2::new(x, y);
-    let radius = (shape.radii().top_left + spread).max(0.0);
-    let ink = color(view.effects.shadow_color);
+    let radii = grown(shape.radii(), spread);
+    // Blurred, its corners are all alike.
+    let RoundedRectRadii {
+        top_left: a,
+        top_right: b,
+        bottom_right: c,
+        bottom_left: d,
+    } = radii;
+    let radius = a.max(b).max(c).max(d);
+    let ink = color(shown.shadow_color);
     let mut outside = BezPath::new();
     outside.extend(
         shadow
@@ -273,13 +370,7 @@ fn paint_shadow(canvas: &mut Canvas, view: &View, at: Affine, shape: RoundedRect
         // A CSS blur radius is twice the Gaussian's standard deviation.
         canvas.draw_blurred_rounded_rect(at, shadow, ink, radius, blur / 2.0);
     } else {
-        canvas.fill(
-            Fill::NonZero,
-            at,
-            ink,
-            None,
-            &shadow.to_rounded_rect(radius),
-        );
+        canvas.fill(Fill::NonZero, at, ink, None, &shadow.to_rounded_rect(radii));
     }
     canvas.pop_layer();
 }
@@ -287,13 +378,11 @@ fn paint_shadow(canvas: &mut Canvas, view: &View, at: Affine, shape: RoundedRect
 /// Around what has the keyboard: blue, with white on both sides of it so that
 /// it shows on any colour.
 fn paint_ring(canvas: &mut Canvas, view: &View, parent: Affine) {
-    let [x, y, w, h] = view.frame.map(f64::from);
-    let (dx, dy) = view.animated.translate;
-    let at = parent * Affine::translate((x + f64::from(dx), y + f64::from(dy)));
-    let around = |gap: f64| {
-        let radius = f64::from(view.look.radius).min(w.min(h) / 2.0) + gap;
-        Rect::new(-gap, -gap, w + gap, h + gap).to_rounded_rect(radius)
-    };
+    let [_, _, w, h] = view.frame.map(f64::from);
+    let at = place(view, &view.shown(), parent);
+    let radii = radii_of(view);
+    let around =
+        |gap: f64| Rect::new(-gap, -gap, w + gap, h + gap).to_rounded_rect(grown(radii, gap));
     canvas.stroke(&Stroke::new(4.0), at, Color::WHITE, None, &around(2.0));
     canvas.stroke(&Stroke::new(2.0), at, RING, None, &around(2.0));
 }

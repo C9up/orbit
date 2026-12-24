@@ -61,6 +61,7 @@ const ROLES: { [tag: string]: string } = {
 	// `<input type>`: asked by that.
 	checkbox: "checkbox",
 	radio: "radio",
+	range: "slider",
 };
 
 /** The attributes read here, besides `role`, `id` and `tabindex`. */

@@ -1,0 +1,167 @@
+import { html, signal } from "@c9up/aurora/core";
+import { describe, expect, it } from "vitest";
+import { mount, type StyleTable, useHost, useStyles } from "../../src/index.js";
+import { FakeHost } from "./fakeHost.js";
+
+class DesktopHost extends FakeHost {
+	readonly semantics = true;
+}
+
+const EASE = "cubic-bezier(0.4, 0, 0.2, 1)";
+const TRANSITION: Array<[string, string]> = [
+	["transition-property", "color,background-color,translate"],
+	["transition-timing-function", `var(--tw-ease,${EASE})`],
+	["transition-duration", "var(--tw-duration,0.15s)"],
+];
+const classes: Record<string, Array<[string, string]>> = {
+	round: [["border-radius", "8px"]],
+	flat: [
+		["border-bottom-right-radius", "0"],
+		["border-bottom-left-radius", "0"],
+	],
+	turned: [["rotate", "180deg"]],
+	small: [["scale", "95% 95%"]],
+	moving: TRANSITION,
+	slow: [["--tw-duration", "0.4s"]],
+	aside: [["translate", "calc(100% - 2px) 0"]],
+	under: [
+		["border-bottom-style", "solid"],
+		["border-bottom-width", "1px"],
+	],
+	line: [["border-width", "1px"]],
+	entering: [
+		[
+			"animation",
+			"enter var(--tw-duration,0.15s)var(--tw-ease,ease)var(--delay,0s)var(--count,1)",
+		],
+	],
+	faded: [["--tw-enter-opacity", "0"]],
+	above: [["--tw-enter-translate-y", "-8px"]],
+	turning: [["animation", "spin 1s linear infinite"]],
+	unknown: [["animation", "wobble 1s linear infinite"]],
+};
+
+function finishes(
+	template: Parameters<typeof mount>[0],
+	host: FakeHost = new DesktopHost(),
+) {
+	useStyles({
+		version: 1,
+		properties: { "--tw-enter-opacity": { initial: "1", inherits: false } },
+		inert: [],
+		rules: Object.entries(classes).map(([name, declarations]) => ({
+			class: name,
+			specificity: 10,
+			declarations,
+		})),
+	} as StyleTable);
+	useHost(host);
+	const root = mount(template, { viewport: { width: 400, height: 800 } });
+	const all = () =>
+		[...host.nodes.values()]
+			.map((node) => node.props.finish)
+			.filter((finish) => finish !== undefined);
+	return { all, root };
+}
+
+describe("finish", () => {
+	it("says the corners, the turn, the scale and the edges that are its own", () => {
+		const { all } = finishes(html`<div>
+			<div class="round flat"></div>
+			<div class="round"></div>
+			<div class="turned small"></div>
+			<div class="under"></div>
+			<div class="line"></div>
+		</div>`);
+		expect(all()).toEqual([
+			{ corners: [8, 8, 0, 0] },
+			{ turn: 180, scale: 0.95 },
+			{ edges: [0, 0, 1, 0] },
+		]);
+	});
+
+	it("says how changes play, and follows them", () => {
+		const on = signal(false);
+		const { all, root } = finishes(
+			html`<div><div class=${() => `moving slow ${on() ? "aside" : ""}`}></div></div>`,
+		);
+		const transition = { what: 5, ms: 400, delay: 0, ease: [0.4, 0, 0.2, 1] };
+		expect(all()).toEqual([{ transition, shift: [0, 0, 0, 0] }]);
+		on(true);
+		root.flush();
+		expect(all()).toEqual([{ transition, shift: [-2, 100, 0, 0] }]);
+	});
+
+	it("reads the animations the platform knows", () => {
+		const { all } = finishes(html`<div>
+			<div class="entering faded above"></div>
+			<div class="turning"></div>
+			<div class="unknown"></div>
+		</div>`);
+		expect(all()).toEqual([
+			{
+				animation: {
+					name: "enter",
+					ms: 150,
+					delay: 0,
+					ease: [0.25, 0.1, 0.25, 1],
+					count: 1,
+					opacity: 0,
+					scale: 1,
+					shift: [0, 0, -8, 0],
+				},
+			},
+			{
+				animation: {
+					name: "spin",
+					ms: 1000,
+					delay: 0,
+					ease: [0, 0, 1, 1],
+					count: 0,
+				},
+			},
+		]);
+	});
+
+	it("is not sent to a phone", () => {
+		const template = html`<div><div class="round flat moving"></div></div>`;
+		expect(finishes(template, new FakeHost()).all()).toEqual([]);
+	});
+
+	it("gives a border nothing colours the text's colour", () => {
+		const host = new DesktopHost();
+		finishes(html`<div><div class="line"></div></div>`, host);
+		const colors = [...host.nodes.values()].map((n) => n.props.borderColor);
+		expect(colors.filter((color) => color !== undefined)).toHaveLength(1);
+	});
+});
+
+describe("an empty slot", () => {
+	const shown = (
+		between: (open: () => boolean) => Parameters<typeof mount>[0],
+	) => {
+		const open = signal(false);
+		const host = new DesktopHost();
+		const { root } = finishes(between(open), host);
+		open(true);
+		root.flush();
+		return [...host.nodes.values()]
+			.map((node) => node.props.text)
+			.filter((text) => typeof text === "string" && text.trim() !== "");
+	};
+
+	it('may start as "" and become an element', () => {
+		expect(
+			shown(
+				(open) => html`<div>${() => (open() ? html`<p>in</p>` : "")}</div>`,
+			),
+		).toEqual(["in"]);
+	});
+
+	it("stays text next to text", () => {
+		const texts = shown(
+			(open) => html`<p>Hello ${() => (open() ? "Ann" : "")}</p>`,
+		);
+		expect(texts.join("")).toBe("Hello Ann");
+	});
+});
