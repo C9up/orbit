@@ -141,6 +141,8 @@ export interface Computed {
 	paint?: Paint;
 	/** Painted over its background colour. */
 	gradient?: Gradient;
+	/** `z-index`: over which of its siblings it is drawn. */
+	stack?: { z: number };
 	/** Its own corners, turn and scale, and how it moves. */
 	finish?: Finish;
 	/** `::placeholder`'s colour, for a text field. */
@@ -807,6 +809,7 @@ function apply(
 		inline?: boolean;
 		valign?: string;
 		nowrap?: boolean;
+		z?: number;
 		through?: boolean;
 		bare?: boolean;
 		/** `position: fixed`: its percentages are the window's. */
@@ -844,6 +847,9 @@ function apply(
 		case "grid-auto-columns":
 		case "grid-auto-rows":
 			set(camel(prop), tracks(v, split, len));
+			return;
+		case "z-index":
+			state.z = Math.trunc(Number(v)) || 0;
 			return;
 		case "grid-auto-flow":
 			out.gridAutoFlow = v;
@@ -1552,6 +1558,7 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 		inline: false,
 		valign: undefined as string | undefined,
 		nowrap: false,
+		z: 0,
 		through: undefined as boolean | undefined,
 		bare: false,
 		fixed: false,
@@ -1644,6 +1651,7 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 		);
 		if (gradient) computed.gradient = gradient;
 	}
+	if (state.z) computed.stack = { z: state.z };
 	if (state.through !== undefined) computed.through = state.through;
 	if (state.bare) computed.bare = true;
 	if (state.inline) computed.inline = true;

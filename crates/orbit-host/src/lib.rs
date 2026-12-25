@@ -61,6 +61,8 @@ const OP_FINISH: u8 = 13;
 const OP_RUNS: u8 = 14;
 /// As `OP_FINISH` (src/gradient.ts).
 const OP_GRADIENT: u8 = 15;
+/// As `OP_FINISH`: `{"z": 10}`, its `z-index` among its siblings.
+const OP_STACK: u8 = 16;
 
 const KIND_VIEW: u8 = 0;
 const KIND_TEXT: u8 = 1;
@@ -189,6 +191,7 @@ struct Mounted {
     semantics: Option<Value>,
     finish: Option<Value>,
     gradient: Option<Value>,
+    stack: Option<Value>,
     text: Vec<u8>,
     elements: String,
     children: Vec<i32>,
@@ -676,6 +679,7 @@ fn encode_input(props: &Map<String, Value>, layout: &taffy::Layout) -> Vec<u8> {
         "keyboard",
         "maxLength",
         "editable",
+        "takesFiles",
         "autocomplete",
         "text",
         "textVersion",
@@ -1527,6 +1531,7 @@ impl Host {
                 (OP_SEMANTICS, "semantics", &mut mounted.semantics),
                 (OP_FINISH, "finish", &mut mounted.finish),
                 (OP_GRADIENT, "gradient", &mut mounted.gradient),
+                (OP_STACK, "stack", &mut mounted.stack),
             ] {
                 let value = node.props.get(name).filter(|s| !s.is_null());
                 if value != sent.as_ref() {

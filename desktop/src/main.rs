@@ -27,6 +27,7 @@ mod memory;
 mod menu;
 mod modules;
 mod paint;
+mod pasted;
 mod picker;
 mod pointer;
 mod room;
@@ -184,6 +185,7 @@ fn main() {
         eprintln!("{error}");
         1
     });
+    pasted::forget();
     std::process::exit(code);
 }
 

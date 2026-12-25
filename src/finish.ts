@@ -240,7 +240,7 @@ export function exitOf(node: NativeNode): number {
 /** Keep what only a desktop is told of a node up to date with its style. */
 export function bindFinish(
 	node: NativeNode,
-	name: "finish" | "gradient",
+	name: "finish" | "gradient" | "stack",
 	read: () => object | undefined,
 ): void {
 	if (currentHost().semantics !== true) return;

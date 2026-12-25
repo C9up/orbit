@@ -76,6 +76,28 @@ describe("files dragged over the window", () => {
 	});
 });
 
+it("files pasted in a field are the app's, when it asks for them", () => {
+	useDroppedFiles((names) =>
+		(names as string[]).map((name) => new File([], name)),
+	);
+	const said: string[] = [];
+	const { send, host } = show(
+		html`<div><input id="takes" @paste=${(event: ClipboardEvent) => {
+			for (const item of event.clipboardData?.items ?? [])
+				said.push(`${item.kind} ${item.getAsFile()?.name}`);
+		}}><input id="not"></div>`,
+	);
+	send("takes", "topPaste", '["image.png"]');
+	expect(said).toEqual(["file image.png"]);
+	const fields = [...host.nodes.values()].filter(
+		({ viewName }) => viewName === "OrbitTextInput",
+	);
+	expect(fields.map(({ props }) => props.takesFiles)).toEqual([
+		true,
+		undefined,
+	]);
+});
+
 describe("a file of the user", () => {
 	const file = Object.assign(new File([], "a.png", { type: "image/png" }), {
 		uri: "file:///home/me/a.png",

@@ -555,7 +555,8 @@ export function useDroppedFiles(make: (described: unknown) => File[]): void {
 	filesOf = make;
 }
 
-function droppedFiles(data: string): File[] {
+/** @internal The files a host describes: dropped, or pasted. */
+export function droppedFiles(data: string): File[] {
 	try {
 		return filesOf?.(JSON.parse(data)) ?? [];
 	} catch (error) {

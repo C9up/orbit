@@ -189,6 +189,10 @@ html`<div @dragenter=${light} @dragleave=${dim} @drop=${(event) =>
 Under Wayland the system does not tell this window of a drag; there, only the
 dialogs give files.
 
+A field with a `@paste` is given the files pasted in it, a copied image as
+`image.png`, in `event.clipboardData.files`. A text goes in the field by itself,
+unheard. The image is in a temporary folder that goes when the app closes.
+
 `navigator.clipboard` has `readText()` and `writeText()`.
 
 ## Images
@@ -206,7 +210,8 @@ that leave the screen stay in a 32 MB cache, then go.
 Tab goes through the fields and through everything with a `@click`, Enter and
 Space press, the arrows, Page Up, Page Down, Home and End scroll. A blue ring
 shows where the keyboard is, once it has been used. `tabindex="-1"` skips an
-element, `disabled` turns it off, and an `aria-modal` keeps Tab inside it.
+element, `disabled` turns it off, and an `aria-modal` keeps Tab inside it. A
+`role="presentation"` with a `@click` is for the mouse alone.
 A `role="toolbar"` is one stop: the arrows, Home and End go among its controls.
 
 `@keydown` and `@keyup` hear the keys as in a browser: from what has the
@@ -225,7 +230,8 @@ focus("search"); // the element with this id, as soon as it shows
 `pnpm demo:keys` has tabs, a menu and a message box made with these.
 
 The styles follow: `hover:`, `active:`, `focus:`, `focus-visible:`,
-`focus-within:`, their `group-*` and `peer-*`, and `cursor-*`. A phone, which
+`focus-within:`, their `group-*` and `peer-*`, `cursor-*`, and `z-*`, among
+siblings. A phone, which
 says none of these states, styles as if they never held.
 
 Screen readers are told what the template says, through

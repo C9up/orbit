@@ -99,7 +99,8 @@ function semanticsOf(
 		const level = Number(read("aria-level") ?? tag.slice(1));
 		out.level = Number.isInteger(level) && level > 0 ? level : 2;
 	}
-	if (press) out.press = true;
+	// A surface for the mouse alone: the keyboard has another way.
+	if (press && role !== "presentation" && role !== "none") out.press = true;
 	if (keys) out.keys = true;
 	if (read("disabled") !== null || bool("aria-disabled")) out.disabled = true;
 	if (bool("aria-hidden")) out.hidden = true;

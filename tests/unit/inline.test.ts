@@ -215,4 +215,49 @@ describe("an element inside a text, on a desktop", () => {
 		expect(said).toContainEqual({ role: "toolbar", vertical: true });
 		expect(said).toContainEqual({ role: "toolbar" });
 	});
+
+	it("wraps in a flex row that lacks room", () => {
+		useStyles(
+			table({
+				class: "flex",
+				specificity: 10,
+				declarations: [["display", "flex"]],
+			}),
+		);
+		const { host } = show(html`<div class="flex"><i></i>some words</div>`);
+		const [words] = host.all("RCTText").slice(-1);
+		expect(host.text(words?.[0] ?? 0)).toBe("some words");
+		expect(words?.[1].props.flexShrink).toBe(1);
+	});
+
+	it("leaves what a `display: contents` holds to the box around it", () => {
+		const press = () => {};
+		const { host } = show(
+			html`<main><div class="contents"><h1>a</h1><p>b</p></div><div class="contents" @click=${press}><p>c</p></div></main>`,
+		);
+		const names = (tag: number) =>
+			host.nodes
+				.get(tag)
+				?.children.map((child) => host.nodes.get(child)?.viewName);
+		const main = host
+			.all("RCTView")
+			.find(([, node]) => node.children.length === 3);
+		expect(names(main?.[0] ?? 0)).toEqual(["RCTText", "RCTText", "RCTView"]);
+	});
+
+	it("tells a desktop alone its z-index", () => {
+		useStyles(
+			table({
+				class: "z-10",
+				specificity: 10,
+				declarations: [["z-index", "10"]],
+			}),
+		);
+		const stacks = (host: FakeHost) => {
+			show(html`<div><div class="z-10"></div></div>`, host as DesktopHost);
+			return [...host.nodes.values()].map(({ props }) => props.stack);
+		};
+		expect(stacks(new DesktopHost())).toContainEqual({ z: 10 });
+		expect(stacks(new FakeHost()).some(Boolean)).toBe(false);
+	});
 });

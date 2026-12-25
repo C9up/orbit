@@ -282,3 +282,30 @@ fn the_right_button_keeps_the_selection_it_is_on() {
     assert_eq!(focus, 11);
     assert_eq!(anchor, if cfg!(target_os = "macos") { 6 } else { 11 });
 }
+
+#[test]
+fn files_are_pasted_only_where_the_app_takes_them() {
+    /// Holds a file, and its path as a text.
+    struct Files(u32);
+    impl Clipboard for Files {
+        fn read(&mut self) -> Option<String> {
+            Some("/a.png".to_owned())
+        }
+        fn write(&mut self, _: String) {}
+        fn files(&mut self) -> bool {
+            self.0 += 1;
+            true
+        }
+    }
+    let mut files = Files(0);
+    let mut field = Field::default();
+    field.run(Command::Paste, &mut files);
+    assert_eq!((field.value().as_str(), files.0), ("/a.png", 0));
+    field.apply(&serde_json::json!({ "text": "", "textVersion": 1, "takesFiles": true }));
+    field.run(Command::Paste, &mut files);
+    assert_eq!((field.value().as_str(), files.0), ("", 1));
+    let off = serde_json::json!({ "textVersion": 1, "takesFiles": true, "editable": false });
+    field.apply(&off);
+    field.run(Command::Paste, &mut files);
+    assert_eq!((field.value().as_str(), files.0), ("", 1));
+}

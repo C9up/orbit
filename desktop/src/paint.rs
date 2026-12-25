@@ -263,7 +263,7 @@ fn paint_taken(
             canvas.push_clip_layer(Fill::NonZero, at, &shape);
         }
         let inside = at * Affine::translate((0.0, -f64::from(view.scroll)));
-        for child in &view.children {
+        for child in scene.stacked(view).iter() {
             paint_view(scene, canvas, *child, inside, visible);
         }
         if view.kind == Kind::Scroll {
