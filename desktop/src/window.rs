@@ -22,7 +22,7 @@ use winit::event::{
 };
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::{CursorIcon, Window, WindowId};
+use winit::window::{CursorIcon, Window, WindowAttributes, WindowId};
 
 use crate::access;
 use crate::field::{Clipboard, Command, Pressed};
@@ -571,6 +571,42 @@ struct Look<'a> {
     resizable: bool,
 }
 
+/// The app's, built in (`ORBIT_APP_ICON`, see build.rs).
+#[cfg(orbit_icon)]
+fn icon() -> Option<winit::window::Icon> {
+    let png = image::load_from_memory(include_bytes!(env!("ORBIT_APP_ICON"))).ok()?;
+    let png = png.into_rgba8();
+    let (width, height) = png.dimensions();
+    winit::window::Icon::from_rgba(png.into_raw(), width, height).ok()
+}
+
+#[cfg(not(orbit_icon))]
+const fn icon() -> Option<winit::window::Icon> {
+    None
+}
+
+/// Tell the system which app a window is of: it finds its icon by that.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn named(attributes: WindowAttributes) -> WindowAttributes {
+    let Some(id) = crate::folders::id() else {
+        return attributes;
+    };
+    // The same call for X11 and for Wayland.
+    let attributes = winit::platform::x11::WindowAttributesExtX11::with_name(attributes, id, id);
+    winit::platform::wayland::WindowAttributesExtWayland::with_name(attributes, id, id)
+}
+
+/// The taskbar's icon, which is not the title bar's.
+#[cfg(windows)]
+fn named(attributes: WindowAttributes) -> WindowAttributes {
+    winit::platform::windows::WindowAttributesExtWindows::with_taskbar_icon(attributes, icon())
+}
+
+#[cfg(target_os = "macos")]
+const fn named(attributes: WindowAttributes) -> WindowAttributes {
+    attributes
+}
+
 /// Open a window. `gpu`: what draws the others, or gets what draws this one.
 /// Returns the GPU's name too.
 fn open(
@@ -582,10 +618,11 @@ fn open(
     let attributes = Window::default_attributes()
         .with_title(look.title)
         .with_resizable(look.resizable)
+        .with_window_icon(icon())
         // Shown once a screen reader can see it.
         .with_visible(false)
         .with_inner_size(LogicalSize::new(look.size.0, look.size.1));
-    let window = event_loop.create_window(attributes);
+    let window = event_loop.create_window(named(attributes));
     let window = Arc::new(window.map_err(|e| e.to_string())?);
     let access = Access(look.id);
     let access =
@@ -2120,6 +2157,9 @@ impl App {
         for menu in self.win.menu.iter().flat_map(Menu::open_ones) {
             paint::paint_menu(menu, &mut self.canvas, from);
         }
+        // Windows may lose what is shown before the window is on screen, and a
+        // still app would draw nothing more: it is shown twice.
+        let first = screen.blank;
         let waited = match gpu.present(screen, &self.canvas) {
             Ok(waited) => waited,
             Err(failure) => return self.fail(event_loop, failure),
@@ -2149,7 +2189,7 @@ impl App {
             _ => Ok(false),
         };
         match again {
-            Ok(again) if moving || again => self.redraw(),
+            Ok(again) if moving || again || first => self.redraw(),
             Ok(_) => {}
             Err(failure) => return self.fail(event_loop, failure),
         }

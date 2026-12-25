@@ -79,6 +79,7 @@ x11rb = "0.13"
 accesskit_consumer = "0.39"
 
 [build-dependencies]
+winresource = { version = "0.1", default-features = false }
 cc = "1"
 
 [profile.release]

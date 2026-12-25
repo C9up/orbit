@@ -57,6 +57,11 @@ const APP: Option<&[u8]> = None;
 /// The built-in app's id, which names its folders (folders.rs).
 const APP_ID: Option<&str> = option_env!("ORBIT_APP_ID");
 
+/// The built-in app's name and the size of its window.
+const APP_NAME: Option<&str> = option_env!("ORBIT_APP_NAME");
+const APP_WIDTH: Option<&str> = option_env!("ORBIT_APP_WIDTH");
+const APP_HEIGHT: Option<&str> = option_env!("ORBIT_APP_HEIGHT");
+
 const USAGE: &str = "usage: orbit-desktop [app.hbc] [--id=com.example.app] [--assets=DIR] [--title=T] [--width=420] [--height=760] [--bench=600] [--uncapped]";
 
 struct Args {
@@ -69,14 +74,15 @@ struct Args {
 }
 
 fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
+    let size = |built: Option<&str>, usual| built.and_then(|s| s.parse().ok()).unwrap_or(usual);
     let mut parsed = Args {
         app: None,
         id: None,
         assets: None,
         window: window::Options {
-            title: "orbit".to_owned(),
-            width: 420.0,
-            height: 760.0,
+            title: APP_NAME.unwrap_or("orbit").to_owned(),
+            width: size(APP_WIDTH, 420.0),
+            height: size(APP_HEIGHT, 760.0),
             bench_frames: 0,
             uncapped: false,
         },
