@@ -5,6 +5,7 @@ use std::sync::OnceLock;
 
 use serde_json::{json, Value};
 
+use crate::links;
 use crate::menubar::Bar;
 use crate::modules::{Emit, Module};
 use crate::window::{post, Post};
@@ -23,6 +24,8 @@ pub struct Asked {
     /// The size it cannot go under; 0 is none.
     pub least: (f64, f64),
     pub resizable: bool,
+    /// The name its place is kept under, if it is.
+    pub remember: Option<String>,
 }
 
 impl Windows {
@@ -54,7 +57,9 @@ pub fn chosen(id: i64) {
 
 impl Module for Windows {
     fn methods(&self) -> &'static [&'static str] {
-        &["open", "close", "focus", "title", "menuBar", "least"]
+        &[
+            "open", "close", "focus", "title", "menuBar", "least", "browse",
+        ]
     }
 
     fn call(&self, method: usize, args: &[Value]) -> Result<Value, String> {
@@ -64,6 +69,11 @@ impl Module for Windows {
             // Read twice: here for what is wrong with it, and by the window.
             Bar::read(first, &locale)?;
             post(Post::MenuBar(first.clone()));
+            return Ok(Value::Null);
+        }
+        if method == 6 {
+            let url = links::read(first.as_str().unwrap_or(""))?;
+            links::open(&url).map_err(|why| format!("{url}: {why}"))?;
             return Ok(Value::Null);
         }
         let id = first.as_i64().and_then(|id| i32::try_from(id).ok());
@@ -81,6 +91,10 @@ impl Module for Windows {
                 height: more["height"].as_f64().unwrap_or(420.0),
                 least: least(),
                 resizable: more["resizable"].as_bool().unwrap_or(true),
+                remember: more["remember"]
+                    .as_str()
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned),
             }),
             1 => Post::Close(id),
             2 => Post::Raise(id),

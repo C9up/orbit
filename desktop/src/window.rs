@@ -38,6 +38,7 @@ use crate::modules::{Answer, Failure, Settle};
 use crate::paint;
 use crate::pasted;
 use crate::picker::{self, Dialog};
+use crate::place::{self, Monitor, Place};
 use crate::pointer;
 use crate::room::{Outcome, Room};
 use crate::scene::{Kind, Reader, Scene, Sight};
@@ -230,6 +231,8 @@ pub struct Options {
     pub title: String,
     pub width: f64,
     pub height: f64,
+    /// Where the user left it.
+    pub place: Option<Place>,
     /// Scroll for this many frames, then close and report (0: a normal run).
     pub bench_frames: usize,
     /// Present without waiting for the screen.
@@ -395,6 +398,9 @@ struct Win {
     title: String,
     /// None until it is open.
     screen: Option<Screen>,
+    /// Where it is, and the name that is kept under, if it is.
+    place: Option<Place>,
+    remember: Option<String>,
     /// What the scene keeps of it while it looks at another.
     sight: Sight,
     cursor: (f32, f32),
@@ -437,6 +443,8 @@ impl Win {
             id,
             title,
             screen: None,
+            place: None,
+            remember: None,
             sight: Sight::of(id),
             cursor: AWAY,
             mouse_down: false,
@@ -460,6 +468,38 @@ impl Win {
             icon: CursorIcon::Default,
             ime: false,
             ime_area: [0.0; 4],
+        }
+    }
+
+    /// It was moved, or its size changed.
+    fn note_place(&mut self) {
+        let Some(screen) = &self.screen else {
+            return;
+        };
+        let window = &screen.window;
+        let size = window.inner_size();
+        // Out of sight, Windows puts it far away.
+        if window.is_minimized() == Some(true) || size.width == 0 || size.height == 0 {
+            return;
+        }
+        let maximized = window.is_maximized();
+        match &mut self.place {
+            // Its size once it is not is still the one before.
+            Some(place) if maximized => place.maximized = true,
+            place => {
+                let at = window.outer_position().ok();
+                *place = Some(Place {
+                    at: at.map(|at| (at.x, at.y)),
+                    size: size.to_logical::<f64>(window.scale_factor()).into(),
+                    maximized,
+                });
+            }
+        }
+    }
+
+    fn keep_place(&self) {
+        if let (Some(name), Some(place)) = (&self.remember, &self.place) {
+            place::set(name, place);
         }
     }
 
@@ -590,7 +630,13 @@ pub fn run(options: Options) -> Result<Report, String> {
         report: Report::default(),
         failure: None,
     };
+    if app.options.bench_frames == 0 {
+        app.win.remember = Some(place::MAIN.to_owned());
+    }
     event_loop.run_app(&mut app).map_err(|e| e.to_string())?;
+    for win in app.others.iter().chain([&app.win]) {
+        win.keep_place();
+    }
     match app.failure {
         Some(failure) => Err(failure),
         None => Ok(app.report),
@@ -605,6 +651,7 @@ struct Look<'a> {
     /// It cannot go under it; 0 is none.
     least: (f64, f64),
     resizable: bool,
+    place: Option<Place>,
 }
 
 /// The app's, built in (`ORBIT_APP_ICON`, see build.rs).
@@ -636,6 +683,28 @@ const fn named(attributes: WindowAttributes) -> WindowAttributes {
     attributes
 }
 
+fn monitors(event_loop: &ActiveEventLoop) -> Vec<Monitor> {
+    let first = event_loop.primary_monitor();
+    let all = event_loop.available_monitors();
+    let all = first
+        .clone()
+        .into_iter()
+        .chain(all.filter(|one| first.as_ref() != Some(one)));
+    all.map(|one| Monitor {
+        at: one.position().into(),
+        size: one.size().into(),
+        scale: one.scale_factor(),
+    })
+    .collect()
+}
+
+fn placed(attributes: WindowAttributes, place: Place) -> WindowAttributes {
+    match place.at {
+        Some((x, y)) => attributes.with_position(PhysicalPosition::new(x, y)),
+        None => attributes,
+    }
+}
+
 /// Make a window, with what tells a screen reader of it. Nothing draws in it.
 fn make(event_loop: &ActiveEventLoop, look: &Look) -> Result<Boot, String> {
     let attributes = Window::default_attributes()
@@ -646,12 +715,20 @@ fn make(event_loop: &ActiveEventLoop, look: &Look) -> Result<Boot, String> {
         .with_visible(false)
         .with_inner_size(LogicalSize::new(look.size.0, look.size.1))
         .with_min_inner_size(LogicalSize::new(look.least.0, look.least.1));
+    let attributes = match look.place {
+        Some(place) => placed(attributes, place),
+        None => attributes,
+    };
     let window = event_loop.create_window(named(attributes));
     let window = Arc::new(window.map_err(|e| e.to_string())?);
     let access = Access(look.id);
     let access =
         accesskit_winit::Adapter::with_direct_handlers(event_loop, &window, access, access, access);
     window.set_visible(true);
+    // Once shown: X11 heeds it from then on.
+    if look.place.is_some_and(|place| place.maximized) {
+        window.set_maximized(true);
+    }
     Ok(Boot {
         window,
         access,
@@ -1000,12 +1077,22 @@ impl App {
     }
 
     fn open_other(&mut self, event_loop: &ActiveEventLoop, asked: Asked) {
+        let kept = asked.remember.as_deref().and_then(place::of);
+        let place = kept.map(|kept| {
+            let mut kept = kept.on(&monitors(event_loop));
+            if !asked.resizable {
+                kept.size = (asked.width, asked.height);
+                kept.maximized = false;
+            }
+            kept
+        });
         let look = Look {
             id: asked.id,
             title: &asked.title,
-            size: (asked.width, asked.height),
+            size: place.map_or((asked.width, asked.height), |place| place.size),
             least: asked.least,
             resizable: asked.resizable,
+            place,
         };
         let Some(gpu) = &mut self.gpu else {
             return;
@@ -1015,6 +1102,8 @@ impl App {
             Ok((screen, _)) => {
                 let mut win = Win::new(asked.id, asked.title);
                 win.screen = Some(screen);
+                win.place = place;
+                win.remember = asked.remember;
                 self.others.push(win);
                 self.fresh = cfg!(windows).then(Instant::now);
                 // The window manager had the last word on the size.
@@ -1264,6 +1353,7 @@ impl App {
         event_loop.set_control_flow(ControlFlow::Wait);
         self.fresh = cfg!(windows).then(Instant::now);
         // The window manager had the last word on the size.
+        self.win.note_place();
         self.resized(size);
         self.redraw();
         for event in heard {
@@ -2309,6 +2399,9 @@ impl App {
                 Post::Close(id) => {
                     let mut all = self.others.iter().chain([&self.win]);
                     let win = all.find(|win| win.id == id && id != 0);
+                    if let Some(win) = win {
+                        win.keep_place();
+                    }
                     if let Some(screen) = win.and_then(|win| win.screen.as_ref()) {
                         screen.window.set_visible(false);
                         self.closing.push(id);
@@ -2523,12 +2616,17 @@ impl ApplicationHandler<()> for App {
         if self.gpu.is_some() || self.boot.is_some() {
             return;
         }
+        let place = self.options.place.map(|at| at.on(&monitors(event_loop)));
+        self.win.place = place;
         let look = Look {
             id: 0,
             title: &self.options.title,
-            size: (self.options.width, self.options.height),
+            size: place.map_or((self.options.width, self.options.height), |place| {
+                place.size
+            }),
             least: (0.0, 0.0),
             resizable: true,
+            place,
         };
         match make(event_loop, &look) {
             Ok(mut boot) => {
@@ -2578,7 +2676,11 @@ impl ApplicationHandler<()> for App {
         match event {
             WindowEvent::CloseRequested => self.asked_to_close(event_loop),
             WindowEvent::RedrawRequested => self.frame(event_loop),
-            WindowEvent::Resized(size) => self.resized(size),
+            WindowEvent::Resized(size) => {
+                self.win.note_place();
+                self.resized(size);
+            }
+            WindowEvent::Moved(_) => self.win.note_place(),
             WindowEvent::ScaleFactorChanged { .. } => {
                 if let Some(size) = self.win.screen.as_ref().map(|s| s.window.inner_size()) {
                     self.resized(size);
@@ -2728,6 +2830,10 @@ impl ApplicationHandler<()> for App {
             WindowEvent::Focused(active) => {
                 self.win.active = active;
                 self.alt = false;
+                // The session may end without a word.
+                if !active {
+                    self.win.keep_place();
+                }
                 if active {
                     self.keyboard = self.win.id;
                     if let Some(root) = self.scene.root {

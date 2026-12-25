@@ -52,6 +52,7 @@ scroll, gestures, animations   <----  mount operations, motion values
 - `src/paint.rs`: views to vello. `src/text.rs`: measure and layout.
 - `src/field.rs`: the text fields: editing, selection, clipboard, undo, IME.
 - `src/spell.rs`: the spelling of the fields, `src/spell/` with what each system has.
+- `src/place.rs`, `src/instance.rs`: where windows were left, one app at a time.
 - `src/selection.rs`: the texts selected outside the fields.
 - `src/menu.rs`: the menu of a field, or of the selected texts, under the right button, the menu key or
   Shift+F10, in the system's language (English, French, German, Spanish,
@@ -218,6 +219,7 @@ const settings = openWindow(() => html`${Settings({})}`, {
 	height: 360,
 	minWidth: 320,
 	minHeight: 240,
+	remember: "settings", // opens where the user left it
 	onClose: () => saved(), // false keeps it open
 });
 settings.setTitle("Settings, changed");
@@ -232,6 +234,18 @@ All windows run in the same JS and share its signals. `sm:`, `vw` and
 dialogs and menus, opens in the one the user is in. An `id` is one among them
 all: `focus(id)` looks in every window. Closing the app's own window ends the app.
 They are drawn by one renderer, on one GPU.
+
+An app with an id opens its own window where the user left it, in the size they
+gave it, maximized if it was; another window does with a name to `remember` it
+by. Wayland tells no app where its windows are: there, only the size is kept.
+
+A packaged app runs once: launched again, it brings its window to the front, so
+that two never write to the same files.
+
+A pressed `<a href>` to `http:`, `https:`, `mailto:` or `tel:` opens in the
+user's browser or mail program, as `openUrl(url)` (`js/links.ts`) does. Any other
+is refused and reported. With `@c9up/orbit/pages`, links are the pages' own: give
+it `open: openUrl` for those that leave the server.
 
 ## The menu bar
 

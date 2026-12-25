@@ -338,4 +338,27 @@ describe("links", () => {
 		expect(texts(host)).toContain("Read the terms first.");
 		expect(() => press(host, "the terms")).toThrow(/nothing pressable/);
 	});
+
+	it("goes where a platform opens them, unless the app's pages took them", async () => {
+		const { orbit, host } = await load();
+		const opened: string[] = [];
+		const template = await import("../../src/template.js");
+		template.setUsualLinkHandler((href) => opened.push(href));
+		orbit.mount(html`<nav><a href="https://c9up.com">Site</a></nav>`, {
+			viewport,
+		});
+		press(host, "Site");
+		expect(opened).toEqual(["https://c9up.com"]);
+	});
+
+	it("leaves links to the app's pages, whichever comes first", async () => {
+		const { orbit, host } = await load();
+		const followed: string[] = [];
+		const template = await import("../../src/template.js");
+		template.setLinkHandler((href) => followed.push(`pages ${href}`));
+		template.setUsualLinkHandler((href) => followed.push(`usual ${href}`));
+		orbit.mount(html`<nav><a href="/a">Site</a></nav>`, { viewport });
+		press(host, "Site");
+		expect(followed).toEqual(["pages /a"]);
+	});
 });

@@ -21,6 +21,7 @@ use reqwest::{redirect, Client, Response, Url};
 use serde_json::{json, Value};
 
 use crate::folders;
+use crate::links;
 use crate::modules::{no_method, Answer, Emit, Failure, Module, Settle};
 use crate::web::reason;
 use crate::window::{post, Post};
@@ -390,7 +391,7 @@ fn run(method: &str, found: &Mutex<Option<Release>>, emit: &dyn Fn(&str, Value))
     let release = release.ok_or_else(|| failed("no newer version was found"))?;
     let url = app.at(&release.file)?;
     match method {
-        "open" => browse(&url).map(|()| Value::Null).map_err(failed),
+        "open" => links::open(&url).map(|()| Value::Null).map_err(failed),
         "download" if !place.installs() => Err(Failure::new(
             "E_ORBIT_UPDATES_MANUAL",
             "this copy of the app cannot replace itself",
@@ -423,20 +424,6 @@ fn run(method: &str, found: &Mutex<Option<Release>>, emit: &dyn Fn(&str, Value))
         }
         _ => Err(no_method()),
     }
-}
-
-/// Open the download in the user's browser.
-fn browse(url: &Url) -> io::Result<()> {
-    let program = if cfg!(windows) {
-        "explorer"
-    } else if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    let mut opened = Command::new(program).arg(url.as_str()).spawn()?;
-    std::thread::spawn(move || opened.wait());
-    Ok(())
 }
 
 /// The app has closed: put what it downloaded in its place, and open it again

@@ -21,8 +21,10 @@ mod finish;
 mod folders;
 mod gradient;
 mod images;
+mod instance;
 mod js;
 mod keyboard;
+mod links;
 #[cfg(target_os = "macos")]
 mod macmenu;
 mod memory;
@@ -32,6 +34,7 @@ mod modules;
 mod paint;
 mod pasted;
 mod picker;
+mod place;
 mod pointer;
 mod room;
 mod scene;
@@ -73,6 +76,8 @@ struct Args {
     id: Option<String>,
     /// Where the app's assets are, instead of in the executable.
     assets: Option<PathBuf>,
+    /// A size is asked for: not the one the user left.
+    sized: bool,
     window: window::Options,
 }
 
@@ -82,10 +87,12 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
         app: None,
         id: None,
         assets: None,
+        sized: false,
         window: window::Options {
             title: APP_NAME.unwrap_or("orbit").to_owned(),
             width: size(APP_WIDTH, 420.0),
             height: size(APP_HEIGHT, 760.0),
+            place: None,
             bench_frames: 0,
             uncapped: false,
         },
@@ -98,8 +105,15 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
             "--id" if folders::is_id(value) => parsed.id = Some(value.to_owned()),
             "--assets" if !value.is_empty() => parsed.assets = Some(value.into()),
             "--title" => window.title = value.to_owned(),
-            "--width" => window.width = value.parse().map_err(|_| bad())?,
-            "--height" => window.height = value.parse().map_err(|_| bad())?,
+            "--width" | "--height" => {
+                let side = value.parse().map_err(|_| bad())?;
+                if name == "--width" {
+                    window.width = side;
+                } else {
+                    window.height = side;
+                }
+                parsed.sized = true;
+            }
             "--bench" => window.bench_frames = value.parse().map_err(|_| bad())?,
             "--uncapped" => window.uncapped = true,
             _ if !arg.starts_with('-') && parsed.app.is_none() => parsed.app = Some(arg),
@@ -110,11 +124,22 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
 }
 
 fn run(started: Instant) -> Result<i32, String> {
-    let args = parse(std::env::args().skip(1))?;
+    let mut args = parse(std::env::args().skip(1))?;
     // Another app's bytecode does not get the built-in one's folders.
     let own = APP_ID.filter(|_| args.app.is_none()).map(str::to_owned);
     if let Some(id) = args.id.clone().or(own) {
         folders::set_id(id);
+    }
+    // The bench measures the same window each time, next to another app.
+    let benching = args.window.bench_frames > 0;
+    if APP.is_some() && args.app.is_none() && !benching && !instance::enter() {
+        return Ok(0);
+    }
+    if !benching && !args.sized {
+        args.window.place = place::of(place::MAIN);
+    }
+    if let Some(place) = args.window.place {
+        (args.window.width, args.window.height) = place.size;
     }
     if let Some(folder) = args.assets.clone() {
         assets::set_folder(folder);
@@ -128,8 +153,9 @@ fn run(started: Instant) -> Result<i32, String> {
         (None, Some(app)) => js::start(app, width, height)?,
         (None, None) => return Err(USAGE.to_owned()),
     }
-    let benching = args.window.bench_frames > 0;
-    let report = window::run(args.window).map_err(|e| format!("the window failed: {e}"))?;
+    let report = window::run(args.window);
+    instance::leaving();
+    let report = report.map_err(|e| format!("the window failed: {e}"))?;
     // What the app asked to keep is kept, even asked right before closing.
     worker::finish(Duration::from_secs(5));
     if benching && report.code == 0 {
@@ -200,6 +226,8 @@ fn main() {
         1
     });
     pasted::forget();
+    // An update opens the app again.
+    instance::left();
     updates::install();
     std::process::exit(code);
 }
