@@ -144,6 +144,8 @@ export interface Computed {
 	cursor?: string;
 	/** `pointer-events`: true for `none`, false for one that says otherwise. */
 	through?: boolean;
+	/** `user-select`: false for `none`, true for one that asks for it. */
+	select?: boolean;
 	/** `appearance: none`. */
 	bare?: boolean;
 	/** `inline-flex`, `inline-block`: on a line, as wide as what it holds. */
@@ -1038,6 +1040,7 @@ function apply(
 		nowrap?: boolean;
 		z?: number;
 		through?: boolean;
+		select?: boolean;
 		bare?: boolean;
 		/** `position: fixed`: its percentages are the window's. */
 		fixed?: boolean;
@@ -1307,6 +1310,10 @@ function apply(
 			return;
 		case "pointer-events":
 			state.through = v === "inherit" ? undefined : v === "none";
+			return;
+		case "user-select":
+			state.select =
+				v === "none" ? false : /^(text|all|contain)$/.test(v) || undefined;
 			return;
 		case "fill":
 		case "stroke": {
@@ -1808,6 +1815,7 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 		nowrap: false,
 		z: 0,
 		through: undefined as boolean | undefined,
+		select: undefined as boolean | undefined,
 		bare: false,
 		fixed: false,
 		mixed: undefined as Map<string, string> | undefined,
@@ -1903,6 +1911,7 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 	else box.backgroundGradient = gradient;
 	if (state.z) computed.stack = { z: state.z };
 	if (state.through !== undefined) computed.through = state.through;
+	if (state.select !== undefined) computed.select = state.select;
 	if (state.bare) computed.bare = true;
 	if (state.inline) computed.inline = true;
 	if (state.valign !== undefined) computed.valign = state.valign;

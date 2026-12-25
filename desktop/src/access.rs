@@ -29,6 +29,10 @@ pub struct Says {
     /// `pointer-events: none`: the mouse goes through it, and through what it
     /// holds but for what says false.
     pub through: Option<bool>,
+    /// `user-select`: whether the mouse selects the texts it holds.
+    pub select: Option<bool>,
+    /// The right button opens a menu of the app's.
+    pub menu: bool,
     /// Floats above the app (`overlay()`).
     pub layer: bool,
     pub modal: bool,
@@ -55,6 +59,38 @@ impl Says {
         self.role == "toolbar"
     }
 
+    /// Something to act on, whose words are not to be selected.
+    pub fn control(&self) -> bool {
+        matches!(
+            self.role.as_str(),
+            "button"
+                | "checkbox"
+                | "combobox"
+                | "listbox"
+                | "menu"
+                | "menubar"
+                | "menuitem"
+                | "menuitemcheckbox"
+                | "menuitemradio"
+                | "option"
+                | "radio"
+                | "separator"
+                | "slider"
+                | "switch"
+                | "tab"
+                | "toolbar"
+                | "treeitem"
+        )
+    }
+
+    /// A table's.
+    pub fn cell(&self) -> bool {
+        matches!(
+            self.role.as_str(),
+            "cell" | "gridcell" | "columnheader" | "rowheader"
+        )
+    }
+
     pub fn read(said: &Value) -> Says {
         let text = |key: &str| said[key].as_str().unwrap_or("").to_owned();
         let flag = |key: &str| said[key].as_bool().unwrap_or(false);
@@ -67,6 +103,8 @@ impl Says {
             disabled: flag("disabled"),
             hidden: flag("hidden"),
             through: said["through"].as_bool(),
+            select: said["select"].as_bool(),
+            menu: flag("menu"),
             layer: flag("layer"),
             modal: flag("modal"),
             tabindex: said["tabindex"].as_i64(),

@@ -225,6 +225,15 @@ impl Gestures {
         (owners, in_scroll)
     }
 
+    /// The gestures heard at `hit`, by it or the nodes above it, each kind by
+    /// its own owner: their flags, 0 for none.
+    pub fn asked_at(&self, hit: i32) -> u8 {
+        let (owners, _) = self.owners_of(hit);
+        owners.tap.map_or(0, |(_, taps)| taps)
+            | if owners.pan.is_some() { PAN } else { 0 }
+            | if owners.swipe.is_some() { SWIPE } else { 0 }
+    }
+
     // ---- recognition
 
     /// A touch (dp, the root's coordinates). `hit` is the deepest view under a

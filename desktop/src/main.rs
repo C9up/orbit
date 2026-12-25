@@ -33,6 +33,7 @@ mod pointer;
 mod room;
 mod scene;
 mod secure_store;
+mod selection;
 mod sqlite;
 mod text;
 mod vault;
