@@ -4,9 +4,12 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { build } from "esbuild";
 
-/** `options`: esbuild's. Returns the bytecode's path, beside `outfile`. */
-export async function bytecode(options) {
-	await build({
+/**
+ * `options`: esbuild's, and `onBundled`, told what it made before it is
+ * compiled. Returns the bytecode's path, beside `outfile`.
+ */
+export async function bytecode({ onBundled, ...options }) {
+	const bundled = await build({
 		bundle: true,
 		platform: "browser",
 		format: "iife",
@@ -38,6 +41,7 @@ export async function bytecode(options) {
 			...options.alias,
 		},
 	});
+	onBundled?.(bundled);
 	const compiler = dirname(
 		createRequire(import.meta.url).resolve("hermes-compiler/package.json"),
 	);

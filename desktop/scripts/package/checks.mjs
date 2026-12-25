@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { config } from "./config.mjs";
+import { FEATURES, missing } from "./features.mjs";
 import { icns, ico, read, resize, sizes, write } from "./icons.mjs";
 import { control, entry, glibc, kinds } from "./linux.mjs";
 import { bundle, plist } from "./mac.mjs";
@@ -88,8 +89,11 @@ test("desktop.json is checked", () => {
 	assert.equal(app.entry, join(folder, "a.ts"));
 	assert.equal(app.description, said.name);
 	assert.deepEqual(app.files, []);
-	assert.deepEqual(checked({ files: APP.files }).files, APP.files);
+	assert.deepEqual(app.features, []);
+	const opens = { features: ["picker"], files: APP.files };
+	assert.deepEqual(checked(opens).files, APP.files);
 	const kind = (more) => ({ files: [{ ...APP.files[0], ...more }] });
+	const updates = { features: ["updates"], updatesKey: KEY };
 	assert.equal(checked({ name: "海" }).slug, "com.example.sea");
 	for (const [wrong, why] of [
 		[{ id: "../elsewhere" }, /id/],
@@ -109,10 +113,36 @@ test("desktop.json is checked", () => {
 		[{ entry: undefined }, /missing/],
 		[{ background: "white" }, /background/],
 		[{ updates: "https://example.com" }, /together/],
-		[{ updates: "http://example.com", updatesKey: KEY }, /https/],
-		[{ updates: "https://example.com", updatesKey: "key" }, /updatesKey/],
+		[{ ...updates, updates: "http://example.com" }, /https/],
+		[{ ...updates, updates: "https://example.com", updatesKey: "key" }, /updatesKey/],
+		[{ updates: "https://example.com", updatesKey: KEY }, /needs “updates”/],
+		[{ files: APP.files }, /needs “picker”/],
+		[{ features: ["trays"] }, /a list of: atlas/],
+		[{ features: "tray" }, /a list of/],
 	])
 		assert.throws(() => checked(wrong), why);
+});
+
+test("a feature that is used and not listed is named", () => {
+	const imports = (...paths) => ({ imports: paths.map((path) => ({ path })) });
+	const inputs = {
+		"/orbit/js/run.ts": imports("/orbit/js/picker.ts", "/orbit/js/links.ts"),
+		"/app/main.ts": imports("/orbit/js/run.ts", "/orbit/js/tray.ts"),
+		"/app/db.ts": imports("/app/node_modules/@c9up/atlas/dist/orm.js"),
+		"/app/node_modules/@c9up/atlas/dist/orm.js": imports(
+			"/app/node_modules/@c9up/chronos/dist/index.js",
+		),
+	};
+	const lacks = (...listed) => missing(listed, inputs, "/orbit");
+	assert.deepEqual(lacks(), ["atlas", "chronos", "tray"]);
+	assert.deepEqual(lacks("atlas"), ["tray"]);
+	assert.deepEqual(lacks("atlas", "tray"), []);
+});
+
+test("the features are those of Cargo.toml", () => {
+	const cargo = readFileSync(join(import.meta.dirname, "..", "..", "Cargo.toml"), "utf8");
+	const full = cargo.match(/^full = (\[.*\])$/m);
+	assert.deepEqual(JSON.parse(full[1]), Object.keys(FEATURES));
 });
 
 test("Linux is told what the app is", () => {

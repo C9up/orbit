@@ -29,16 +29,23 @@ export function styles(css, out) {
 }
 
 /** The app starting at `entry`, compiled for Hermes; returns its path. */
-export const app = (entry, outfile, table) =>
+export const app = (entry, outfile, table, options) =>
 	bytecode({
+		...options,
 		entryPoints: [entry],
 		outfile,
 		alias: { "@c9up/orbit-styles": table },
 	});
 
-/** The executable, `env` saying what is built into it (build.rs). */
-export function executable(env) {
-	run("cargo", ["build", "--release"], env);
+/**
+ * The executable, `env` saying what is built into it (build.rs), with these
+ * features of Cargo.toml, or all.
+ */
+export function executable(env, features) {
+	const chosen = features
+		? ["--no-default-features", `--features=${features.join(",")}`]
+		: [];
+	run("cargo", ["build", "--release", ...chosen], env);
 	const name =
 		process.platform === "win32" ? "orbit-desktop.exe" : "orbit-desktop";
 	return join(root, "target", "release", name);

@@ -1,6 +1,7 @@
 /** An app's `desktop.json`: what it is called, and what it is made of. */
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { FEATURES } from "./features.mjs";
 
 const TEXTS = ["name", "id", "version", "publisher", "entry", "css", "icon"];
 const OTHERS = ["description", "category", "homepage", "email", "assets", "background", "updates", "updatesKey"];
@@ -41,6 +42,15 @@ function checkKinds(kinds, bad) {
 	}
 }
 
+function checkFeatures(features, bad) {
+	const known = Object.keys(FEATURES);
+	const wrong = Array.isArray(features)
+		? features.find((name) => !known.includes(name))
+		: "";
+	if (wrong !== undefined)
+		throw bad(`“features” must be a list of: ${known.join(", ")}`);
+}
+
 /** They go in the systems' own files, a line each. */
 const isLine = (value) =>
 	typeof value === "string" &&
@@ -51,10 +61,11 @@ const isLine = (value) =>
 export function config(path) {
 	const said = JSON.parse(readFileSync(path, "utf8"));
 	const bad = (why) => new Error(`${path}: ${why}`);
-	const known = [...TEXTS, ...OTHERS, ...NUMBERS, "files"];
+	const known = [...TEXTS, ...OTHERS, ...NUMBERS, "files", "features"];
 	for (const [key, value] of Object.entries(said)) {
 		if (!known.includes(key)) throw bad(`“${key}” is not known`);
 		if (key === "files") checkKinds(value, bad);
+		else if (key === "features") checkFeatures(value, bad);
 		else if (NUMBERS.includes(key)) {
 			if (!(Number.isInteger(value) && value > 0 && value < 10000))
 				throw bad(`“${key}” must be a size in dp`);
@@ -70,6 +81,9 @@ export function config(path) {
 		throw bad("“name” holds what a file's name cannot");
 	if (!said.updates !== !said.updatesKey)
 		throw bad("“updates” and “updatesKey” go together");
+	for (const [key, feature] of [["files", "picker"], ["updates", "updates"]])
+		if (said[key] && !said.features?.includes(feature))
+			throw bad(`“${key}” needs “${feature}” in “features”`);
 	if (said.updates && !isSafe(said.updates))
 		throw bad("“updates” must be an https:// address");
 	if (said.updatesKey && !/^[A-Za-z0-9+/]{43}=$/.test(said.updatesKey))
@@ -99,6 +113,7 @@ export function config(path) {
 		height: 760,
 		description: said.name,
 		files: [],
+		features: [],
 		...said,
 		...paths,
 		category,

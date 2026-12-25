@@ -265,7 +265,6 @@ fn copy_checked(from: &Path, to: &mut impl Write, sha256: &str) -> io::Result<()
 impl Place {
     fn here() -> Place {
         let program = std::env::current_exe().unwrap_or_default();
-        let named = |name: &str| std::env::var_os(name).map(PathBuf::from);
         if cfg!(windows) {
             return match program.with_file_name("uninstall.exe").is_file() {
                 true => Place::Windows,
@@ -275,17 +274,9 @@ impl Place {
         if cfg!(target_os = "macos") {
             return Place::Other("mac");
         }
-        Place::on_linux(&program, named("APPIMAGE"), named("APPDIR"))
-    }
-
-    /// What an AppImage sets, the programs it starts inherit: this one is in
-    /// it only if it runs from its folder.
-    fn on_linux(program: &Path, image: Option<PathBuf>, inside: Option<PathBuf>) -> Place {
-        let inside = inside.and_then(|folder| folder.canonicalize().ok());
-        let ours = inside.is_some_and(|folder| program.starts_with(folder));
-        match image.and_then(|image| image.canonicalize().ok()) {
-            Some(image) if ours => Place::AppImage(image),
-            _ => Place::Other("deb"),
+        match folders::app_image() {
+            Some(image) => Place::AppImage(image),
+            None => Place::Other("deb"),
         }
     }
 

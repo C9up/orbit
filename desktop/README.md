@@ -53,6 +53,8 @@ scroll, gestures, animations   <----  mount operations, motion values
 - `src/field.rs`: the text fields: editing, selection, clipboard, undo, IME.
 - `src/spell.rs`: the spelling of the fields, `src/spell/` with what each system has.
 - `src/notify.rs`: notifications, `src/notify/` with what each system has.
+- `src/login.rs`: opening at login, `src/login/` with what each system has.
+- `src/off/`: what stands for a feature that the app is built without.
 - `src/tray.rs`: the icon by the clock, `src/tray/` with what each system has.
 - `src/place.rs`, `src/instance.rs`, `src/opened.rs`: where windows were left, one
   app at a time, the files opened with it.
@@ -321,6 +323,25 @@ with its window, `tray()` alone has a menu with Show window and Quit.
   with an extension. Where nothing shows the icon, closing the window ends the
   app.
 
+## At login
+
+```ts
+import { openAtLogin, opensAtLogin } from "../js/login.js";
+
+openAtLogin(true, { hidden: true });
+```
+
+The system then opens the app when this user logs in. Have the user ask for it:
+it is a box to tick, and what `opensAtLogin()` says is its state, which the
+user also changes in the system's settings. `hidden` opens it in its
+[icon by the clock](#by-the-clock) alone; if 20 seconds later the icon has
+nowhere to show, the window opens. Only a packaged app can: any other throws.
+
+- Linux: a file in `~/.config/autostart`. Windows: the registry's `Run`; the Task
+  Manager lists it. macOS: a launch agent; turned off in the system's settings,
+  `opensAtLogin()` does not know it.
+- An app that was moved, as an AppImage may be, is opened from where it last ran.
+
 ## The menu bar
 
 ```ts
@@ -537,6 +558,35 @@ pnpm package:notes                       # the notes demo
 	"height": 640
 }
 ```
+
+### What the app is made of
+
+The window, what is in it, the menu bar and the clipboard are in every app. The
+rest is for it to list, and what it does not list is not in its executable:
+
+```json
+"features": ["picker", "sqlite", "tray"]
+```
+
+| Feature | What it brings |
+|---|---|
+| `network` | `fetch`, `XMLHttpRequest`, `WebSocket`, cookies, images in https |
+| `files` | [the app's own files](#files-and-databases) |
+| `sqlite` | [a local database](#files-and-databases) |
+| `atlas` | [models](#models-with-atlas), with `sqlite` and `chronos` |
+| `chronos` | the engine of `@c9up/chronos` |
+| `secure-store` | [what is kept encrypted](#tokens-passwords-and-cookies) |
+| `picker` | [the user's files](#the-users-files): dialogs, files dropped, pasted or opened with the app |
+| `notifications` | [the system's notifications](#notifications) |
+| `tray` | [the icon by the clock](#by-the-clock) |
+| `login` | [opening at login](#at-login) |
+| `spellcheck` | wrong words underlined in the fields |
+| `single-instance` | launched again, the app shows its window instead of opening twice |
+| `updates` | [the app updates itself](#updates), with `network` |
+
+`pnpm package` refuses an app that imports from `js/` what it does not list. What
+it cannot see, a `fetch` without `network` for one, fails when the app does it, with
+an error that names the feature. The demos and the tests are built with all.
 
 `assets`, a folder, `homepage`, `email` and `background` can be given too, and
 [where updates are](#updates). The icon is a square

@@ -31,7 +31,7 @@ use tokio_tungstenite::tungstenite::protocol::{CloseFrame, Role};
 use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::WebSocketStream;
 
-use crate::modules::{Emit, Module};
+use crate::modules::{random_bytes, Emit, Module};
 use crate::vault;
 use crate::worker::Worker;
 
@@ -199,13 +199,7 @@ impl Module for Web {
                 let code = arg(1).as_u64().and_then(|code| u16::try_from(code).ok());
                 self.order(id, Order::Close(code.unwrap_or(1000), text(2)));
             }
-            Some("randomBytes") => {
-                // What `crypto.getRandomValues` allows, and no more.
-                let count = usize::try_from(id).ok().filter(|n| *n <= 65536);
-                let mut bytes = vec![0; count.ok_or("too many random bytes")?];
-                getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
-                return Ok(BASE64_STANDARD.encode(bytes).into());
-            }
+            Some("randomBytes") => return random_bytes(args),
             _ => return Err("no such method".to_owned()),
         }
         Ok(Value::Null)

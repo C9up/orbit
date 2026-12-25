@@ -5,18 +5,31 @@
 use std::fmt;
 use std::sync::OnceLock;
 
+use base64::prelude::{Engine, BASE64_STANDARD};
 use serde_json::{json, Value};
 
+#[cfg(feature = "atlas")]
 use crate::atlas::Atlas;
 use crate::clipboard::ForApp;
-use crate::engines::{Chronos, Compiler};
+#[cfg(feature = "chronos")]
+use crate::engines::Chronos;
+#[cfg(feature = "atlas")]
+use crate::engines::Compiler;
+#[cfg(feature = "files")]
 use crate::files::Files;
 use crate::js;
 use crate::keyboard::Keyboard;
+#[cfg(feature = "login")]
+use crate::login::Login;
+#[cfg(feature = "notifications")]
 use crate::notify::Notifications;
+#[cfg(feature = "picker")]
 use crate::picker::Picker;
+#[cfg(feature = "secure-store")]
 use crate::secure_store::SecureStore;
+#[cfg(feature = "sqlite")]
 use crate::sqlite::Sqlite;
+#[cfg(feature = "updates")]
 use crate::updates::Updates;
 use crate::web::Web;
 use crate::windows::Windows;
@@ -74,23 +87,63 @@ pub fn no_method() -> Failure {
 
 /// The modules by name, each made when the app first asks for it.
 type Entry = (&'static str, fn(Emit) -> Result<Box<dyn Module>, String>);
-const MODULES: [Entry; 13] = [
+const MODULES: &[Entry] = &[
+    #[cfg(feature = "atlas")]
     ("AtlasDb", |_| Ok(Box::<Atlas>::default())),
+    #[cfg(feature = "atlas")]
     ("AtlasQuery", |_| Ok(Box::new(Compiler))),
+    #[cfg(feature = "chronos")]
     ("ChronosEngine", |_| Ok(Box::new(Chronos))),
     ("OrbitWeb", |emit| Ok(Box::new(Web::new(emit)?))),
     ("OrbitClipboard", |_| Ok(Box::new(ForApp))),
+    #[cfg(feature = "files")]
     ("OrbitFiles", |_| Ok(Box::new(Files::new()?))),
     ("OrbitKeyboard", |emit| Ok(Box::new(Keyboard::new(emit)))),
+    #[cfg(feature = "login")]
+    ("OrbitLogin", |_| Ok(Box::new(Login))),
+    #[cfg(feature = "notifications")]
     ("OrbitNotifications", |emit| {
         Ok(Box::new(Notifications::new(emit)?))
     }),
+    #[cfg(feature = "picker")]
     ("OrbitPicker", |emit| Ok(Box::new(Picker::new(emit)?))),
+    #[cfg(feature = "secure-store")]
     ("OrbitSecureStore", |_| Ok(Box::new(SecureStore::new()?))),
+    #[cfg(feature = "sqlite")]
     ("OrbitSqlite", |_| Ok(Box::<Sqlite>::default())),
+    #[cfg(feature = "updates")]
     ("OrbitUpdates", |emit| Ok(Box::new(Updates::new(emit)))),
     ("OrbitWindows", |emit| Ok(Box::new(Windows::new(emit)))),
 ];
+/// The feature that has each module an app may be without.
+const FEATURES: [(&str, &str); 10] = [
+    ("AtlasDb", "atlas"),
+    ("AtlasQuery", "atlas"),
+    ("ChronosEngine", "chronos"),
+    ("OrbitFiles", "files"),
+    ("OrbitLogin", "login"),
+    ("OrbitNotifications", "notifications"),
+    ("OrbitPicker", "picker"),
+    ("OrbitSecureStore", "secure-store"),
+    ("OrbitSqlite", "sqlite"),
+    ("OrbitUpdates", "updates"),
+];
+
+/// What to tell who asks for what the app was built without.
+pub fn lacks(feature: &str) -> String {
+    format!("the app was built without {feature}: add it to “features” in its desktop.json")
+}
+
+/// `crypto.getRandomValues`: as many as it allows, and no more.
+pub fn random_bytes(args: &[Value]) -> Result<Value, String> {
+    let count = args.first().and_then(Value::as_u64);
+    let count = count.and_then(|n| usize::try_from(n).ok());
+    let count = count.filter(|n| *n <= 65536);
+    let mut bytes = vec![0; count.ok_or("too many random bytes")?];
+    getrandom::fill(&mut bytes).map_err(|e| e.to_string())?;
+    Ok(BASE64_STANDARD.encode(bytes).into())
+}
+
 static MADE: [OnceLock<Result<Box<dyn Module>, String>>; MODULES.len()] =
     [const { OnceLock::new() }; MODULES.len()];
 
@@ -104,7 +157,12 @@ fn module(id: usize) -> Option<&'static Result<Box<dyn Module>, String>> {
 
 /// `{"id", "methods"}`, or None when the app has no such module.
 pub fn describe(name: &str) -> Option<String> {
-    let id = MODULES.iter().position(|(known, _)| *known == name)?;
+    let Some(id) = MODULES.iter().position(|(known, _)| *known == name) else {
+        if let Some((_, feature)) = FEATURES.iter().find(|(known, _)| *known == name) {
+            eprintln!("{name}: {}", lacks(feature));
+        }
+        return None;
+    };
     let made = module(id)?
         .as_ref()
         .map_err(|error| eprintln!("{name}: {error}"))

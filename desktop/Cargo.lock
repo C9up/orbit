@@ -2960,6 +2960,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tray-icon",
+ "url",
  "vello",
  "windows",
  "windows-native-keyring-store",

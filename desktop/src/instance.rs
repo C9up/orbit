@@ -46,8 +46,8 @@ fn turn(file: &Path) -> Turn {
 }
 
 /// Whether this one is to run. If not, the one that does is in front.
-/// `files` are to be opened: by it, then.
-pub fn enter(files: &[PathBuf]) -> bool {
+/// `files` are to be opened: by it, then. `hidden`: it stays where it is.
+pub fn enter(files: &[PathBuf], hidden: bool) -> bool {
     let Ok(folder) = folders::data("instance") else {
         return true;
     };
@@ -75,6 +75,7 @@ pub fn enter(files: &[PathBuf]) -> bool {
                 return true;
             }
             Turn::Unknown => return alone(asked),
+            Turn::Theirs if hidden => return false,
             Turn::Theirs => {
                 if !asked {
                     if let Err(why) = opened::ask(&folder, files) {
