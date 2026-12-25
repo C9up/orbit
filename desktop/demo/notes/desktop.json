@@ -1,7 +1,7 @@
 {
 	"name": "Orbit Notes",
 	"id": "com.c9up.orbit.notes",
-	"version": "0.2.0",
+	"version": "0.3.0",
 	"description": "Notes kept on this computer",
 	"publisher": "C9up",
 	"category": "Office",
@@ -9,6 +9,7 @@
 	"css": "../app.css",
 	"icon": "icon.png",
 	"background": "#f8fafc",
+	"files": [{ "name": "Text", "type": "text/plain", "extensions": ["txt"] }],
 	"width": 480,
 	"height": 640
 }

@@ -81,7 +81,7 @@ const MODULES: [Entry; 12] = [
     ("OrbitClipboard", |_| Ok(Box::new(ForApp))),
     ("OrbitFiles", |_| Ok(Box::new(Files::new()?))),
     ("OrbitKeyboard", |emit| Ok(Box::new(Keyboard::new(emit)))),
-    ("OrbitPicker", |_| Ok(Box::new(Picker::new()?))),
+    ("OrbitPicker", |emit| Ok(Box::new(Picker::new(emit)?))),
     ("OrbitSecureStore", |_| Ok(Box::new(SecureStore::new()?))),
     ("OrbitSqlite", |_| Ok(Box::<Sqlite>::default())),
     ("OrbitUpdates", |emit| Ok(Box::new(Updates::new(emit)))),

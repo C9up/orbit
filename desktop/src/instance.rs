@@ -5,12 +5,13 @@
 //! listens: on a socket on Unix, for a named event on Windows.
 
 use std::fs::{File, TryLockError};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::folders;
+use crate::opened;
 use crate::window::{post, Post};
 
 static LOCK: Mutex<Option<File>> = Mutex::new(None);
@@ -45,7 +46,8 @@ fn turn(file: &Path) -> Turn {
 }
 
 /// Whether this one is to run. If not, the one that does is in front.
-pub fn enter() -> bool {
+/// `files` are to be opened: by it, then.
+pub fn enter(files: &[PathBuf]) -> bool {
     let Ok(folder) = folders::data("instance") else {
         return true;
     };
@@ -53,6 +55,13 @@ pub fn enter() -> bool {
         return true;
     }
     let since = Instant::now();
+    let mut asked = false;
+    let alone = |asked: bool| {
+        if asked {
+            opened::unask(&folder);
+        }
+        true
+    };
     loop {
         match turn(&folder.join("lock")) {
             Turn::Mine(lock) => {
@@ -60,12 +69,27 @@ pub fn enter() -> bool {
                 if let Err(why) = calls::listen(&folder, called) {
                     eprintln!("another launch will not find this one: {why}");
                 }
+                alone(asked);
+                // Several files at once are as many launches on Windows.
+                opened::add(opened::asked(&folder));
                 return true;
             }
-            Turn::Unknown => return true,
-            Turn::Theirs if calls::call(&folder) => return false,
-            Turn::Theirs if since.elapsed() > PATIENCE => return true,
-            Turn::Theirs => std::thread::sleep(Duration::from_millis(50)),
+            Turn::Unknown => return alone(asked),
+            Turn::Theirs => {
+                if !asked {
+                    if let Err(why) = opened::ask(&folder, files) {
+                        eprintln!("{}: {why}", folder.display());
+                    }
+                    asked = true;
+                }
+                if calls::call(&folder) {
+                    return false;
+                }
+                if since.elapsed() > PATIENCE {
+                    return alone(asked);
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
         }
     }
 }
@@ -74,6 +98,9 @@ pub fn enter() -> bool {
 fn called() -> bool {
     let here = !LEAVING.load(Ordering::Acquire);
     if here {
+        if let Ok(folder) = folders::data("instance") {
+            opened::add(opened::asked(&folder));
+        }
         post(Post::Raise(0));
     }
     here

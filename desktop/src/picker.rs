@@ -17,7 +17,8 @@ use serde_json::{json, Value};
 use winit::window::Window;
 
 use crate::files::{content, failed, info};
-use crate::modules::{no_method, Answer, Failure, Module, Settle};
+use crate::modules::{no_method, Answer, Emit, Failure, Module, Settle};
+use crate::opened;
 use crate::window::{post, Post};
 use crate::worker::Worker;
 
@@ -40,14 +41,15 @@ struct Picked {
     paths: HashMap<u64, PathBuf>,
 }
 
-/// Those of the whole app: chosen in a dialog, or dropped on the window.
+/// Those of the whole app: chosen in a dialog, dropped on the window, or opened
+/// with the app.
 fn all() -> &'static Arc<Mutex<Picked>> {
     static ALL: OnceLock<Arc<Mutex<Picked>>> = OnceLock::new();
     ALL.get_or_init(Arc::default)
 }
 
-/// What JS gets for files dropped on the window; folders are left out.
-pub fn dropped(paths: Vec<PathBuf>) -> Value {
+/// What JS gets for files the user gave otherwise than in a dialog; folders are left out.
+pub fn given(paths: Vec<PathBuf>) -> Value {
     let mut picked = lock(all());
     let files = paths.into_iter().filter(|path| path.is_file());
     Value::Array(files.map(|path| picked.add(path)).collect())
@@ -74,7 +76,8 @@ impl Picked {
 }
 
 impl Picker {
-    pub fn new() -> Result<Picker, String> {
+    pub fn new(emit: Emit) -> Result<Picker, String> {
+        opened::listen(emit);
         no_dialog::watch();
         Ok(Picker {
             worker: Worker::new("orbit-picker").map_err(|e| e.to_string())?,
@@ -85,6 +88,15 @@ impl Picker {
 }
 
 impl Module for Picker {
+    fn methods(&self) -> &'static [&'static str] {
+        &["opened"]
+    }
+
+    /// The files opened with the app since it last asked.
+    fn call(&self, _method: usize, _args: &[Value]) -> Result<Value, String> {
+        Ok(given(opened::take()))
+    }
+
     fn promises(&self) -> &'static [&'static str] {
         &METHODS
     }

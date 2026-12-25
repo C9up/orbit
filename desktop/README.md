@@ -52,7 +52,8 @@ scroll, gestures, animations   <----  mount operations, motion values
 - `src/paint.rs`: views to vello. `src/text.rs`: measure and layout.
 - `src/field.rs`: the text fields: editing, selection, clipboard, undo, IME.
 - `src/spell.rs`: the spelling of the fields, `src/spell/` with what each system has.
-- `src/place.rs`, `src/instance.rs`: where windows were left, one app at a time.
+- `src/place.rs`, `src/instance.rs`, `src/opened.rs`: where windows were left, one
+  app at a time, the files opened with it.
 - `src/selection.rs`: the texts selected outside the fields.
 - `src/menu.rs`: the menu of a field, or of the selected texts, under the right button, the menu key or
   Shift+F10, in the system's language (English, French, German, Spanish,
@@ -177,6 +178,26 @@ several names or another owner is written in place.
 One dialog at a time: another fails with `E_ORBIT_PICKER_BUSY`. On Linux they
 come from xdg-desktop-portal, or else from zenity; without either,
 `E_ORBIT_PICKER_UNAVAILABLE`.
+
+Files double-clicked, or given on the command line, open in the app that runs:
+
+```ts
+onOpenFiles(async (files) => { // js/picker.ts
+	for (const file of files) show(file.name, await file.readText());
+});
+```
+
+The system offers the app for the kinds that its `desktop.json` lists:
+
+```json
+"files": [
+	{ "name": "Note", "type": "application/x-orbit-note", "extensions": ["note"] }
+]
+```
+
+`type` is the standard one if there is one (`text/plain`), or one of your own that
+starts with `application/x-`. What opens these files already goes on doing so
+until the user says otherwise. An AppImage tells the system nothing by itself.
 
 `pickFiles({ accept: "image/*,.pdf", multiple: true })` gives them as `File`s
 instead, like `<input type="file">`: read by `text()` or `arrayBuffer()`, sent in

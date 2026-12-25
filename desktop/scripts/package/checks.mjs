@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { after, test } from "node:test";
 import { config } from "./config.mjs";
 import { icns, ico, read, resize, sizes, write } from "./icons.mjs";
-import { control, entry, glibc } from "./linux.mjs";
+import { control, entry, glibc, kinds } from "./linux.mjs";
 import { bundle, plist } from "./mac.mjs";
 import { manifest, newKey, readKey } from "./updates.mjs";
 import { script } from "./windows.mjs";
@@ -32,6 +32,10 @@ const APP = {
 	publisher: "Example",
 	category: "Office",
 	slug: "cafe",
+	files: [
+		{ name: "Text", type: "text/plain", extensions: ["txt", "text"] },
+		{ name: "Menu & co", type: "application/x-cafe", extensions: ["cafe"] },
+	],
 };
 
 test("an icon is read, resized and written", () => {
@@ -83,6 +87,9 @@ test("desktop.json is checked", () => {
 	assert.equal(app.slug, "ete-a-la-mer");
 	assert.equal(app.entry, join(folder, "a.ts"));
 	assert.equal(app.description, said.name);
+	assert.deepEqual(app.files, []);
+	assert.deepEqual(checked({ files: APP.files }).files, APP.files);
+	const kind = (more) => ({ files: [{ ...APP.files[0], ...more }] });
 	assert.equal(checked({ name: "海" }).slug, "com.example.sea");
 	for (const [wrong, why] of [
 		[{ id: "../elsewhere" }, /id/],
@@ -92,6 +99,12 @@ test("desktop.json is checked", () => {
 		[{ category: "Games" }, /category/],
 		[{ icon: "none.png" }, /there is no/],
 		[{ width: "420" }, /width/],
+		[{ files: "txt" }, /a list/],
+		[kind({ extensions: [".txt"] }), /read as txt/],
+		[kind({ extensions: ["a", "a"] }), /twice/],
+		[kind({ type: "text" }), /text\/plain/],
+		[kind({ name: "a\nb" }), /line of text/],
+		[kind({ role: "edit" }), /not known/],
 		[{ colour: "red" }, /not known/],
 		[{ entry: undefined }, /missing/],
 		[{ background: "white" }, /background/],
@@ -103,7 +116,16 @@ test("desktop.json is checked", () => {
 });
 
 test("Linux is told what the app is", () => {
-	assert.match(entry(APP), /^Exec=cafe$/m);
+	assert.match(entry(APP), /^Exec=cafe %F$/m);
+	assert.match(entry(APP), /^MimeType=text\/plain;application\/x-cafe;$/m);
+	const plain = entry({ ...APP, files: [] });
+	assert.match(plain, /^Exec=cafe$/m);
+	assert.ok(!plain.includes("MimeType"));
+	// The system knows what a text is.
+	assert.ok(!kinds(APP).includes("text/plain"));
+	assert.ok(kinds(APP).includes("<comment>Menu &amp; co</comment>"));
+	assert.ok(kinds(APP).includes('<glob pattern="*.cafe"/>'));
+	assert.equal(kinds({ ...APP, files: [] }), null);
 	assert.match(entry(APP), /^StartupWMClass=com\.example\.cafe$/m);
 	assert.match(entry({ ...APP, category: "Audio" }), /=Audio;AudioVideo;$/m);
 	assert.equal(glibc(Buffer.from("GLIBC_2.9\0GLIBC_2.34\0GLIBC_2.4")), "2.34");
@@ -119,6 +141,8 @@ test("NSIS reads the name as it is", () => {
 	assert.ok(said.includes('Name "Café $\\"$$HOME$\\" && co"'));
 	assert.ok(!/[^$]\$HOME/.test(said));
 	assert.ok(!/RMDir \/r/i.test(said));
+	assert.ok(said.includes('shell\\open\\command" "" \'"$INSTDIR\\Café'));
+	assert.ok(said.includes('DeleteRegKey HKCU "Software\\Classes\\com.example.cafe.txt"'));
 });
 
 test("an update is signed with the app's key only", () => {
@@ -141,6 +165,8 @@ test("an update is signed with the app's key only", () => {
 
 test("a Mac's app is a folder it knows", () => {
 	assert.ok(plist(APP).includes('<string>Café "$HOME" &amp; co</string>'));
+	assert.ok(plist(APP).includes("<string>Menu &amp; co</string>"));
+	assert.ok(plist(APP).includes("<array><string>txt</string><string>text</string></array>"));
 	const executable = join(folder, "program");
 	writeFileSync(executable, "program");
 	mkdirSync(join(folder, "work"));

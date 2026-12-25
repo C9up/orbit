@@ -27,10 +27,13 @@ mod keyboard;
 mod links;
 #[cfg(target_os = "macos")]
 mod macmenu;
+#[cfg(target_os = "macos")]
+mod macopen;
 mod memory;
 mod menu;
 mod menubar;
 mod modules;
+mod opened;
 mod paint;
 mod pasted;
 mod picker;
@@ -51,6 +54,7 @@ mod window;
 mod windows;
 mod worker;
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -68,12 +72,14 @@ const APP_NAME: Option<&str> = option_env!("ORBIT_APP_NAME");
 const APP_WIDTH: Option<&str> = option_env!("ORBIT_APP_WIDTH");
 const APP_HEIGHT: Option<&str> = option_env!("ORBIT_APP_HEIGHT");
 
-const USAGE: &str = "usage: orbit-desktop [app.hbc] [--id=com.example.app] [--assets=DIR] [--title=T] [--width=420] [--height=760] [--bench=600] [--uncapped]";
+const USAGE: &str = "usage: orbit-desktop [app.hbc] [file…] [--id=com.example.app] [--assets=DIR] [--title=T] [--width=420] [--height=760] [--bench=600] [--uncapped]";
 
 struct Args {
     /// Run this bytecode instead of the app built in.
     app: Option<String>,
     id: Option<String>,
+    /// The user's, to open with the app.
+    files: Vec<PathBuf>,
     /// Where the app's assets are, instead of in the executable.
     assets: Option<PathBuf>,
     /// A size is asked for: not the one the user left.
@@ -81,11 +87,12 @@ struct Args {
     window: window::Options,
 }
 
-fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
+fn parse(args: impl Iterator<Item = OsString>) -> Result<Args, String> {
     let size = |built: Option<&str>, usual| built.and_then(|s| s.parse().ok()).unwrap_or(usual);
     let mut parsed = Args {
         app: None,
         id: None,
+        files: Vec::new(),
         assets: None,
         sized: false,
         window: window::Options {
@@ -98,6 +105,17 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
         },
     };
     for arg in args {
+        let option = arg.to_str().filter(|arg| arg.starts_with("--"));
+        let Some(arg) = option.map(str::to_owned) else {
+            // Another app than the one built in, or a file to open with it.
+            match arg.to_str() {
+                Some(app) if app.ends_with(".hbc") && parsed.app.is_none() => {
+                    parsed.app = Some(app.to_owned());
+                }
+                _ => parsed.files.push(opened::from_arg(arg)),
+            }
+            continue;
+        };
         let (name, value) = arg.split_once('=').unwrap_or((&arg, ""));
         let bad = || format!("{arg}?\n{USAGE}");
         let window = &mut parsed.window;
@@ -116,7 +134,6 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
             }
             "--bench" => window.bench_frames = value.parse().map_err(|_| bad())?,
             "--uncapped" => window.uncapped = true,
-            _ if !arg.starts_with('-') && parsed.app.is_none() => parsed.app = Some(arg),
             _ => return Err(bad()),
         }
     }
@@ -124,7 +141,7 @@ fn parse(args: impl Iterator<Item = String>) -> Result<Args, String> {
 }
 
 fn run(started: Instant) -> Result<i32, String> {
-    let mut args = parse(std::env::args().skip(1))?;
+    let mut args = parse(std::env::args_os().skip(1))?;
     // Another app's bytecode does not get the built-in one's folders.
     let own = APP_ID.filter(|_| args.app.is_none()).map(str::to_owned);
     if let Some(id) = args.id.clone().or(own) {
@@ -132,9 +149,10 @@ fn run(started: Instant) -> Result<i32, String> {
     }
     // The bench measures the same window each time, next to another app.
     let benching = args.window.bench_frames > 0;
-    if APP.is_some() && args.app.is_none() && !benching && !instance::enter() {
+    if APP.is_some() && args.app.is_none() && !benching && !instance::enter(&args.files) {
         return Ok(0);
     }
+    opened::add(std::mem::take(&mut args.files));
     if !benching && !args.sized {
         args.window.place = place::of(place::MAIN);
     }
@@ -237,7 +255,7 @@ mod tests {
     use super::*;
 
     fn args(list: &[&str]) -> Result<Args, String> {
-        parse(list.iter().map(|arg| (*arg).to_owned()))
+        parse(list.iter().map(OsString::from))
     }
 
     #[test]
@@ -258,11 +276,19 @@ mod tests {
     }
 
     #[test]
+    fn what_is_no_app_is_a_file_to_open() {
+        let parsed = args(&["app.hbc", "a.txt", "-b.hbc"]).unwrap();
+        assert_eq!(parsed.app.as_deref(), Some("app.hbc"));
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(parsed.files, [here.join("a.txt"), here.join("-b.hbc")]);
+        assert_eq!(args(&["a.txt"]).unwrap().app, None);
+    }
+
+    #[test]
     fn refuses_what_it_does_not_know() {
         assert!(args(&["--bensh=60"]).is_err());
         assert!(args(&["--bench=many"]).is_err());
         assert!(args(&["--id=../elsewhere"]).is_err());
-        assert!(args(&["one.hbc", "two.hbc"]).is_err());
     }
 
     #[test]

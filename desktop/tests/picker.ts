@@ -2,7 +2,14 @@
  * dialogs, by the name of their filter. */
 import "../../src/hermes.js";
 import { clipboard, installClipboard } from "../js/clipboard.js";
-import { openFile, openFiles, pickFiles, saveFile } from "../js/picker.js";
+import {
+	onOpenFiles,
+	openFile,
+	openFiles,
+	type PickedFile,
+	pickFiles,
+	saveFile,
+} from "../js/picker.js";
 
 type Test = [name: string, run: () => Promise<void>];
 
@@ -25,6 +32,23 @@ async function fails(work: Promise<unknown>, code: string): Promise<void> {
 const asked = (name: string) => ({ filters: [{ name, extensions: ["txt"] }] });
 
 const tests: Test[] = [
+	[
+		"opened with the app: files, once",
+		async () => {
+			const files = await new Promise<PickedFile[]>(onOpenFiles);
+			equal(
+				files.map((file) => file.name),
+				["été 1.txt", "b.bin"],
+			);
+			equal(await files[0]?.readText(), "un");
+			let again = false;
+			onOpenFiles(() => {
+				again = true;
+			});
+			await new Promise((done) => setTimeout(done, 50));
+			equal(again, false);
+		},
+	],
 	[
 		"open: one file, read and written back",
 		async () => {

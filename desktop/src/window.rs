@@ -596,6 +596,8 @@ pub fn run(options: Options) -> Result<Report, String> {
     PROXY
         .set(event_loop.create_proxy())
         .map_err(|_| "a window is already open".to_owned())?;
+    #[cfg(target_os = "macos")]
+    let _delegate = crate::macopen::listen();
     let mut app = App {
         gpu: None,
         preparing,
@@ -1614,7 +1616,7 @@ impl App {
         let over = self.scene.path_at(x, y).last().copied().unwrap_or(0);
         if !self.win.dropped.is_empty() {
             self.win.dragging = None;
-            let files = picker::dropped(std::mem::take(&mut self.win.dropped));
+            let files = picker::given(std::mem::take(&mut self.win.dropped));
             Self::tell_at(over, "topDrop", (x, y), files.to_string());
             // Back to waiting as it did.
             return self.redraw();
@@ -1990,7 +1992,7 @@ impl App {
     /// Give the app the files pasted in a field.
     fn hand_pasted(&mut self, tag: i32) {
         let tell = move |paths| {
-            let files = picker::dropped(paths);
+            let files = picker::given(paths);
             Self::tell_at(tag, "topPaste", (0.0, 0.0), files.to_string());
         };
         match self.clipboard.pasted.take() {
