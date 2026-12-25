@@ -929,6 +929,7 @@ fn encode_input(props: &Map<String, Value>, layout: &taffy::Layout) -> Vec<u8> {
         "editable",
         "readOnly",
         "takesFiles",
+        "spellcheck",
         "autocomplete",
         "text",
         "textVersion",

@@ -2142,6 +2142,7 @@ function inputElement(
 		const inputmode = str(live("inputmode")).toLowerCase();
 		const disabled = live("disabled") ?? false;
 		const readOnly = live("readonly") ?? false;
+		const spellcheck = live("spellcheck");
 		return {
 			placeholder: str(live("placeholder")),
 			// Bounded: the host measures the field on one sample line per row.
@@ -2157,6 +2158,8 @@ function inputElement(
 			editable: disabled === false && !live("?disabled"),
 			readOnly: readOnly !== false || Boolean(live("?readonly")),
 			autocomplete: str(live("autocomplete")),
+			// Left out, the platform does as a browser.
+			...(spellcheck == null ? {} : { spellcheck: str(spellcheck) !== "false" }),
 		};
 	};
 	const node = new NativeNode("OrbitTextInput", {}, []);

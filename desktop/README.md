@@ -51,6 +51,7 @@ scroll, gestures, animations   <----  mount operations, motion values
 - `src/scene.rs`: the mounted views, hit-testing, scrolling (`OrbitHost.kt`'s job).
 - `src/paint.rs`: views to vello. `src/text.rs`: measure and layout.
 - `src/field.rs`: the text fields: editing, selection, clipboard, undo, IME.
+- `src/spell.rs`: the spelling of the fields, `src/spell/` with what each system has.
 - `src/selection.rs`: the texts selected outside the fields.
 - `src/menu.rs`: the menu of a field, or of the selected texts, under the right button, the menu key or
   Shift+F10, in the system's language (English, French, German, Spanish,
@@ -189,6 +190,16 @@ html`<div @dragenter=${light} @dragleave=${dim} @drop=${(event) =>
 `@dragenter` and `@dragleave` are told once per element, not for each child.
 Under Wayland the system does not tell this window of a drag; there, only the
 dialogs give files.
+
+A `<textarea>` and an `<input>` of plain text have their spelling checked, in the
+languages the system is set to: a wrong word is underlined once it is written,
+and the menu of the right button suggests others or adds it to the dictionary.
+`spellcheck="false"` turns it off, `"true"` on for another type; a password is
+never checked, nor is a field whose `autocomplete` says it is a name or an address
+unless asked. Windows and macOS do it with their own checker; Linux with the
+hunspell dictionaries installed (`hunspell-fr`, `hunspell-en-us`), and nothing is
+checked without one. Words added are the user's in every app, but on Linux, where
+they are the app's.
 
 A field with a `@paste` is given the files pasted in it, a copied image as
 `image.png`, in `event.clipboardData.files`. A text goes in the field by itself,
@@ -537,7 +548,7 @@ one on screen and is drawn again with more.
   padding and border are not drawn.
 - `preventDefault()` on what is typed in a field, Enter, Tab and the up and
   down arrows aside.
-- In a field: spell checking, scrolling while a selection is
+- In a field: scrolling while a selection is
   dragged past the edge, the middle click's paste on Linux. `inputmode` and
   `autocomplete` do nothing.
 - AVIF, SVG files. Backdrop blur.

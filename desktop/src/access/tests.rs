@@ -144,7 +144,7 @@ fn an_open_menu_has_the_keyboard() {
     );
     scene.focus = Some(40);
     let field = scene.field(40).unwrap();
-    let mut menu = Menu::open(40, field, (10.0, 20.0), 0.0, (400.0, 800.0), "en");
+    let mut menu = Menu::open(40, field, (10.0, 20.0), 0.0, (400.0, 800.0), "en", None);
     let told = |scene: &mut Scene, menu: &Menu| {
         let update = tree(
             scene,

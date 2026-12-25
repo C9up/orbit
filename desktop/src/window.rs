@@ -27,7 +27,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Window, WindowAttributes, WindowId};
 
 use crate::access;
-use crate::field::{Clipboard, Command, Pressed};
+use crate::field::{Clipboard, Command, Field, Pressed};
 use crate::images::{Decoded, Key as ImageKey};
 use crate::js;
 use crate::keyboard;
@@ -42,6 +42,7 @@ use crate::pointer;
 use crate::room::{Outcome, Room};
 use crate::scene::{Kind, Reader, Scene, Sight};
 use crate::selection::Unit;
+use crate::spell;
 use crate::splash::{self, Splash};
 use crate::windows::{self, Asked};
 
@@ -104,6 +105,8 @@ pub enum Post {
     Title(i32, String),
     /// The size a window cannot go under, in dp.
     Least(i32, (f64, f64)),
+    /// What is wrong in a field's text (spell.rs).
+    Spelled(spell::Found),
     /// The app's menu bar, as menubar.rs reads it.
     MenuBar(Value),
     /// An item of the Mac's own menu bar.
@@ -1168,6 +1171,18 @@ impl App {
                     self.scene.pick_all();
                 }
             }
+            Act::Mend(fix) => {
+                if let Some(field) = tag.and_then(|tag| self.scene.field(tag)) {
+                    field.mend(&fix);
+                }
+            }
+            Act::Learn(word) => {
+                let fields = self.scene.views.values_mut();
+                for field in fields.filter_map(|view| view.field.as_mut()) {
+                    field.learnt(&word);
+                }
+                spell::learn(&word);
+            }
             Act::App(id) => windows::chosen(id),
             Act::Close if self.win.id == 0 => post(Post::Quit(0)),
             Act::Close => windows::asked_to_close(self.win.id),
@@ -1696,7 +1711,11 @@ impl App {
         let Some(tag) = self.scene.focus else { return };
         if let Some(field) = self.scene.field(tag) {
             let locale = sys_locale::get_locale().unwrap_or_default();
-            self.win.menu = Some(Menu::open(tag, field, at, below, window, &locale));
+            let wrong = field.misspelt().map(|(_, word)| {
+                let fixes = spell::fixes(&word);
+                (word, fixes)
+            });
+            self.win.menu = Some(Menu::open(tag, field, at, below, window, &locale, wrong));
         }
         self.shape_cursor();
     }
@@ -2172,6 +2191,11 @@ impl App {
         if of_field && editable != Some(true) {
             self.drop_menu();
         }
+        if let (true, Some(tag)) = (self.win.active, focus) {
+            if let Some(text) = self.scene.field(tag).and_then(Field::take_unchecked) {
+                spell::check(tag, text);
+            }
+        }
         let blinks = self.blink.elapsed().as_millis() / BLINK.as_millis();
         self.scene.caret = self.win.active && blinks.is_multiple_of(2);
         // The window with the keyboard says when to wake.
@@ -2315,6 +2339,11 @@ impl App {
                     if let Some(screen) = win.and_then(|win| win.screen.as_ref()) {
                         let least = LogicalSize::new(width, height);
                         screen.window.set_min_inner_size(Some(least));
+                    }
+                }
+                Post::Spelled(found) => {
+                    if let Some(field) = self.scene.field(found.tag) {
+                        field.checked(found.text, found.wrong, found.more);
                     }
                 }
                 Post::MenuBar(said) => self.set_bar(&said),
