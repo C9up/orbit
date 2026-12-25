@@ -131,11 +131,16 @@ impl Animation {
 
     /// What it adds to a view of `size`, after `elapsed` seconds.
     fn pose(&self, elapsed: f64, size: [f32; 2]) -> Pose {
-        if self.over(elapsed) {
+        if self.over(elapsed) && self.name != Keyframes::Exit {
             return Pose::default();
         }
         let turns = ((elapsed - self.timing.delay) / self.timing.lasts).max(0.0);
-        let along = turns.fract();
+        // An exit holds its last frame: what plays it is about to go.
+        let along = if self.over(elapsed) {
+            1.0
+        } else {
+            turns.fract()
+        };
         let eased = self.timing.eased(along) as f32;
         // There and back, each way eased.
         let half = self.timing.eased(1.0 - (along * 2.0 - 1.0).abs()) as f32;
@@ -395,10 +400,10 @@ impl Playing {
         }
         if let (Some(began), Some(animation)) = (&mut self.entered, self.finish.animation) {
             let elapsed = now - *began.get_or_insert(now);
+            self.pose = animation.pose(elapsed, self.size);
             if animation.over(elapsed) {
                 self.entered = None;
             }
-            self.pose = self.posed(elapsed);
         }
     }
 
@@ -517,6 +522,18 @@ mod tests {
         playing.tick(1.2);
         assert_eq!(playing.shown(), plain(RED, 1.0));
         assert!(!playing.moves(0));
+
+        let exit = finish(json!({"animation": {"name": "exit", "ms": 100, "delay": 0,
+            "ease": timing, "count": 1, "opacity": 0, "scale": 0.5, "shift": [0, 0, 8, 0]}}));
+        playing.change(exit, plain(RED, 1.0), [10.0, 10.0]);
+        assert_eq!(playing.shown(), plain(RED, 1.0));
+        playing.tick(2.0);
+        playing.tick(2.2);
+        let last = playing.shown();
+        assert_eq!((last.look.opacity, last.scale), (0.0, 0.5));
+        assert!(!playing.moves(0), "it holds its last frame");
+        playing.change(exit, plain(BLUE, 1.0), [10.0, 10.0]);
+        assert_eq!(playing.shown().look.opacity, 0.0);
 
         let spin = finish(json!({"animation": {"name": "spin", "ms": 1000, "delay": 0,
             "ease": [0, 0, 1, 1], "count": 0}}));

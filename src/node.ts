@@ -290,6 +290,8 @@ export class NativeNode {
 	id: (() => string | null) | null = null;
 	/** A checkbox or a radio button: what a press on it does. */
 	toggle: (() => void) | null = null;
+	/** A closed layer, which shows until its exit animations are over. */
+	leaving = false;
 	/** A `<select>`: a label may name it. */
 	select = false;
 	/** A scroll view's offset (dp), as last heard from the host. */

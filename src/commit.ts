@@ -131,6 +131,7 @@ const named = new Set<NativeNode>();
 const created = new WeakSet<NativeNode>();
 const byTag = new Map<number, NativeNode>();
 const lastChildren = new WeakMap<NativeNode, number[]>();
+const beforeCommitHooks: Array<() => void> = [];
 const afterCommitHooks: Array<() => void> = [];
 const commitListeners = new Set<() => void>();
 let mountedHost: OrbitHost | null = null;
@@ -160,10 +161,20 @@ function attend(what: keyof typeof attentive, target: NativeNode | null): void {
 	for (const listener of [...attentive[what]]) listener(target);
 }
 
-/** The mounted node with this `id`, the first of them. */
+function isLeaving(node: NativeNode): boolean {
+	for (let at: NativeNode | null = node; at; at = at.parent)
+		if (at.leaving) return true;
+	return false;
+}
+
+/** The mounted node with this `id`, the first of them; none in a closed layer. */
 export function namedNode(id: string): NativeNode | null {
 	for (const node of named)
-		if (byTag.get(node.tag) === node && untrack(() => node.id?.()) === id)
+		if (
+			byTag.get(node.tag) === node &&
+			untrack(() => node.id?.()) === id &&
+			!isLeaving(node)
+		)
 			return node;
 	return null;
 }
@@ -171,6 +182,11 @@ export function namedNode(id: string): NativeNode | null {
 /** The host the mounted tree commits to (layout reads, scrolling). */
 export function treeHost(): OrbitHost {
 	return mountedHost ?? currentHost();
+}
+
+/** Run `hook` as the next commit starts: every effect of this turn has run. */
+export function beforeCommit(hook: () => void): void {
+	beforeCommitHooks.push(hook);
 }
 
 /** Run `hook` once the next commit has reached the host (aurora's onMount timing). */
@@ -361,6 +377,7 @@ export class Root {
 	}
 
 	commit(): OrbitReport {
+		for (const hook of beforeCommitHooks.splice(0)) hook();
 		settlePlaces();
 		this.#scheduled = false;
 		const ops: unknown[] = this.#remount ? [["m", this.#tree.tag]] : [];

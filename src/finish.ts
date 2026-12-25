@@ -209,6 +209,16 @@ export function finishOf(
 	return Object.keys(out).length > 0 ? out : undefined;
 }
 
+/** How long the exit animations in `node` last, in ms; 0 when it has none. */
+export function exitOf(node: NativeNode): number {
+	const { animation } = (node.props.finish ?? {}) as Finish;
+	const own =
+		animation?.name === "exit"
+			? animation.delay + animation.ms * animation.count
+			: 0;
+	return Math.max(own, ...node.flatChildren().map(exitOf));
+}
+
 /** Keep a node's `finish` up to date with its style. */
 export function bindFinish(
 	node: NativeNode,

@@ -226,6 +226,8 @@ pub struct Scene {
     left_on: HashMap<i32, i32>,
     /// What had it when it went into each layer that had it.
     entered: Vec<(i32, i32)>,
+    /// A layer closed, whose exit may still play.
+    closed: bool,
     /// The layer that had it closed: what gets it back.
     pub back: Option<i32>,
     /// It got it from the keyboard: a ring shows where it is.
@@ -372,7 +374,9 @@ impl Scene {
             }
             12 => {
                 let said = serde_json::from_slice(r.blob()?).ok()?;
-                self.views.get_mut(&tag)?.says = Some(Box::new(Says::read(&said)));
+                let says = Says::read(&said);
+                self.closed |= says.layer && says.hidden;
+                self.views.get_mut(&tag)?.says = Some(Box::new(says));
             }
             14 => {
                 let said: Vec<(i32, usize, usize, Value)> =
@@ -512,9 +516,19 @@ impl Scene {
     /// Layers may have closed: the keyboard one of them had goes back to what
     /// had it before, itself in a layer still open.
     fn give_back(&mut self, had: bool) {
+        let hidden = |scene: &Scene, layer: i32| {
+            let says = scene.views.get(&layer).and_then(|view| view.says.as_ref());
+            says.is_none_or(|says| says.hidden)
+        };
+        if std::mem::take(&mut self.closed) {
+            let on = self.focus.and_then(|focus| self.layer_of(focus));
+            if on.is_some_and(|layer| hidden(self, layer)) {
+                self.focus = None;
+            }
+        }
         let (open, closed): (Vec<_>, Vec<_>) = std::mem::take(&mut self.entered)
             .into_iter()
-            .partition(|(layer, _)| self.views.contains_key(layer));
+            .partition(|(layer, _)| !hidden(self, *layer));
         self.entered = open;
         if had && self.focus.is_none() {
             let mut before = closed.iter().rev().map(|(_, from)| *from);
@@ -1246,9 +1260,14 @@ mod tests {
             scene.entering(tag);
             scene.focus = Some(tag);
         }
-        // The one that had it, then both: to what is left.
+        // The one that had it, once closed: its exit may still play.
+        let leaves = r#"[["u",20,{"semantics":{"layer":true,"hidden":true,"through":true}}]]"#;
+        commit(&mut host, &mut scene, leaves);
+        assert_eq!((scene.focus, scene.back.take()), (None, Some(13)));
+        scene.focus = Some(13);
         commit(&mut host, &mut scene, r#"[["k",1,[2,10]]]"#);
-        assert_eq!(scene.back.take(), Some(13));
+        assert_eq!((scene.focus, scene.back.take()), (Some(13), None));
+        // Then the other, gone at once: to what is left.
         scene.focus = Some(13);
         commit(&mut host, &mut scene, r#"[["k",1,[2]]]"#);
         assert_eq!(scene.back.take(), Some(2));

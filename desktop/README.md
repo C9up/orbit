@@ -230,6 +230,10 @@ is the window's and `textOf()` what an element shows. `pnpm demo:keys` builds it
 menu with them. On a phone they work the same, but nothing says
 `onPressOutside`.
 
+A closed layer stays until its exit animations are over (`data-closed:animate-out`
+once its `data-state` says `closed`), out of reach of the mouse, the keyboard and
+`id`s.
+
 When a layer that has the keyboard closes, it goes back to what had it before.
 `focusIn(id)` (`js/keyboard.ts`) gives it to the first thing in an element, a
 dialog's panel; with `aria-modal="true"` Tab stays in there.
@@ -256,8 +260,8 @@ window's thread plays them (`src/finish.rs`): a busy app does not stop them. One
 that never ends costs nothing once scrolled away.
 
 Not played: a text's colour and changes of size or layout, which come at once;
-other `@keyframes`; skews and 3D. What the app removes goes at once, without its
-`animate-out`.
+other `@keyframes`; skews and 3D. What the app removes from its page goes at once,
+without its `animate-out`; a layer that closes plays it.
 
 Each corner and each side of a border may differ (`rounded-t-xl`, `border-b`).
 A phone is sent none of this section and draws as before.

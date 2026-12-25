@@ -37,6 +37,7 @@ import {
 import { colorToArgb } from "./color.js";
 import {
 	afterCommit,
+	beforeCommit,
 	type MountOptions,
 	mountTree,
 	namedNode,
@@ -54,7 +55,7 @@ import {
 	E_ORBIT_NOT_MOUNTED,
 	E_ORBIT_UNSUPPORTED_ELEMENT,
 } from "./errors.js";
-import { bindFinish } from "./finish.js";
+import { bindFinish, exitOf } from "./finish.js";
 import { currentHost } from "./host.js";
 import type { KeyHandlers, KeyPress } from "./keys.js";
 import {
@@ -3389,12 +3390,18 @@ let openLayer = (
 	throw new E_ORBIT_NOT_MOUNTED();
 };
 
+/** The platform starts an exit a frame or two after it is told of it. */
+const EXIT_MARGIN = 50;
+
 function layerNode(
 	build: (ctx: Ctx) => Child[],
 	{ at }: OverlayOptions,
 	ctx: Ctx,
+	closed: () => boolean,
+	onGone: () => void,
 ): NativeNode {
-	const place = memo(() => at?.() ?? null);
+	const gone = signal(false);
+	const place = memo(() => (gone() ? null : (at?.() ?? null)));
 	// As text: a new place with the same ones restyles nothing.
 	const said = memo(() => JSON.stringify(place()?.vars ?? {}));
 	const vars = memo(() => {
@@ -3431,9 +3438,37 @@ function layerNode(
 			return style;
 		}),
 	);
+	const leaving = memo(() => closed() || at?.()?.leaving === true);
+	let exit: ReturnType<typeof setTimeout> | undefined;
+	const end = () => {
+		if (untrack(closed)) onGone();
+		else gone(true);
+	};
+	effect(() => {
+		node.leaving = leaving();
+		clearTimeout(exit);
+		if (!node.leaving) {
+			gone(false);
+			return;
+		}
+		untrack(() => {
+			if (currentHost().semantics !== true || (at && place() === null)) {
+				end();
+				return;
+			}
+			beforeCommit(() => {
+				if (!node.leaving) return;
+				const ms = exitOf(node);
+				// What the platform played holds its last frame until then.
+				if (ms > 0) exit = setTimeout(end, ms + EXIT_MARGIN);
+				else end();
+			});
+		});
+	});
+	collecting?.push(() => clearTimeout(exit));
 	if (currentHost().semantics !== true) return node;
 	// Not placed yet: nobody reads it, and no press stops at it.
-	const placed = memo(() => !at || place() !== null);
+	const placed = memo(() => !leaving() && (!at || place() !== null));
 	effect(() => {
 		const semantics: Semantics = placed()
 			? { layer: true }
@@ -3485,12 +3520,30 @@ export function mount(result: TemplateResult, options: MountOptions): Root {
 	);
 	const inBody = childCtx(body, top);
 	const layers = new Region();
+	/** What cuts the exits that play, by name. */
+	const leaving = new Map<string, () => void>();
 	openLayer = (build, options) => {
-		const [layer, disposers] = scoped(() => layerNode(build, options, inBody));
-		layers.set([...layers.items, layer]);
-		return () => {
+		const { name } = options;
+		if (name !== undefined) leaving.get(name)?.();
+		const closed = signal(false);
+		const remove = () => {
+			if (name !== undefined && leaving.get(name) === remove)
+				leaving.delete(name);
 			layers.set(layers.items.filter((other) => other !== layer));
 			for (const end of disposers.splice(0)) end();
+		};
+		const [layer, disposers] = scoped(() =>
+			layerNode(build, options, inBody, () => closed(), remove),
+		);
+		layers.set([...layers.items, layer]);
+		return () => {
+			if (disposers.length === 0) return;
+			if (untrack(() => closed())) {
+				remove();
+				return;
+			}
+			if (name !== undefined) leaving.set(name, remove);
+			closed(true);
 		};
 	};
 	const show = openLayer;
