@@ -421,7 +421,13 @@ fn too_large() -> String {
     format!("larger than {} MB", MAX_SOURCE >> 20)
 }
 
+#[cfg(not(feature = "network"))]
+fn download(_url: &str) -> Result<Vec<u8>, String> {
+    Err(crate::modules::lacks("network"))
+}
+
 /// https all the way, no larger than `MAX_SOURCE`.
+#[cfg(feature = "network")]
 fn download(url: &str) -> Result<Vec<u8>, String> {
     type Tools = (tokio::runtime::Runtime, reqwest::Client);
     static TOOLS: OnceLock<Result<Tools, String>> = OnceLock::new();

@@ -3,7 +3,7 @@
 
 use std::io;
 
-use reqwest::Url;
+use url::Url;
 
 /// Never `file:` nor a program's own scheme: a link can come from data.
 const SCHEMES: [&str; 4] = ["http", "https", "mailto", "tel"];

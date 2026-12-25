@@ -9,11 +9,15 @@
 
 // On Windows, no console opens beside the window.
 #![cfg_attr(all(windows, not(test)), windows_subsystem = "windows")]
+// Some is there for features that the app was built without.
+#![cfg_attr(not(feature = "full"), allow(dead_code, unused_imports))]
 
 mod access;
 mod assets;
+#[cfg(feature = "atlas")]
 mod atlas;
 mod clipboard;
+#[cfg(feature = "chronos")]
 mod engines;
 mod field;
 mod files;
@@ -21,10 +25,13 @@ mod finish;
 mod folders;
 mod gradient;
 mod images;
+#[cfg(feature = "single-instance")]
 mod instance;
 mod js;
 mod keyboard;
 mod links;
+#[cfg(feature = "login")]
+mod login;
 #[cfg(target_os = "macos")]
 mod macmenu;
 #[cfg(target_os = "macos")]
@@ -33,26 +40,35 @@ mod memory;
 mod menu;
 mod menubar;
 mod modules;
+#[cfg(feature = "notifications")]
 mod notify;
 mod opened;
 mod paint;
 mod pasted;
+#[cfg_attr(not(feature = "picker"), path = "off/picker.rs")]
 mod picker;
 mod place;
 mod pointer;
 mod room;
 mod scene;
+#[cfg(feature = "secure-store")]
 mod secure_store;
 mod selection;
+#[cfg_attr(not(feature = "spellcheck"), path = "off/spell.rs")]
 mod spell;
 mod splash;
+#[cfg(feature = "sqlite")]
 mod sqlite;
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(any(target_os = "macos", all(windows, feature = "tray")))]
 mod sysmenu;
 mod text;
+#[cfg_attr(not(feature = "tray"), path = "off/tray.rs")]
 mod tray;
+#[cfg(feature = "updates")]
 mod updates;
+#[cfg(feature = "vault")]
 mod vault;
+#[cfg_attr(not(feature = "network"), path = "off/web.rs")]
 mod web;
 mod window;
 mod windows;
@@ -76,7 +92,7 @@ const APP_NAME: Option<&str> = option_env!("ORBIT_APP_NAME");
 const APP_WIDTH: Option<&str> = option_env!("ORBIT_APP_WIDTH");
 const APP_HEIGHT: Option<&str> = option_env!("ORBIT_APP_HEIGHT");
 
-const USAGE: &str = "usage: orbit-desktop [app.hbc] [file…] [--id=com.example.app] [--assets=DIR] [--title=T] [--width=420] [--height=760] [--bench=600] [--uncapped]";
+const USAGE: &str = "usage: orbit-desktop [app.hbc] [file…] [--id=com.example.app] [--assets=DIR] [--title=T] [--width=420] [--height=760] [--bench=600] [--uncapped] [--hidden]";
 
 struct Args {
     /// Run this bytecode instead of the app built in.
@@ -106,6 +122,7 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Args, String> {
             place: None,
             bench_frames: 0,
             uncapped: false,
+            hidden: false,
         },
     };
     for arg in args {
@@ -138,6 +155,7 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Args, String> {
             }
             "--bench" => window.bench_frames = value.parse().map_err(|_| bad())?,
             "--uncapped" => window.uncapped = true,
+            "--hidden" => window.hidden = true,
             _ => return Err(bad()),
         }
     }
@@ -153,8 +171,13 @@ fn run(started: Instant) -> Result<i32, String> {
     }
     // The bench measures the same window each time, next to another app.
     let benching = args.window.bench_frames > 0;
-    if APP.is_some() && args.app.is_none() && !benching && !instance::enter(&args.files) {
-        return Ok(0);
+    if APP.is_some() && args.app.is_none() && !benching {
+        #[cfg(feature = "single-instance")]
+        if !instance::enter(&args.files, args.window.hidden) {
+            return Ok(0);
+        }
+        #[cfg(feature = "login")]
+        login::start(folders::program());
     }
     opened::add(std::mem::take(&mut args.files));
     if !benching && !args.sized {
@@ -176,6 +199,7 @@ fn run(started: Instant) -> Result<i32, String> {
         (None, None) => return Err(USAGE.to_owned()),
     }
     let report = window::run(args.window);
+    #[cfg(feature = "single-instance")]
     instance::leaving();
     let report = report.map_err(|e| format!("the window failed: {e}"))?;
     // What the app asked to keep is kept, even asked right before closing.
@@ -248,9 +272,12 @@ fn main() {
         1
     });
     pasted::forget();
+    #[cfg(feature = "notifications")]
     notify::leave();
     // An update opens the app again.
+    #[cfg(feature = "single-instance")]
     instance::left();
+    #[cfg(feature = "updates")]
     updates::install();
     std::process::exit(code);
 }
@@ -271,13 +298,14 @@ mod tests {
             "--title=a=b",
             "--bench=60",
             "--uncapped",
+            "--hidden",
         ])
         .unwrap();
         assert_eq!(parsed.app.as_deref(), Some("app.hbc"));
         assert_eq!(parsed.id.as_deref(), Some("com.example.app"));
         assert_eq!(parsed.window.title, "a=b");
         assert_eq!(parsed.window.bench_frames, 60);
-        assert!(parsed.window.uncapped);
+        assert!(parsed.window.uncapped && parsed.window.hidden);
     }
 
     #[test]

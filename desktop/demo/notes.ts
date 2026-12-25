@@ -1,9 +1,11 @@
 /** Notes kept in a local database by atlas, exported to a file and imported
- * from one the user chooses: closed and opened again, the app finds them. */
+ * from one the user chooses: closed and opened again, the app finds them. Its
+ * icon by the clock has it opened at login. */
 import { openDatabase } from "@c9up/atlas/orbit";
 import { BaseModel, Column, PrimaryKey } from "@c9up/atlas/orm";
 import { BaseSchema } from "@c9up/atlas/schema";
 import { component, each, html, signal } from "@c9up/aurora/core";
+import { openAtLogin, opensAtLogin } from "../js/login.js";
 import {
 	onOpenFiles,
 	openFile,
@@ -11,6 +13,7 @@ import {
 	saveFile,
 } from "../js/picker.js";
 import { run } from "../js/run.js";
+import { tray } from "../js/tray.js";
 import { checkForUpdate, type Update } from "../js/updates.js";
 
 const TEXT = [{ name: "Text", extensions: ["txt"] }];
@@ -43,6 +46,7 @@ const Notes = component(() => {
 	const draft = signal("");
 	const status = signal("Opening…");
 	const update = signal<Update | null>(null);
+	const atLogin = signal(opensAtLogin());
 
 	const attempt = (work: () => Promise<string>) =>
 		work().then(
@@ -99,6 +103,24 @@ const Notes = component(() => {
 		found.restart();
 		return "Restarting…";
 	};
+	const toggleLogin = async () => {
+		openAtLogin(!atLogin(), { hidden: true });
+		atLogin(opensAtLogin());
+		return atLogin() ? "Opens at login, by the clock" : "Opens when asked to";
+	};
+	tray(() => ({
+		title: `${notes().length} notes`,
+		items: [
+			{ role: "show" },
+			{
+				label: "Open at login",
+				checked: atLogin(),
+				run: () => attempt(toggleLogin),
+			},
+			"separator",
+			{ role: "quit" },
+		],
+	}));
 	attempt(load);
 	// Opened with the app: a text file double-clicked.
 	onOpenFiles((files) =>

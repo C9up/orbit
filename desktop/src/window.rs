@@ -58,6 +58,10 @@ const PAGE: f32 = 0.9;
 /// for this long.
 const SETTLING: Duration = Duration::from_millis(500);
 
+/// Started without its window, how long the app has for its icon to show, until
+/// the window opens all the same. The system's panel may start after the app.
+const ICON_SHOWS: Duration = Duration::from_secs(20);
+
 /// How long the caret shows, then hides.
 const BLINK: Duration = Duration::from_millis(530);
 /// Clicks closer than this, in time and in dp, make a double click.
@@ -240,6 +244,8 @@ pub struct Options {
     pub bench_frames: usize,
     /// Present without waiting for the screen.
     pub uncapped: bool,
+    /// Start in the icon by the clock, the window not open.
+    pub hidden: bool,
 }
 
 #[derive(Default)]
@@ -525,6 +531,10 @@ struct App {
     /// Its GPU, once ready; and the app's window until then.
     preparing: Receiver<Result<Gpu, String>>,
     boot: Option<Boot>,
+    /// Started without its window, which never opened yet.
+    asleep: bool,
+    /// When it is to open if the icon does not show.
+    wakes: Option<Instant>,
     /// When a window last took over from what Windows showed in it.
     fresh: Option<Instant>,
     /// The window all below is about, and the scene looks at (`enter`).
@@ -609,6 +619,8 @@ pub fn run(options: Options) -> Result<Report, String> {
         gpu: None,
         preparing,
         boot: None,
+        asleep: options.hidden,
+        wakes: options.hidden.then(|| Instant::now() + ICON_SHOWS),
         fresh: None,
         win: Win::new(0, options.title.clone()),
         options,
@@ -774,6 +786,19 @@ fn prepare() -> Receiver<Result<Gpu, String>> {
         .name("gpu".to_owned())
         .spawn(work);
     ready
+}
+
+/// What draws in this window: what does already, or what is ready if it can.
+fn gpu_in<'a>(
+    gpu: &'a mut Option<Gpu>,
+    ready: Option<Gpu>,
+    window: &Arc<Window>,
+) -> Result<&'a mut Gpu, String> {
+    if gpu.is_none() {
+        let ready = ready.and_then(|mut gpu| gpu.suits(window).then_some(gpu));
+        *gpu = Some(ready.map_or_else(|| Gpu::of(window), Ok)?);
+    }
+    gpu.as_mut().ok_or_else(|| "no GPU to draw with".to_owned())
 }
 
 /// A small picture with some of all there is to draw.
@@ -1105,10 +1130,15 @@ impl App {
             resizable: asked.resizable,
             place,
         };
-        let Some(gpu) = &mut self.gpu else {
-            return;
-        };
-        let shown = make(event_loop, &look).and_then(|boot| gpu.show(boot, self.options.uncapped));
+        let shown = make(event_loop, &look).and_then(|boot| {
+            // Before the app's own window, there may be no GPU yet.
+            let ready = match self.gpu {
+                Some(_) => None,
+                None => self.preparing.recv().ok().and_then(Result::ok),
+            };
+            let gpu = gpu_in(&mut self.gpu, ready, &boot.window)?;
+            gpu.show(boot, self.options.uncapped)
+        });
         match shown {
             Ok((screen, _)) => {
                 let mut win = Win::new(asked.id, asked.title);
@@ -1171,7 +1201,8 @@ impl App {
     fn hidden(&self) -> bool {
         let mut all = self.others.iter().chain([&self.win]);
         let own = all.find(|win| win.id == 0);
-        self.gpu.is_some() && own.is_some_and(|win| win.screen.is_none())
+        let ran = self.asleep || self.gpu.is_some();
+        ran && self.boot.is_none() && own.is_some_and(|win| win.screen.is_none())
     }
 
     /// Open the app's own window again, where it was.
@@ -1190,6 +1221,9 @@ impl App {
                 screen.window.set_visible(true);
             }
             return;
+        }
+        if self.asleep {
+            return self.open_own(event_loop);
         }
         let Some(gpu) = &mut self.gpu else {
             return;
@@ -1403,14 +1437,15 @@ impl App {
     fn boot(&mut self, event_loop: &ActiveEventLoop) {
         // The splash stays until the app has something to show, or waits for a
         // frame to go on.
-        let idle = lock(&POSTS).is_empty() && !JS_FRAME.load(Ordering::Acquire);
+        let idle = lock(&POSTS).is_empty()
+            && !JS_FRAME.load(Ordering::Acquire)
+            && self.scene.root.is_none();
         if self.boot.is_none() || idle {
             return;
         }
         let ready = match self.preparing.try_recv() {
-            Err(TryRecvError::Empty) => return,
-            Err(TryRecvError::Disconnected) => Err("the GPU's thread stopped".to_owned()),
-            Ok(ready) => ready,
+            Err(TryRecvError::Empty) if self.gpu.is_none() => return,
+            ready => ready.ok().and_then(Result::ok),
         };
         let Some(mut boot) = self.boot.take() else {
             return;
@@ -1418,17 +1453,10 @@ impl App {
         // One at a time draws in a window.
         boot.splash = None;
         let heard = std::mem::take(&mut boot.heard);
-        let ready = ready
-            .ok()
-            .and_then(|mut gpu: Gpu| gpu.suits(&boot.window).then_some(gpu));
-        let gpu = ready.map_or_else(|| Gpu::of(&boot.window), Ok);
+        let gpu = gpu_in(&mut self.gpu, ready, &boot.window);
         let size = boot.window.inner_size();
         let id = boot.window.id();
-        let shown = gpu.and_then(|mut gpu| {
-            let shown = gpu.show(boot, self.options.uncapped)?;
-            self.gpu = Some(gpu);
-            Ok(shown)
-        });
+        let shown = gpu.and_then(|gpu| gpu.show(boot, self.options.uncapped));
         match shown {
             Ok((screen, adapter)) => {
                 self.win.screen = Some(screen);
@@ -1441,9 +1469,47 @@ impl App {
         // The window manager had the last word on the size.
         self.win.note_place();
         self.resized(size);
-        self.redraw();
+        self.redraw_all();
         for event in heard {
             self.window_event(event_loop, id, event);
+        }
+    }
+
+    /// Open the app's own window for the first time.
+    fn open_own(&mut self, event_loop: &ActiveEventLoop) {
+        (self.asleep, self.wakes) = (false, None);
+        let place = self.options.place.map(|at| at.on(&monitors(event_loop)));
+        self.win.place = place;
+        let look = Look {
+            id: 0,
+            title: &self.win.title,
+            size: place.map_or((self.options.width, self.options.height), |place| {
+                place.size
+            }),
+            least: self.win.least,
+            resizable: true,
+            place,
+        };
+        match make(event_loop, &look) {
+            Ok(mut boot) => {
+                boot.splash = Splash::new(&boot.window);
+                boot.window.request_redraw();
+                self.boot = Some(boot);
+            }
+            Err(failure) => self.fail(event_loop, failure),
+        }
+    }
+
+    /// Asleep, and nothing shows that the app runs: its window does.
+    fn wake(&mut self, event_loop: &ActiveEventLoop) {
+        let Some(until) = self.wakes else { return };
+        if Instant::now() < until {
+            return event_loop.set_control_flow(ControlFlow::WaitUntil(until));
+        }
+        self.wakes = None;
+        event_loop.set_control_flow(ControlFlow::Wait);
+        if !self.tray.keeps() {
+            self.unhide(event_loop);
         }
     }
 
@@ -2719,28 +2785,8 @@ impl App {
 
 impl ApplicationHandler<()> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.gpu.is_some() || self.boot.is_some() {
-            return;
-        }
-        let place = self.options.place.map(|at| at.on(&monitors(event_loop)));
-        self.win.place = place;
-        let look = Look {
-            id: 0,
-            title: &self.options.title,
-            size: place.map_or((self.options.width, self.options.height), |place| {
-                place.size
-            }),
-            least: (0.0, 0.0),
-            resizable: true,
-            place,
-        };
-        match make(event_loop, &look) {
-            Ok(mut boot) => {
-                boot.splash = Splash::new(&boot.window);
-                boot.window.request_redraw();
-                self.boot = Some(boot);
-            }
-            Err(failure) => self.fail(event_loop, failure),
+        if self.gpu.is_none() && self.boot.is_none() && !self.asleep {
+            self.open_own(event_loop);
         }
     }
 
@@ -2766,6 +2812,7 @@ impl ApplicationHandler<()> for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         self.close_others(event_loop);
+        self.wake(event_loop);
         self.in_each(|app| app.attend_drag(event_loop));
     }
 

@@ -171,22 +171,8 @@ fn replaces_a_whole_file_or_none() {
 }
 
 #[test]
-fn is_in_an_appimage_only_from_its_folder() {
-    let folder = folder("place").canonicalize().unwrap();
-    let image = folder.join("app.AppImage");
-    fs::write(&image, "").unwrap();
-    let place = |program: &str| {
-        Place::on_linux(
-            Path::new(program),
-            Some(image.clone()),
-            Some(folder.clone()),
-        )
-    };
-    let inside = folder.join("usr").join("bin").join("app");
-    let ours = place(&inside.to_string_lossy());
-    assert_eq!(ours, Place::AppImage(image.clone()));
-    assert!(ours.installs());
-    assert_eq!(place("/usr/bin/app"), Place::Other("deb"));
+fn only_an_appimage_and_windows_replace_themselves() {
+    assert!(Place::AppImage(PathBuf::from("a")).installs());
+    assert!(Place::Windows.installs());
     assert!(!Place::Other("deb").installs());
-    fs::remove_dir_all(folder).unwrap();
 }

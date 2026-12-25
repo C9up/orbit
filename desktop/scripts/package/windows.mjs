@@ -181,6 +181,9 @@ Section Uninstall
   DeleteRegKey HKCU "${uninstall}"
   ; The name of its notifications: src/notify/windows.rs.
   DeleteRegKey HKCU "Software\\Classes\\AppUserModelId\\${app.id}"
+  ; Opening at login: src/login/windows.rs.
+  DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "${app.id}"
+  DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\StartupApproved\\Run" "${app.id}"
 ${all(withdrawn)}SectionEnd
 `;
 }

@@ -15,6 +15,7 @@ import { basename, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { app as compile, executable as build, root, styles } from "./app.mjs";
 import { config } from "./package/config.mjs";
+import { missing } from "./package/features.mjs";
 import { ico, read, sizes } from "./package/icons.mjs";
 import { appImage, deb } from "./package/linux.mjs";
 import { dmg } from "./package/mac.mjs";
@@ -26,7 +27,14 @@ const USUAL = { linux: "deb,appimage", win32: "nsis", darwin: "dmg" };
 
 async function executableOf(app, icon, work) {
 	const table = styles(app.css, work);
-	const bytecode = await compile(app.entry, join(work, "app.js"), table);
+	const bytecode = await compile(app.entry, join(work, "app.js"), table, {
+		metafile: true,
+		onBundled({ metafile }) {
+			const lacks = missing(app.features, metafile.inputs, root);
+			if (lacks.length)
+				throw new Error(`the app uses ${lacks.join(", ")}: add to “features” in its desktop.json`);
+		},
+	});
 	const [png] = [...sizes(icon, [256]).values()];
 	const [shown, shell] = [join(work, "icon.png"), join(work, "icon.ico")];
 	writeFileSync(shown, png);
@@ -47,7 +55,7 @@ async function executableOf(app, icon, work) {
 		ORBIT_APP_ICO: shell,
 		// Another Linux has another ICU.
 		ORBIT_STATIC_ICU: "1",
-	});
+	}, app.features);
 }
 
 const { values, positionals } = parseArgs({

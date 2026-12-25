@@ -50,6 +50,28 @@ pub fn cache(folder: &str) -> Result<PathBuf, Failure> {
     own(dirs::cache_dir(), folder)
 }
 
+/// The AppImage the app runs from, if it is one.
+pub fn app_image() -> Option<PathBuf> {
+    let named = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    image_of(
+        &std::env::current_exe().ok()?,
+        named("APPIMAGE")?,
+        named("APPDIR")?,
+    )
+}
+
+/// What an AppImage sets, the programs it starts inherit: this one is in it
+/// only if it runs from its folder.
+fn image_of(program: &Path, image: PathBuf, inside: PathBuf) -> Option<PathBuf> {
+    let ours = program.starts_with(inside.canonicalize().ok()?);
+    image.canonicalize().ok().filter(|_| ours)
+}
+
+/// What opens the app: an AppImage, not the program in it.
+pub fn program() -> PathBuf {
+    app_image().unwrap_or_else(|| std::env::current_exe().unwrap_or_default())
+}
+
 /// Make a folder and those above it, for this user alone.
 pub fn make(path: &Path) -> std::io::Result<()> {
     let mut builder = std::fs::DirBuilder::new();
@@ -100,5 +122,18 @@ mod tests {
         ] {
             assert!(!is_name(name), "{name}");
         }
+    }
+
+    #[test]
+    fn an_appimage_is_known_from_what_it_starts() {
+        let folder = std::env::temp_dir().join(format!("orbit-image-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let folder = folder.canonicalize().unwrap();
+        let image = folder.join("app.AppImage");
+        std::fs::write(&image, "").unwrap();
+        let of = |program: &Path| image_of(program, image.clone(), folder.clone());
+        assert_eq!(of(&folder.join("usr/bin/app")), Some(image.clone()));
+        assert_eq!(of(Path::new("/usr/bin/app")), None);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }
