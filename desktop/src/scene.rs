@@ -8,7 +8,7 @@ use std::ops::Range;
 
 use parley::Layout;
 use serde_json::Value;
-use vello::kurbo::{BezPath, Cap, Join, Point};
+use vello::kurbo::{Affine, BezPath, Cap, Join, Point};
 use vello::peniko::Fill;
 use winit::keyboard::NamedKey;
 
@@ -208,6 +208,11 @@ impl View {
     }
 
     /// Whether a point of its frame is on it.
+    /// From its own space to its parent's.
+    pub fn place(&self, parent: Affine) -> Affine {
+        crate::paint::place(self, &self.shown(), parent)
+    }
+
     fn covers(&self, x: f32, y: f32) -> bool {
         let within = |[left, top, w, h]: [f32; 4]| {
             (left..left + w).contains(&x) && (top..top + h).contains(&y)
@@ -632,18 +637,29 @@ impl Scene {
         walk(self, self.root?, tag, &mut path).then_some(path)
     }
 
-    /// Where a view's corner is in the window.
-    pub fn origin_of(&self, tag: i32) -> Option<(f32, f32)> {
-        let mut origin = (0.0, 0.0);
+    /// From a view's own space to the window's, what scales it counted.
+    pub fn place_of(&self, tag: i32) -> Option<Affine> {
+        let mut place = Affine::IDENTITY;
         for at in self.path_to(tag)? {
             let view = self.views.get(&at)?;
-            origin.0 += view.frame[0] + view.animated.translate.0;
-            origin.1 += view.frame[1] + view.animated.translate.1;
+            place = view.place(place);
             if at != tag {
-                origin.1 -= view.scroll;
+                place *= Affine::translate((0.0, -f64::from(view.scroll)));
             }
         }
-        Some(origin)
+        Some(place)
+    }
+
+    /// Where a view's corner is in the window.
+    #[cfg(test)]
+    pub fn origin_of(&self, tag: i32) -> Option<(f32, f32)> {
+        let Point { x, y } = self.place_of(tag)? * Point::ORIGIN;
+        Some((x as f32, y as f32))
+    }
+
+    /// A point of the window in a view's own space.
+    pub fn within(&self, tag: i32, x: f32, y: f32) -> Option<(f32, f32)> {
+        across(self.place_of(tag)?, x, y)
     }
 
     /// Whether the keyboard can go to this view, wherever it is.
@@ -989,14 +1005,14 @@ impl Scene {
 
     /// The wheel over (x, y): the innermost scroll view that can still go
     /// that way takes it. `smooth` glides there (a notched wheel).
-    pub fn wheel(&mut self, x: f32, y: f32, dy: f32, smooth: bool) {
+    pub fn wheel(&mut self, x: f32, y: f32, dy: f32, smooth: bool) -> bool {
         for tag in self.path_at(x, y).into_iter().rev() {
             let range = self.scroll_range(tag);
             let Some(view) = self.views.get_mut(&tag) else {
                 continue;
             };
             if view.field.as_mut().is_some_and(|field| field.wheel(dy)) {
-                return;
+                return true;
             }
             let target = (view.scroll_target + dy).clamp(0.0, range);
             if view.kind != Kind::Scroll || target == view.scroll_target {
@@ -1008,8 +1024,9 @@ impl Scene {
             if !smooth {
                 view.scroll = target;
             }
-            return;
+            return true;
         }
+        false
     }
 
     /// Advance the glides by `dt` seconds; true while one is under way.
@@ -1085,8 +1102,9 @@ impl Scene {
         if !view.animated.visible || (through && says.is_some_and(|says| says.layer)) {
             return false;
         }
-        let x = x - view.frame[0] - view.animated.translate.0;
-        let y = y - view.frame[1] - view.animated.translate.1;
+        let Some((x, y)) = across(view.place(Affine::IDENTITY), x, y) else {
+            return false;
+        };
         let covers = view.covers(x, y);
         if !covers && (view.effects.clip || view.kind == Kind::Scroll) {
             return false;
@@ -1103,6 +1121,15 @@ impl Scene {
         }
         hit
     }
+}
+
+/// (x, y) before `place` moved it; None when it shrinks all to nothing.
+fn across(place: Affine, x: f32, y: f32) -> Option<(f32, f32)> {
+    if place.determinant() == 0.0 {
+        return None;
+    }
+    let point = place.inverse() * Point::new(f64::from(x), f64::from(y));
+    Some((point.x as f32, point.y as f32))
 }
 
 /// `orbit_host::vector`'s encoding.
@@ -1355,6 +1382,26 @@ mod tests {
             ["k",3,[4,5,6]],["k",2,[3]],["k",1,[2]],["r",1]]"#,
         );
         (host, scene)
+    }
+
+    #[test]
+    fn what_is_scaled_is_hit_where_it_is_drawn() {
+        let (mut host, mut scene) = (Host::default(), Scene::default());
+        commit(
+            &mut host,
+            &mut scene,
+            r#"[["c",1,"RCTView",{}],
+            ["c",2,"RCTView",{"width":0,"height":0,"shiftX":10,"finish":{"scale":2}}],
+            ["c",3,"RCTView",{"position":"absolute","left":20,"width":30,"height":10}],
+            ["k",2,[3]],["k",1,[2]],["r",1]]"#,
+        );
+        // 10 + 2 × 20 to 10 + 2 × 50, and 20 tall.
+        assert_eq!(scene.path_at(49.0, 5.0), [1]);
+        assert_eq!(scene.path_at(51.0, 19.0), [1, 2, 3]);
+        assert_eq!(scene.path_at(109.0, 5.0), [1, 2, 3]);
+        assert_eq!(scene.path_at(111.0, 5.0), [1]);
+        assert_eq!(scene.origin_of(3), Some((50.0, 0.0)));
+        assert_eq!(scene.within(3, 60.0, 10.0), Some((5.0, 5.0)));
     }
 
     #[test]

@@ -627,10 +627,16 @@ export function mountTree(tree: NativeNode, options: MountOptions): Root {
 		if (type === "topWheel") {
 			let at = byTag.get(tag) ?? null;
 			while (at && !at.wheel) at = at.parent;
+			const more: { [key: string]: unknown } = data ? JSON.parse(data) : {};
 			tell(at?.wheel ?? undefined, {
 				type: "wheel",
 				deltaX: x,
 				deltaY: y,
+				pageX: Number(more.pageX ?? 0),
+				pageY: Number(more.pageY ?? 0),
+				ctrlKey: more.ctrlKey === true,
+				shiftKey: more.shiftKey === true,
+				metaKey: more.metaKey === true,
 				preventDefault() {},
 			});
 			return;

@@ -11,6 +11,7 @@ use accesskit::{
     TreeInfo, TreeUpdate,
 };
 use serde_json::Value;
+use vello::kurbo;
 
 use crate::menu::Menu;
 use crate::scene::{Kind, Scene, View};
@@ -242,6 +243,12 @@ struct Builder<'a> {
     focused: bool,
 }
 
+/// A box of a view's own space (x, y, width, height) in the window.
+fn bounds(place: kurbo::Affine, [x, y, w, h]: [f64; 4]) -> Rect {
+    let shown = place.transform_rect_bbox(kurbo::Rect::new(x, y, x + w, y + h));
+    Rect::new(shown.x0, shown.y0, shown.x1, shown.y1)
+}
+
 impl Builder<'_> {
     /// The text of the elements an `aria-labelledby` lists.
     fn named(&self, ids: &str) -> String {
@@ -253,8 +260,8 @@ impl Builder<'_> {
     }
 
     /// Nodes for `tag` and what it holds, those directly under its parent in
-    /// `out`. `x`, `y`: where its parent's content starts, in dp.
-    fn add(&mut self, tag: i32, x: f64, y: f64, out: &mut Vec<NodeId>) {
+    /// `out`. `place`: from its parent's content to the window, in dp.
+    fn add(&mut self, tag: i32, place: kurbo::Affine, out: &mut Vec<NodeId>) {
         let Some(view) = self.scene.views.get(&tag) else {
             return;
         };
@@ -264,9 +271,9 @@ impl Builder<'_> {
         if !view.animated.visible || said.hidden {
             return;
         }
-        let [left, top, w, h] = view.frame.map(f64::from);
-        let (dx, dy) = view.animated.translate;
-        let (x, y) = (x + left + f64::from(dx), y + top + f64::from(dy));
+        let [_, _, w, h] = view.frame.map(f64::from);
+        let place = view.place(place);
+        let content_at = place * kurbo::Affine::translate((0.0, -f64::from(view.scroll)));
         let (kind, scroll) = (view.kind, f64::from(view.scroll));
         let children = view.children.clone();
 
@@ -274,12 +281,12 @@ impl Builder<'_> {
         let laid_out = w > 0.0 || h > 0.0;
         let Some(role) = role_of(view, said).filter(|_| laid_out) else {
             for child in children {
-                self.add(child, x, y - scroll, out);
+                self.add(child, content_at, out);
             }
             return;
         };
         let mut node = Node::new(role);
-        node.set_bounds(Rect::new(x, y, x + w, y + h));
+        node.set_bounds(bounds(place, [0.0, 0.0, w, h]));
         let label = if !said.labelled_by.is_empty() {
             self.named(&said.labelled_by)
         } else if !said.label.is_empty() {
@@ -304,7 +311,7 @@ impl Builder<'_> {
         match kind {
             _ if role == Role::ComboBox => node.set_value(content(self.scene, tag)),
             Kind::Text if role == Role::Label => node.set_value(content(self.scene, tag)),
-            Kind::Input => inside = self.field(&mut node, tag, x, y),
+            Kind::Input => inside = self.field(&mut node, tag, place),
             Kind::Scroll => {
                 let range = f64::from(self.scene.scroll_range(tag));
                 node.set_scroll_y(scroll);
@@ -323,7 +330,7 @@ impl Builder<'_> {
         // What named it is not read again; what can be reached in it is.
         if !named_by_content(role) || self.scene.holds_focusable(tag) {
             for child in children {
-                self.add(child, x, y - scroll, &mut inside);
+                self.add(child, content_at, &mut inside);
             }
         }
         if !label.is_empty() {
@@ -336,7 +343,7 @@ impl Builder<'_> {
     }
 
     /// A field's text: a run per line, and the selection in them.
-    fn field(&mut self, node: &mut Node, tag: i32, x: f64, y: f64) -> Vec<NodeId> {
+    fn field(&mut self, node: &mut Node, tag: i32, place: kurbo::Affine) -> Vec<NodeId> {
         let Some(view) = self.scene.views.get_mut(&tag) else {
             return Vec::new();
         };
@@ -375,13 +382,7 @@ impl Builder<'_> {
         let mut ids = Vec::new();
         for (index, line) in lines.iter().enumerate() {
             let mut run = Node::new(Role::TextRun);
-            let [left, top, width, height] = line.area.map(f64::from);
-            run.set_bounds(Rect::new(
-                x + left,
-                y + top,
-                x + left + width,
-                y + top + height,
-            ));
+            run.set_bounds(bounds(place, line.area.map(f64::from)));
             run.set_value(line.text.clone());
             run.set_character_lengths(line.lengths.clone());
             run.set_word_starts(line.words.clone());
@@ -506,7 +507,7 @@ pub fn tree(scene: &mut Scene, menu: Option<&Menu>, title: &str, scale: f64) -> 
     };
     let mut children = Vec::new();
     if let Some(root) = root {
-        builder.add(root, 0.0, 0.0, &mut children);
+        builder.add(root, kurbo::Affine::IDENTITY, &mut children);
     }
     let focus = builder.scene.focus.filter(|_| builder.focused);
     // A list's button keeps the keyboard: the reader is told of the choice.

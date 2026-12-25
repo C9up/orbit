@@ -285,11 +285,20 @@ export type DragHandlers = {
 	[type in FileDrag["type"]]?: (event: FileDrag) => void;
 };
 
-/** What `@wheel` is given: a scroll sideways, in dp. */
+/**
+ * What `@wheel` is given: a scroll sideways, one with Ctrl (a trackpad's pinch
+ * too) or one nothing under the pointer took, in dp.
+ */
 export interface WheelMove {
 	readonly type: "wheel";
 	readonly deltaX: number;
 	readonly deltaY: number;
+	/** Where the pointer is, in the window. */
+	readonly pageX: number;
+	readonly pageY: number;
+	readonly ctrlKey: boolean;
+	readonly shiftKey: boolean;
+	readonly metaKey: boolean;
 	preventDefault(): void;
 }
 

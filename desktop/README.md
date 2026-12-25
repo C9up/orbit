@@ -268,6 +268,8 @@ the element did, by a scroll: a list walked by the keyboard under a resting
 mouse ignores the latter.
 
 `@wheel` is a trackpad moved sideways, or the wheel with Shift: `deltaX`, in px.
+One with Ctrl (or a pinch, on a Mac) and one that scrolls nothing are told too,
+with `deltaY`, `ctrlKey` and where the pointer is, `pageX` and `pageY`.
 Up and down scrolls by itself. `revealEnd(id)` scrolls to the end what scrolls in
 an element, a log that grows; `scrollTo(id, y, { smooth })` to a place in it.
 `scrollOf(id)` says how far it is, of how much, and `watchScroll(id, listener)`

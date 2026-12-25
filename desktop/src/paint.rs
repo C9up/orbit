@@ -101,7 +101,7 @@ fn paint_view(scene: &mut Scene, canvas: &mut Canvas, tag: i32, parent: Affine, 
 }
 
 /// From a view's own space to the window's.
-fn place(view: &View, shown: &Shown, parent: Affine) -> Affine {
+pub fn place(view: &View, shown: &Shown, parent: Affine) -> Affine {
     let [x, y, w, h] = view.frame.map(f64::from);
     let (dx, dy) = view.animated.translate;
     let [shift_x, shift_y] = shown.shift;
