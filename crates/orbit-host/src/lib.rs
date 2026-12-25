@@ -837,7 +837,8 @@ fn put_family(out: &mut Vec<u8>, style: &TextStyle) {
 
 // ---------------------------------------------------------------- encoding
 
-/// A run's flags: bit 0 bold (600 and up), bit 1 italic, bits 4.. the weight.
+/// A run's flags: bit 0 bold (600 and up), bit 1 italic, bits 4 to 13 the
+/// weight.
 fn run_flags(style: &TextStyle) -> i32 {
     let weight = i32::from(style.weight.unwrap_or(400).clamp(1, 1000));
     i32::from(weight >= 600)
@@ -1029,7 +1030,14 @@ impl Host {
             return Ok((out, String::new()));
         }
         let said = walk.elements.iter().map(|&(tag, start, end)| {
-            let says = self.nodes.get(&tag).and_then(|n| n.props.get("semantics"));
+            let node = self.nodes.get(&tag);
+            let mut says = node.and_then(|n| n.props.get("semantics")).cloned();
+            // The colour behind its words, and how round its corners are.
+            let look = node.map(|n| visual_of(&n.props)).unwrap_or_default();
+            if let (Some(Value::Object(says)), Some(fill)) = (&mut says, look.background) {
+                says.insert("fill".to_owned(), Value::from(fill));
+                says.insert("round".to_owned(), Value::from(look.radius));
+            }
             serde_json::json!([tag, start, end, says])
         });
         Ok((out, Value::Array(said.collect()).to_string()))

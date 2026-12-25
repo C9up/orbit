@@ -175,6 +175,22 @@ One dialog at a time: another fails with `E_ORBIT_PICKER_BUSY`. On Linux they
 come from xdg-desktop-portal, or else from zenity; without either,
 `E_ORBIT_PICKER_UNAVAILABLE`.
 
+`pickFiles({ accept: "image/*,.pdf", multiple: true })` gives them as `File`s
+instead, like `<input type="file">`: read by `text()` or `arrayBuffer()`, sent in
+a `FormData` without crossing to JS, shown by `URL.createObjectURL`. So do files
+dropped on the window, in `event.dataTransfer.files`:
+
+```ts
+html`<div @dragenter=${light} @dragleave=${dim} @drop=${(event) =>
+	add(event.dataTransfer.files)}></div>`;
+```
+
+`@dragenter` and `@dragleave` are told once per element, not for each child.
+Under Wayland the system does not tell this window of a drag; there, only the
+dialogs give files.
+
+`navigator.clipboard` has `readText()` and `writeText()`.
+
 ## Images
 
 `<img src>` takes what it takes on a phone: `https://`, a file's address
@@ -244,6 +260,10 @@ keyboard, with `clientX` and `clientY`. A field keeps its own menu.
 `@mouseenter` and `@mouseleave` say, in `event.moved`, whether the mouse moved or
 the element did, by a scroll: a list walked by the keyboard under a resting
 mouse ignores the latter.
+
+`@wheel` is a trackpad moved sideways, or the wheel with Shift: `deltaX`, in px.
+Up and down scrolls by itself. `revealEnd(id)` scrolls to the end what scrolls in
+an element, a log that grows.
 
 `<input type="checkbox">` and `type="radio"` are pressed, by the mouse, the
 keyboard or their `<label>`; `checked:` and `peer-checked:` follow.
@@ -351,7 +371,7 @@ one on screen and is drawn again with more.
 ## Not there
 
 - The blue ring cannot be turned off (`outline-none`). An inline element's
-  padding, border and background are not drawn.
+  padding and border are not drawn.
 - `preventDefault()` on what is typed in a field, Enter, Tab and the up and
   down arrows aside.
 - In a field: spell checking, scrolling while a selection is
@@ -361,7 +381,8 @@ one on screen and is drawn again with more.
 - Dragging the scrollbar, selecting text outside a field, several windows, menu bars.
 - `<select multiple>`, refused by name.
 - The user's folders: a dialog chooses files only, and what it chose is
-  forgotten when the app closes. The Linux dialog's “read-only” is not heeded. Dropping files on the window.
+  forgotten when the app closes. The Linux dialog's “read-only” is not heeded. Dragging
+  files out of the window.
 - Files read or written piece by piece: they cross to JS whole, as base64, up
   to 256 MB for the user's.
 - npm packages that need Node, atlas and chronos aside. atlas's own commands

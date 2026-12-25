@@ -10,8 +10,7 @@ use std::ops::Range;
 
 use parley::editing::PlainEditorDriver;
 use parley::{
-    Alignment, BoundingBox, FontFamily, FontStyle, FontWeight, GenericFamily, Layout, PlainEditor,
-    StyleProperty,
+    Alignment, BoundingBox, FontFamily, FontStyle, FontWeight, Layout, PlainEditor, StyleProperty,
 };
 use serde_json::Value;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
@@ -161,9 +160,9 @@ impl Field {
         let italic = string("fontStyle") == "italic";
 
         let styles = self.editor.edit_styles();
-        styles.insert(StyleProperty::FontFamily(FontFamily::from(
-            GenericFamily::SystemUi,
-        )));
+        styles.insert(StyleProperty::FontFamily(text::family(string(
+            "fontFamily",
+        ))));
         styles.insert(StyleProperty::FontSize(size));
         styles.insert(StyleProperty::Brush(text::argb(ink)));
         styles.insert(StyleProperty::FontWeight(FontWeight::new(weight)));

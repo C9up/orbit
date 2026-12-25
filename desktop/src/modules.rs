@@ -8,6 +8,7 @@ use std::sync::OnceLock;
 use serde_json::{json, Value};
 
 use crate::atlas::Atlas;
+use crate::clipboard::ForApp;
 use crate::engines::{Chronos, Compiler};
 use crate::files::Files;
 use crate::js;
@@ -70,11 +71,12 @@ pub fn no_method() -> Failure {
 
 /// The modules by name, each made when the app first asks for it.
 type Entry = (&'static str, fn(Emit) -> Result<Box<dyn Module>, String>);
-const MODULES: [Entry; 9] = [
+const MODULES: [Entry; 10] = [
     ("AtlasDb", |_| Ok(Box::<Atlas>::default())),
     ("AtlasQuery", |_| Ok(Box::new(Compiler))),
     ("ChronosEngine", |_| Ok(Box::new(Chronos))),
     ("OrbitWeb", |emit| Ok(Box::new(Web::new(emit)?))),
+    ("OrbitClipboard", |_| Ok(Box::new(ForApp))),
     ("OrbitFiles", |_| Ok(Box::new(Files::new()?))),
     ("OrbitKeyboard", |emit| Ok(Box::new(Keyboard::new(emit)))),
     ("OrbitPicker", |_| Ok(Box::new(Picker::new()?))),

@@ -22,6 +22,22 @@ thread_local! {
         RefCell::new((FontContext::new(), LayoutContext::new()));
 }
 
+/// The systems' own names first: what they call `monospace` is dated (Courier
+/// on macOS), or missing.
+pub const MONOSPACED: &str = "Menlo, Consolas, monospace, DejaVu Sans Mono";
+
+/// The family orbit tells a text or a field: one of the app's `@font-face`,
+/// or a generic one (`sans-serif`, `serif`, `monospace`); empty, system-ui.
+pub fn family(name: &str) -> FontFamily<'static> {
+    match name {
+        "" | "sans-serif" => FontFamily::from(GenericFamily::SystemUi),
+        "serif" => FontFamily::from(GenericFamily::Serif),
+        "monospace" => FontFamily::from(MONOSPACED),
+        // Then the system's, for what the app's font has no glyph for.
+        own => FontFamily::Source(format!("\"{}\", system-ui", own.replace('"', "")).into()),
+    }
+}
+
 /// This thread's fonts, for what lays text out by itself (field.rs).
 pub fn with_contexts<T>(act: impl FnOnce(&mut FontContext, &mut LayoutContext<Ink>) -> T) -> T {
     CONTEXTS.with(|contexts| {
@@ -109,21 +125,14 @@ fn build(encoded: &[u8], max_width: f32) -> Option<Layout<Ink>> {
             at = range.end;
             builder.push(StyleProperty::FontSize(run.size), range.clone());
             builder.push(StyleProperty::Brush(argb(run.color)), range.clone());
-            if !run.family.is_empty() {
-                // The family as CSS lists it, then the system's when it has no glyph.
-                let stack = format!("\"{}\", system-ui", run.family.replace('"', ""));
-                builder.push(
-                    StyleProperty::FontFamily(FontFamily::Source(stack.into())),
-                    range.clone(),
-                );
-            }
+            builder.push(StyleProperty::FontFamily(family(run.family)), range.clone());
             if run.letter_spacing != 0.0 {
                 builder.push(
                     StyleProperty::LetterSpacing(run.letter_spacing),
                     range.clone(),
                 );
             }
-            let weight = FontWeight::new((run.flags >> 4) as f32);
+            let weight = FontWeight::new((run.flags >> 4 & 0x3ff) as f32);
             builder.push(StyleProperty::FontWeight(weight), range.clone());
             if run.flags & 2 != 0 {
                 builder.push(StyleProperty::FontStyle(FontStyle::Italic), range.clone());

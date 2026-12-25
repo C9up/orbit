@@ -152,6 +152,26 @@ export function reveal(id: string, key?: unknown): void {
 	scroller.scrollTo(treeHost(), scroller.scrollTop + by);
 }
 
+/**
+ * Scroll what scrolls in the element with this `id`, itself or the first thing
+ * inside, to its end as of the next commit: a log that grows.
+ */
+export function revealEnd(id: string): void {
+	const within = (node: NativeNode): NativeNode | null => {
+		if (node.viewName === "RCTScrollView") return node;
+		for (const child of node.flatChildren()) {
+			const found = within(child);
+			if (found) return found;
+		}
+		return null;
+	};
+	afterCommit(() => {
+		const node = namedNode(id);
+		const scroller = node && within(node);
+		if (scroller) treeHost().scroll(scroller.tag, 0, true);
+	});
+}
+
 /** The text an element shows, and what it holds; "" when there is none. */
 export function textOf(id: string): string {
 	const read = (node: NativeNode): string =>

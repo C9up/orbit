@@ -31,7 +31,7 @@ writeFileSync(
 	`#!/bin/sh
 case "$*" in
 *"one |"*) echo "${home}/été 1.txt" ;;
-*"many |"*) printf '%s\\n' "${home}/été 1.txt" "${home}/b.bin" ;;
+*"many |"*|*".many |"*) printf '%s\\n' "${home}/été 1.txt" "${home}/b.bin" ;;
 *"new |"*--save*) echo "${home}/new" ;;
 *"slow |"*) /bin/sleep 0.5; echo "${home}/b.bin" ;;
 *"last |"*) /bin/rm "$0"; exit 1 ;;

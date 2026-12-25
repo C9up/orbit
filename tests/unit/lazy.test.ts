@@ -177,4 +177,27 @@ describe("lazy each", () => {
 		await settle();
 		expect(host.scrolls).toHaveLength(scrolls);
 	});
+
+	it("a list stays where it is when a box above it grows", async () => {
+		const host = new FakeHost();
+		useHost(host);
+		const tall = signal(false);
+		mount(
+			html`<div class="flex h-full flex-col"><div class=${() => (tall() ? "h-25" : "h-10")}></div><div class="flex-1 overflow-y-auto">${each(
+				() => rows(100),
+				(row) => row.id,
+				(_, index) =>
+					html`<div class="h-10"><p>${() => `#${index()}`}</p></div>`,
+				{ lazy: { estimate: 40 } },
+			)}</div></div>`,
+			{ viewport },
+		);
+		await settle();
+		host.scrolls.length = 0;
+		tall(true);
+		await settle();
+		// The lists of the tests before follow their own end, on this host too.
+		const [mine] = host.all("RCTScrollView")[0] ?? [];
+		expect(host.scrolls.filter(([tag]) => tag === mine)).toEqual([]);
+	});
 });
