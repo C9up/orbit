@@ -55,7 +55,7 @@ import {
 	E_ORBIT_NOT_MOUNTED,
 	E_ORBIT_UNSUPPORTED_ELEMENT,
 } from "./errors.js";
-import { bindFinish, exitOf } from "./finish.js";
+import { bindFinish, EXIT_MARGIN, exitOf } from "./finish.js";
 import { currentHost } from "./host.js";
 import type { KeyHandlers, KeyPress } from "./keys.js";
 import {
@@ -3389,9 +3389,6 @@ let openLayer = (
 ): (() => void) => {
 	throw new E_ORBIT_NOT_MOUNTED();
 };
-
-/** The platform starts an exit a frame or two after it is told of it. */
-const EXIT_MARGIN = 50;
 
 function layerNode(
 	build: (ctx: Ctx) => Child[],

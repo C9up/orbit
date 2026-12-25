@@ -13,7 +13,7 @@ use winit::keyboard::NamedKey;
 
 use crate::access::Says;
 use crate::field::Field;
-use crate::finish::{Finish, Playing, Shown};
+use crate::finish::{Finish, Playing, Shown, Slide, Timing};
 use crate::images::{Images, Props};
 use crate::text::{self, Ink};
 
@@ -241,6 +241,10 @@ pub struct Scene {
     finished: HashMap<i32, Option<Finish>>,
     /// The views that have a finish, and the frames painted.
     players: HashMap<i32, Finish>,
+    /// What a section that opens or closes moves.
+    slide: Option<Slide>,
+    /// The frames the ops being applied changed, as they showed.
+    framed: HashMap<i32, [f32; 4]>,
     /// The texts whose elements are to be placed again.
     moved: Vec<i32>,
     pub frame: u64,
@@ -325,6 +329,7 @@ impl Scene {
                 if frame[2] != view.frame[2] {
                     view.laid = None;
                 }
+                self.framed.entry(tag).or_insert(view.frame);
                 view.frame = frame;
                 self.moved.push(tag);
             }
@@ -452,6 +457,7 @@ impl Scene {
 
     /// The ops are all read: what they changed starts to play.
     fn finish(&mut self) {
+        let mut sections = Vec::new();
         for (tag, finish) in std::mem::take(&mut self.finished) {
             let Some(finish) = finish.or_else(|| self.players.get(&tag).copied()) else {
                 continue;
@@ -459,7 +465,11 @@ impl Scene {
             let Some(view) = self.views.get_mut(&tag) else {
                 continue;
             };
-            self.players.insert(tag, finish);
+            let before = self.players.insert(tag, finish);
+            let section = finish.section();
+            if section != before.and_then(|finish| finish.section()) {
+                sections.extend(section.map(|(timing, opens)| (tag, timing, opens)));
+            }
             let plain = Shown::plain(view.look, view.effects);
             let size = [view.frame[2], view.frame[3]];
             match &mut view.playing {
@@ -467,10 +477,46 @@ impl Scene {
                 None => view.playing = Some(Box::new(Playing::new(finish, plain, size))),
             }
         }
+        self.start_slide(&sections);
     }
 
-    /// Transitions and animations, `now` seconds from the app's start.
-    pub fn play(&mut self, now: f64) {
+    /// `sections` start to open or close in this commit.
+    fn start_slide(&mut self, sections: &[(i32, Timing, bool)]) {
+        let framed = std::mem::take(&mut self.framed);
+        if let Some((_, timing, _)) = sections.first() {
+            let under_way = self.slide.take();
+            self.slide = Some(Slide::new(*timing, under_way, &self.views));
+        }
+        let Some(slide) = &mut self.slide else { return };
+        for (tag, now) in framed {
+            let Some(view) = self.views.get_mut(&tag) else {
+                continue;
+            };
+            // What had no place yet, or none while hidden, is there at once.
+            let mut from = now;
+            if now[2] <= 0.0 && now[3] <= 0.0 {
+                let opens = |section: &(i32, Timing, bool)| section.0 == tag && section.2;
+                if !sections.iter().any(opens) {
+                    continue;
+                }
+                from = [view.frame[0], view.frame[1], view.frame[2], 0.0];
+            }
+            if slide.take(tag, from, view.frame) {
+                view.frame = [from[0], from[1], view.frame[2], from[3]];
+            }
+        }
+    }
+
+    /// Transitions and animations, `now` seconds from the app's start. Whether
+    /// a slide just ended: the views are where the commits put them.
+    pub fn play(&mut self, now: f64) -> bool {
+        let slid = self.slide.is_some();
+        if let Some(mut slide) = self.slide.take() {
+            if slide.tick(now, &mut self.views) {
+                self.slide = Some(slide);
+            }
+            self.clamp_scrolls();
+        }
         for tag in self.players.keys() {
             if let Some(View {
                 playing: Some(playing),
@@ -480,14 +526,16 @@ impl Scene {
                 playing.tick(now);
             }
         }
+        slid && self.slide.is_none()
     }
 
     /// Whether they need another frame than the one just painted.
     pub fn plays(&self) -> bool {
-        self.players.keys().any(|tag| {
-            let playing = self.views.get(tag).and_then(|view| view.playing.as_ref());
-            playing.is_some_and(|playing| playing.moves(self.frame))
-        })
+        self.slide.is_some()
+            || self.players.keys().any(|tag| {
+                let playing = self.views.get(tag).and_then(|view| view.playing.as_ref());
+                playing.is_some_and(|playing| playing.moves(self.frame))
+            })
     }
 
     fn forget(&mut self, tag: i32) {
@@ -1271,6 +1319,49 @@ mod tests {
         scene.focus = Some(13);
         commit(&mut host, &mut scene, r#"[["k",1,[2]]]"#);
         assert_eq!(scene.back.take(), Some(2));
+    }
+
+    #[test]
+    fn a_section_opens_and_moves_what_follows() {
+        let (mut host, mut scene) = (Host::default(), Scene::default());
+        let playing = |name: &str| {
+            format!(
+                r#"{{"animation":{{"name":"{name}","ms":100,"delay":0,"ease":[0,0,1,1],"count":1}}}}"#
+            )
+        };
+        commit(
+            &mut host,
+            &mut scene,
+            r#"[["c",1,"RCTView",{"width":100}],["c",2,"RCTView",{"display":"none","overflow":"hidden"}],
+            ["c",3,"RCTView",{"height":40}],["c",4,"RCTView",{"height":20}],
+            ["k",2,[3]],["k",1,[2,4]],["r",1]]"#,
+        );
+        let show = |scene: &Scene| {
+            let at = |tag: i32| scene.views[&tag].frame;
+            (at(2)[3], at(3)[3], at(4)[1])
+        };
+        let open = playing("accordion-down");
+        let open = format!(r#"[["u",2,{{"display":"flex","finish":{open}}}]]"#);
+        commit(&mut host, &mut scene, &open);
+        assert_eq!(show(&scene), (0.0, 40.0, 0.0));
+        scene.play(1.0);
+        scene.play(1.05);
+        assert_eq!(show(&scene), (20.0, 40.0, 20.0));
+        assert!(scene.plays());
+        // Closed half way: from there.
+        let shut = playing("accordion-up");
+        let shut = format!(r#"[["u",2,{{"height":0,"finish":{shut}}}]]"#);
+        commit(&mut host, &mut scene, &shut);
+        assert_eq!(show(&scene), (20.0, 40.0, 20.0));
+        scene.play(2.0);
+        scene.play(2.05);
+        assert_eq!(show(&scene), (10.0, 40.0, 10.0));
+        // A commit that follows moves the rest from where it is.
+        commit(&mut host, &mut scene, r#"[["u",4,{"marginTop":10}]]"#);
+        assert_eq!(show(&scene).2, 10.0);
+        scene.play(2.2);
+        assert_eq!(show(&scene), (0.0, 40.0, 10.0));
+        assert!(!scene.plays());
     }
 
     #[test]

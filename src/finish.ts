@@ -59,8 +59,23 @@ const PLAYED: Record<string, number> = {
 	translate: TRANSLATE,
 };
 
-/** The animations the platform knows: tw-animate's two, and Tailwind's. */
-const KEYFRAMES = new Set(["enter", "exit", "spin", "pulse", "ping", "bounce"]);
+/**
+ * The keyframes of a section that closes. It is laid out closed at once, and
+ * the platform slides what that moves; `accordion-down`, what opening does.
+ */
+export const SHUTS = "accordion-up";
+
+/** The animations the platform knows: tw-animate's, and Tailwind's. */
+const KEYFRAMES = new Set([
+	"enter",
+	"exit",
+	"spin",
+	"pulse",
+	"ping",
+	"bounce",
+	"accordion-down",
+	SHUTS,
+]);
 
 const EASES: Record<string, Ease> = {
 	linear: [0, 0, 1, 1],
@@ -209,11 +224,14 @@ export function finishOf(
 	return Object.keys(out).length > 0 ? out : undefined;
 }
 
+/** The platform starts an exit a frame or two after it is told of it, in ms. */
+export const EXIT_MARGIN = 50;
+
 /** How long the exit animations in `node` last, in ms; 0 when it has none. */
 export function exitOf(node: NativeNode): number {
 	const { animation } = (node.props.finish ?? {}) as Finish;
 	const own =
-		animation?.name === "exit"
+		animation?.name === "exit" || animation?.name === SHUTS
 			? animation.delay + animation.ms * animation.count
 			: 0;
 	return Math.max(own, ...node.flatChildren().map(exitOf));

@@ -259,7 +259,11 @@ dragged, or moved by the arrows, Page Up, Page Down, Home and End.
 window's thread plays them (`src/finish.rs`): a busy app does not stop them. One
 that never ends costs nothing once scrolled away.
 
-Not played: a text's colour and changes of size or layout, which come at once;
+`animate-accordion-down` and `-up` open and close a section: it is laid out as it
+ends, once, and the window slides all that moved (`Slide`). `afterExit(id, run)`
+tells when an element's exit is over, to hide or remove it.
+
+Not played: a text's colour and other changes of size or layout, which come at once;
 other `@keyframes`; skews and 3D. What the app removes from its page goes at once,
 without its `animate-out`; a layer that closes plays it.
 
