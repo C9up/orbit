@@ -125,6 +125,14 @@ describe("an element inside a text, on a desktop", () => {
 		expect(said.all("RCTVirtualText")).toHaveLength(1);
 	});
 
+	it("is no part of the sentence once out of the flow", () => {
+		const { host } = show(
+			html`<div>One <span class="sr-only">unseen</span>two</div>`,
+		);
+		const texts = host.all("RCTText").map(([tag]) => host.text(tag));
+		expect(texts).toEqual(["unseen", "One two"]);
+	});
+
 	it("tells which way a toolbar goes", () => {
 		const { host } = show(
 			html`<div><div role="toolbar" aria-orientation="vertical"></div><div role="toolbar" aria-orientation="horizontal"></div></div>`,
