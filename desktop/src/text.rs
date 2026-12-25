@@ -161,6 +161,16 @@ pub fn layout(encoded: &[u8], width: f32) -> Option<Layout<Ink>> {
     build(encoded, width)
 }
 
+/// Between which bytes a point is.
+pub fn byte_at(layout: &Layout<Ink>, x: f32, y: f32) -> usize {
+    Cursor::from_point(layout, x, y).index()
+}
+
+/// The bytes of the word at a point.
+pub fn word_at(layout: &Layout<Ink>, x: f32, y: f32) -> Range<usize> {
+    Selection::word_from_point(layout, x, y).text_range()
+}
+
 /// Where some bytes of a text are: a box for each line, x, y, width, height.
 pub fn boxes(layout: &Layout<Ink>, range: Range<usize>) -> Vec<[f32; 4]> {
     let at = |byte| Cursor::from_byte_index(layout, byte, Affinity::Downstream);

@@ -17,6 +17,7 @@ use crate::field::Field;
 use crate::finish::{Finish, Playing, Shown, Slide, Timing};
 use crate::gradient::Ramp;
 use crate::images::{Images, Props};
+use crate::selection::Picked;
 use crate::text::{self, Ink};
 
 /// Little-endian reads that end instead of panicking on a short buffer.
@@ -202,17 +203,23 @@ impl View {
         self.laid.as_ref()
     }
 
+    /// The colour a text starts with, ARGB.
+    pub fn ink(&mut self) -> Option<u32> {
+        let style = self.text()?.styles().first()?;
+        Some(u32::from_be_bytes(style.brush))
+    }
+
     /// A text's content.
     pub fn plain(&self) -> String {
         text::plain(&self.encoded)
     }
 
-    /// Whether a point of its frame is on it.
     /// From its own space to its parent's.
     pub fn place(&self, parent: Affine) -> Affine {
         crate::paint::place(self, &self.shown(), parent)
     }
 
+    /// Whether a point of its frame is on it.
     fn covers(&self, x: f32, y: f32) -> bool {
         let within = |[left, top, w, h]: [f32; 4]| {
             (left..left + w).contains(&x) && (top..top + h).contains(&y)
@@ -249,6 +256,8 @@ pub struct Scene {
     pub ring: bool,
     /// Whether its caret shows now, as it blinks.
     pub caret: bool,
+    /// The texts selected outside the fields.
+    pub picked: Option<Picked>,
     pub images: Images,
     /// Motion values that reached a view before its creation.
     early: HashMap<i32, Vec<(u8, f32)>>,
@@ -281,6 +290,7 @@ impl Scene {
     pub fn apply(&mut self, ops: &[u8]) -> Result<(), BadOps> {
         let mut r = Reader::new(ops);
         let had = self.focus.is_some();
+        self.look_at_picked();
         while !r.is_empty() {
             self.apply_one(&mut r).ok_or(BadOps)?;
         }
@@ -288,6 +298,7 @@ impl Scene {
         self.place_runs();
         self.give_back(had);
         self.clamp_scrolls();
+        self.follow_picked();
         Ok(())
     }
 
@@ -619,7 +630,7 @@ impl Scene {
     }
 
     /// The path from the root down to `tag`.
-    fn path_to(&self, tag: i32) -> Option<Vec<i32>> {
+    pub fn path_to(&self, tag: i32) -> Option<Vec<i32>> {
         fn walk(scene: &Scene, at: i32, tag: i32, path: &mut Vec<i32>) -> bool {
             path.push(at);
             let found = at == tag
@@ -781,17 +792,30 @@ impl Scene {
             .copied()
     }
 
-    /// What the keyboard can be given to now, `tabindex="-1"` included.
-    pub fn reachable(&self) -> Vec<i32> {
-        let Some(root) = self.root else {
-            return Vec::new();
-        };
-        let mut from = root;
-        self.shown(root, &mut |tag, view| {
+    /// The last modal opened, or the root.
+    pub fn front(&self) -> Option<i32> {
+        let mut front = self.root?;
+        self.shown(front, &mut |tag, view| {
             if view.says.as_ref().is_some_and(|says| says.modal) {
-                from = tag;
+                front = tag;
             }
         });
+        Some(front)
+    }
+
+    /// Whether the app has a menu of its own at (x, y).
+    pub fn menu_at(&self, x: f32, y: f32) -> bool {
+        self.path_at(x, y).iter().any(|tag| {
+            let says = self.views.get(tag).and_then(|view| view.says.as_ref());
+            says.is_some_and(|says| says.menu)
+        })
+    }
+
+    /// What the keyboard can be given to now, `tabindex="-1"` included.
+    pub fn reachable(&self) -> Vec<i32> {
+        let Some(from) = self.front() else {
+            return Vec::new();
+        };
         let mut out = Vec::new();
         self.shown(from, &mut |tag, view| {
             // `hidden` lays a view out in no space.
@@ -1001,6 +1025,24 @@ impl Scene {
                 view.scroll = view.scroll_target;
             }
         }
+    }
+
+    /// A drag scrolls `tag` by `by` dp, at once. False at its end.
+    pub fn drag_scroll(&mut self, tag: i32, by: f32) -> bool {
+        let range = self.scroll_range(tag);
+        let Some(view) = self.views.get_mut(&tag) else {
+            return false;
+        };
+        let to = (view.scroll + by).clamp(0.0, range);
+        // Asked with no time gone, it only says whether there is a way to go.
+        let goes = by == 0.0 || to != view.scroll;
+        if to != view.scroll {
+            view.by_user = true;
+            view.to_end = 0.0;
+            view.scroll = to;
+            view.scroll_target = to;
+        }
+        goes
     }
 
     /// The wheel over (x, y): the innermost scroll view that can still go

@@ -455,10 +455,9 @@ impl Field {
         }
     }
 
-    /// Its text is light, so what it is on is dark.
-    pub fn light_ink(&self) -> bool {
-        let [_, r, g, b] = self.ink.to_be_bytes().map(u32::from);
-        r * 299 + g * 587 + b * 114 > 128 * 1000
+    /// Its text's colour, ARGB.
+    pub fn ink(&self) -> u32 {
+        self.ink
     }
 
     /// `text` is what the key types, if anything.

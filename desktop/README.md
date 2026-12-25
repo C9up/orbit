@@ -51,7 +51,8 @@ scroll, gestures, animations   <----  mount operations, motion values
 - `src/scene.rs`: the mounted views, hit-testing, scrolling (`OrbitHost.kt`'s job).
 - `src/paint.rs`: views to vello. `src/text.rs`: measure and layout.
 - `src/field.rs`: the text fields: editing, selection, clipboard, undo, IME.
-- `src/menu.rs`: a field's menu, under the right button, the menu key or
+- `src/selection.rs`: the texts selected outside the fields.
+- `src/menu.rs`: the menu of a field, or of the selected texts, under the right button, the menu key or
   Shift+F10, in the system's language (English, French, German, Spanish,
   Italian or Portuguese).
 - `src/window.rs`: the loop, the GPU surface, the mouse, the keyboard and the
@@ -194,6 +195,23 @@ A field with a `@paste` is given the files pasted in it, a copied image as
 unheard. The image is in a temporary folder that goes when the app closes.
 
 `navigator.clipboard` has `readText()` and `writeText()`.
+
+## Selecting text
+
+The mouse selects the app's texts as in a browser: drag, double-click for a
+word, triple-click for a paragraph, Shift and a click to go on to there, and a
+drag past the edge of what scrolls scrolls it. Ctrl+C (Command on a Mac) and
+the right button's menu copy, Ctrl+A selects the page or the dialog in front.
+It is all the window's: a busy app selects too.
+
+A selection stays in what scrolls where it began, else in the page or the layer.
+Lines are copied as lines, and a table's cells with tabs between them. A list's
+rows that scroll away stay selected, and are copied.
+
+The words of a control (`<button>`, or its `role`) are left out, and so are those in
+`select-none`. Dragging something with a `@click` selects, and is no press.
+Where the app hears `@pan` or `@swipe` it has the drag, unless the texts are in
+a `select-text`. An element with a `@contextmenu` shows its own menu.
 
 ## Images
 
@@ -390,7 +408,10 @@ one on screen and is drawn again with more.
   dragged past the edge, the middle click's paste on Linux. `inputmode` and
   `autocomplete` do nothing.
 - Animated images (the first frame shows), AVIF, SVG files. Backdrop blur.
-- Dragging the scrollbar, selecting text outside a field, several windows, menu bars.
+- Dragging the scrollbar, several windows, menu bars.
+- Outside the fields: extending the selection with the keyboard, the middle
+  click's paste on Linux, and Ctrl+A over a lazy list's rows not built yet. A
+  screen reader is not told what is selected.
 - `<select multiple>`, refused by name.
 - The user's folders: a dialog chooses files only, and what it chose is
   forgotten when the app closes. The Linux dialog's “read-only” is not heeded. Dragging

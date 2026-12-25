@@ -22,6 +22,10 @@ export type Semantics = {
 	hidden?: true;
 	/** `pointer-events: none`: the mouse goes through it; false: not here. */
 	through?: boolean;
+	/** `user-select`: whether the mouse selects the texts it holds. */
+	select?: boolean;
+	/** `@contextmenu`: it has a menu of its own. */
+	menu?: true;
 	/** It floats above the app: an `overlay()`. */
 	layer?: true;
 	modal?: true;
@@ -75,6 +79,12 @@ const ROLES: { [tag: string]: string } = {
 /** The attributes read here, besides `role`, `id` and `tabindex`. */
 const READ = /^(aria-|role$|id$|tabindex$|disabled$|for$|href$)/;
 
+/** What its style lets the mouse do. */
+interface Reach {
+	readonly through?: boolean;
+	readonly select?: boolean;
+}
+
 type Read = (name: string) => string | null;
 
 function semanticsOf(
@@ -82,7 +92,8 @@ function semanticsOf(
 	press: boolean,
 	keys: boolean,
 	read: Read,
-	through: boolean | undefined,
+	{ through, select }: Reach,
+	menu: boolean,
 ): Semantics {
 	const out: Semantics = {};
 	const bool = (name: string): boolean | undefined => {
@@ -105,6 +116,8 @@ function semanticsOf(
 	if (read("disabled") !== null || bool("aria-disabled")) out.disabled = true;
 	if (bool("aria-hidden")) out.hidden = true;
 	if (through !== undefined) out.through = through;
+	if (select !== undefined) out.select = select;
+	if (menu) out.menu = true;
 	if (bool("aria-modal")) out.modal = true;
 	const tabindex = read("tabindex");
 	if (tabindex !== null && Number.isInteger(Number(tabindex)))
@@ -152,22 +165,26 @@ export function bindSemantics(
 	keys: boolean,
 	names: Iterable<string>,
 	read: Read,
-	through: () => boolean | undefined = () => undefined,
+	reach: () => Reach = () => ({}),
+	menu = false,
 ): void {
 	if (currentHost().semantics !== true) return;
 	const own = ROLES[tag] !== undefined;
+	const reached = untrack(reach);
 	if (
 		!press &&
 		!keys &&
 		!own &&
-		untrack(through) === undefined &&
+		!menu &&
+		reached.through === undefined &&
+		reached.select === undefined &&
 		![...names].some((name) => READ.test(name))
 	)
 		return;
 	let sent = "{}";
 	let first = true;
 	effect(() => {
-		const next = semanticsOf(tag, press, keys, read, through());
+		const next = semanticsOf(tag, press, keys, read, reach(), menu);
 		const text = JSON.stringify(next);
 		if (text !== sent) {
 			sent = text;

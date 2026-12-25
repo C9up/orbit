@@ -178,6 +178,12 @@ impl Gestures {
         owner.map(|(tag, flags)| (tag, flags, in_scroll))
     }
 
+    /// What the nearest node at or above `hit` that asked for a gesture asked:
+    /// its flags, 0 for none.
+    pub fn asked_at(&self, hit: i32) -> u8 {
+        self.owner_of(hit).map_or(0, |(_, flags, _)| flags)
+    }
+
     // ---- recognition
 
     /// A touch (dp, the root's coordinates). `hit` is the deepest view under a

@@ -1,6 +1,6 @@
 import { html, signal } from "@c9up/aurora/core";
 import { describe, expect, it } from "vitest";
-import { mount, type Root, useHost } from "../../src/index.js";
+import { mount, type Root, useHost, useStyles } from "../../src/index.js";
 import { FakeHost } from "./fakeHost.js";
 
 const viewport = { width: 400, height: 800 };
@@ -46,6 +46,33 @@ describe("semantics", () => {
 				{ role: "link" },
 				{ for: "name" },
 				{ id: "name" },
+			]),
+		);
+	});
+
+	it("says what the mouse may select, and where the app has its own menu", () => {
+		useStyles({
+			version: 1,
+			properties: {},
+			inert: [],
+			rules: ["none", "text", "auto"].map((value) => ({
+				class: value,
+				specificity: 10,
+				declarations: [["user-select", value]],
+			})),
+		});
+		const { said } = show(html`<div>
+			<div class="none"><p>a</p></div>
+			<div class="text"><p>b</p></div>
+			<div class="auto"><p>c</p></div>
+			<div @contextmenu=${() => {}}><p>d</p></div>
+		</div>`);
+		expect(said()).toHaveLength(3);
+		expect(said()).toEqual(
+			expect.arrayContaining([
+				{ select: false },
+				{ select: true },
+				{ menu: true },
 			]),
 		);
 	});

@@ -25,7 +25,7 @@ use winit::keyboard::{Key, ModifiersState, NamedKey};
 use winit::window::{CursorIcon, Window, WindowId};
 
 use crate::access;
-use crate::field::{Clipboard, Pressed};
+use crate::field::{Clipboard, Command, Pressed};
 use crate::images::{Decoded, Key as ImageKey};
 use crate::js;
 use crate::keyboard;
@@ -38,6 +38,7 @@ use crate::picker::{self, Dialog};
 use crate::pointer;
 use crate::room::{Outcome, Room};
 use crate::scene::{Kind, Reader, Scene};
+use crate::selection::Unit;
 
 /// How far one wheel notch scrolls, in dp (what Chromium does on Linux).
 const NOTCH: f32 = 53.0;
@@ -355,6 +356,8 @@ struct App {
     pressed: Option<i32>,
     /// The field the mouse went down in: dragging selects its text.
     selecting: Option<i32>,
+    /// The mouse went down where dragging it selects the page's texts.
+    sweep: Option<Sweep>,
     /// The deepest view under the mouse, as JS knows it; 0 for none.
     over: i32,
     /// The shape the app gives the mouse there.
@@ -401,6 +404,23 @@ struct App {
     failure: Option<String>,
 }
 
+/// A selection of the page's texts, under way.
+struct Sweep {
+    from: (f32, f32),
+    /// Where the mouse is, in the window or out of it.
+    at: (f32, f32),
+    unit: Unit,
+    /// The mouse went far enough, or the click alone selects: until then it
+    /// may be a press.
+    begun: bool,
+}
+
+/// How far the mouse goes, held down, before it selects.
+const SWEEP_SLOP: f32 = 3.0;
+/// A drag out of what scrolls scrolls it: dp a second, for each dp out.
+const SWEEP_SPEED: f32 = 12.0;
+const SWEEP_FASTEST: f32 = 2400.0;
+
 /// A box of a view's own space in the window: x, y, width, height.
 fn shown_at(place: Affine, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
     let (x, y, w, h) = (f64::from(x), f64::from(y), f64::from(w), f64::from(h));
@@ -428,6 +448,7 @@ pub fn run(options: Options) -> Result<Report, String> {
         mouse_down: false,
         pressed: None,
         selecting: None,
+        sweep: None,
         over: 0,
         shape: None,
         down: None,
@@ -726,6 +747,9 @@ impl App {
         }
         if let Some(tag) = tag {
             self.scene.entering(tag);
+            if self.scene.field(tag).is_some() {
+                self.scene.picked = None;
+            }
         }
         self.scene.focus = tag;
         self.tell_states(false);
@@ -805,7 +829,7 @@ impl App {
             CursorIcon::Default
         } else if let Some(shape) = self.shape {
             shape
-        } else if self.field_under().is_some() {
+        } else if self.field_under().is_some() || self.text_under() {
             CursorIcon::Text
         } else {
             CursorIcon::Default
@@ -877,6 +901,9 @@ impl App {
         let (x, y) = self.cursor;
         let Some(tag) = self.field_under() else {
             let on = self.scene.path_at(x, y).last().copied();
+            if !self.scene.menu_at(x, y) && self.open_page_menu((x, y)) {
+                return;
+            }
             return Self::tell_menu(on.unwrap_or(0), (x, y));
         };
         self.focus(Some(tag), false);
@@ -911,6 +938,132 @@ impl App {
         }
     }
 
+    /// The menu of the page's texts, when there is something to copy or a text
+    /// to select there. False when there is not.
+    fn open_page_menu(&mut self, at: (f32, f32)) -> bool {
+        let copies = self.scene.has_picked();
+        let on = self.text_under();
+        let Some(gpu) = self.gpu.as_ref().filter(|_| copies || on) else {
+            return false;
+        };
+        let size = gpu.window.inner_size();
+        let size = size.to_logical::<f32>(gpu.window.scale_factor());
+        let window = (size.width, size.height);
+        let locale = sys_locale::get_locale().unwrap_or_default();
+        let ink = self.scene.ink_near(at.0, at.1).unwrap_or(0xff00_0000);
+        self.menu = Some(Menu::read(copies, ink, at, window, &locale));
+        self.shape_cursor();
+        true
+    }
+
+    /// Copy the page's selected texts, if any.
+    fn copy_picked(&mut self) {
+        if let Some(text) = self.scene.picked_text() {
+            self.clipboard.write(text);
+        }
+    }
+
+    /// The mouse is on a text a drag selects.
+    fn text_under(&self) -> bool {
+        let (x, y) = self.cursor;
+        self.scene.on_text(x, y)
+            && self.asked_under() & gesture::PRESS == 0
+            && self.sweeps_from(x, y)
+    }
+
+    /// The gestures the app listens to under the mouse.
+    fn asked_under(&self) -> u8 {
+        let (x, y) = self.cursor;
+        let on = self.scene.path_at(x, y).last().copied().unwrap_or(0);
+        gesture::with(|g| g.asked_at(on))
+    }
+
+    fn sweeps_from(&self, x: f32, y: f32) -> bool {
+        let drags = self.asked_under() & (gesture::PAN | gesture::SWIPE) != 0;
+        self.scene.selects_at(x, y, drags)
+    }
+
+    /// The mouse went down, not in a field: once to select from there, twice a
+    /// word, three times a paragraph; with Shift, up to there.
+    fn start_sweep(&mut self, clicks: u32) {
+        let (x, y) = self.cursor;
+        let pressed = self.asked_under() & (gesture::PRESS | gesture::LONG_PRESS) != 0;
+        self.sweep = None;
+        self.redraw();
+        if !self.sweeps_from(x, y) {
+            // A press on a control leaves the selection: it may be to copy it.
+            if !pressed {
+                self.scene.picked = None;
+            }
+            return;
+        }
+        let mut sweep = Sweep {
+            from: (x, y),
+            at: (x, y),
+            unit: Unit::Character,
+            begun: false,
+        };
+        let extends = self.modifiers.shift_key() && !pressed;
+        if extends && self.scene.pick_to(x, y, Unit::Character) {
+            sweep.begun = true;
+        } else {
+            // What is pressed twice is pressed twice.
+            if !pressed && self.scene.on_text(x, y) {
+                (sweep.unit, sweep.begun) = match clicks {
+                    2 => (Unit::Word, true),
+                    3 => (Unit::Paragraph, true),
+                    _ => (Unit::Character, false),
+                };
+            }
+            self.scene.pick(x, y, sweep.unit);
+        }
+        self.sweep = Some(sweep);
+    }
+
+    /// The mouse moved while it may select. True when it does.
+    fn move_sweep(&mut self) -> bool {
+        let (x, y) = self.cursor;
+        let Some(sweep) = &mut self.sweep else {
+            return false;
+        };
+        sweep.at = (x, y);
+        let (from_x, from_y) = sweep.from;
+        if !sweep.begun {
+            if (x - from_x).hypot(y - from_y) <= SWEEP_SLOP {
+                return false;
+            }
+            sweep.begun = true;
+            // It is no press any more.
+            self.mouse_down = false;
+            self.down = None;
+            self.clicked = None;
+            self.touch(gesture::CANCEL);
+            self.tell_states(false);
+        }
+        self.attend_sweep(0.0);
+        self.redraw();
+        true
+    }
+
+    /// Take the selection to the mouse, `dt` seconds after the last time: what
+    /// is under it may have moved. True while it scrolls.
+    fn attend_sweep(&mut self, dt: f32) -> bool {
+        let Some(sweep) = self.sweep.as_ref().filter(|sweep| sweep.begun) else {
+            return false;
+        };
+        let ((x, y), unit) = (sweep.at, sweep.unit);
+        let scroll = self.scene.picked_in();
+        let bounds = scroll.and_then(|tag| Some((tag, self.scene.bounds_of(tag)?)));
+        let mut scrolls = false;
+        if let Some((tag, bounds)) = bounds {
+            let out = (y - bounds.y1 as f32).max(0.0) - (bounds.y0 as f32 - y).max(0.0);
+            let speed = (out * SWEEP_SPEED).clamp(-SWEEP_FASTEST, SWEEP_FASTEST);
+            scrolls = speed != 0.0 && self.scene.drag_scroll(tag, speed * dt);
+        }
+        self.scene.pick_to(x, y, unit);
+        scrolls
+    }
+
     fn open_menu(&mut self, at: (f32, f32), below: f32) {
         let Some(gpu) = &self.gpu else { return };
         let size = gpu.window.inner_size();
@@ -928,9 +1081,16 @@ impl App {
     fn close_menu(&mut self, choose: bool) {
         let Some(menu) = self.menu.take() else { return };
         let command = menu.command().filter(|_| choose);
-        if let (Some(command), Some(field)) = (command, self.scene.field(menu.tag)) {
-            field.run(command, &mut self.clipboard);
-            self.hand_pasted(menu.tag);
+        match (command, menu.tag) {
+            (Some(command), Some(tag)) => {
+                if let Some(field) = self.scene.field(tag) {
+                    field.run(command, &mut self.clipboard);
+                    self.hand_pasted(tag);
+                }
+            }
+            (Some(Command::Copy), None) => self.copy_picked(),
+            (Some(Command::SelectAll), None) => self.scene.pick_all(),
+            _ => {}
         }
         self.shape_cursor();
         self.changed();
@@ -1099,6 +1259,21 @@ impl App {
         let focus = self.scene.focus;
         let field = focus.and_then(|tag| self.scene.field(tag));
         let Some(field) = field else {
+            let ours = if cfg!(target_os = "macos") {
+                modifiers.super_key()
+            } else {
+                modifiers.control_key() && !modifiers.alt_key()
+            };
+            if let (true, Key::Character(letter)) = (ours, &event.logical_key) {
+                match letter.to_lowercase().as_str() {
+                    "c" => self.copy_picked(),
+                    "a" => {
+                        self.scene.pick_all();
+                        self.redraw();
+                    }
+                    _ => {}
+                }
+            }
             if !command {
                 self.command(&event.logical_key, modifiers.shift_key(), event.repeat);
             }
@@ -1282,11 +1457,6 @@ impl App {
         let (x, y) = self.cursor;
         self.focus(field.or_else(|| self.scene.focusable_at(x, y)), false);
         self.selecting = field;
-        let Some((tag, at)) = field.and_then(|tag| Some((tag, self.scene.within(tag, x, y)?)))
-        else {
-            self.clicked = None;
-            return false;
-        };
         let (within, apart) = DOUBLE_CLICK;
         let clicks = match self.clicked {
             Some((when, at, clicks))
@@ -1297,6 +1467,11 @@ impl App {
             _ => 1,
         };
         self.clicked = Some((Instant::now(), (x, y), clicks));
+        let Some((tag, at)) = field.and_then(|tag| Some((tag, self.scene.within(tag, x, y)?)))
+        else {
+            self.start_sweep(clicks);
+            return false;
+        };
         let shift = self.modifiers.shift_key();
         if let Some(field) = self.scene.field(tag) {
             field.click(at.0, at.1, clicks, shift);
@@ -1324,7 +1499,8 @@ impl App {
             self.focus(None, false);
         }
         // Its field went, or was disabled.
-        if self.menu.is_some() && editable != Some(true) {
+        let of_field = self.menu.as_ref().is_some_and(|menu| menu.tag.is_some());
+        if of_field && editable != Some(true) {
             self.menu = None;
         }
         let blinks = self.blink.elapsed().as_millis() / BLINK.as_millis();
@@ -1429,7 +1605,7 @@ impl App {
         let benching = self.bench_step();
         let now = self.now_ns();
         let dt = interval.map_or(1.0 / 60.0, |ms| (ms / 1e3).min(0.05)) as f32;
-        let gliding = self.scene.glide(dt);
+        let gliding = self.scene.glide(dt) | self.attend_sweep(dt);
         let offsets = self.scene.offsets();
         for (tag, y) in &offsets {
             if !self.offsets.contains(&(*tag, *y)) {
@@ -1609,6 +1785,9 @@ impl ApplicationHandler<()> for App {
                     }
                     return;
                 }
+                if self.move_sweep() {
+                    return;
+                }
                 self.shape_cursor();
                 self.tell_states(true);
                 if self.mouse_down {
@@ -1625,7 +1804,7 @@ impl ApplicationHandler<()> for App {
                 ..
             } => {
                 // Not in the middle of what the left one does.
-                if self.selecting.is_none() && !self.mouse_down {
+                if self.selecting.is_none() && self.sweep.is_none() && !self.mouse_down {
                     self.tell_down();
                     self.right_click();
                 }
@@ -1664,6 +1843,10 @@ impl ApplicationHandler<()> for App {
                 if on_field {
                     return;
                 }
+                if !down && self.sweep.take().is_some_and(|sweep| sweep.begun) {
+                    self.shape_cursor();
+                    self.tell_states(true);
+                }
                 self.mouse_down = down;
                 self.touch(if self.mouse_down {
                     gesture::DOWN
@@ -1681,6 +1864,7 @@ impl ApplicationHandler<()> for App {
                     self.untold = true;
                     self.let_go();
                     self.selecting = None;
+                    self.sweep = None;
                     if std::mem::take(&mut self.mouse_down) {
                         self.touch(gesture::CANCEL);
                     }

@@ -12,6 +12,7 @@ use crate::finish::Shown;
 use crate::images::{Decoded, Props};
 use crate::menu::Menu;
 use crate::scene::{Kind, Scene, View};
+use crate::text;
 use crate::text::Ink;
 
 fn color(argb: u32) -> Color {
@@ -242,7 +243,14 @@ fn paint_taken(
                 for run in view.children.iter().filter_map(|run| scene.views.get(run)) {
                     paint_mark(canvas, run, at);
                 }
+                let picked = scene.picked_of(tag);
                 if let Some(layout) = view.text() {
+                    let boxes = picked.map(|range| text::boxes(layout, range));
+                    for [x, y, w, h] in boxes.unwrap_or_default() {
+                        let [x, y, w, h] = [x, y, w, h].map(f64::from);
+                        let area = Rect::new(x, y, x + w, y + h);
+                        canvas.fill(Fill::NonZero, at, SELECTION, None, &area);
+                    }
                     paint_text(canvas, layout, at);
                 }
             }

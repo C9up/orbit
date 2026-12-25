@@ -17,6 +17,9 @@ const SIDE: f32 = 12.0;
 const GAP: f32 = 32.0;
 const SIZE: f32 = 13.0;
 
+/// The texts' of the page.
+const READING: [Command; 2] = [Command::Copy, Command::SelectAll];
+
 const COMMANDS: [Command; 6] = [
     Command::Undo,
     Command::Redo,
@@ -25,6 +28,11 @@ const COMMANDS: [Command; 6] = [
     Command::Paste,
     Command::SelectAll,
 ];
+
+fn is_light(ink: u32) -> bool {
+    let [_, r, g, b] = ink.to_be_bytes().map(u32::from);
+    r * 299 + g * 587 + b * 114 > 128 * 1000
+}
 
 /// In `COMMANDS`' order.
 fn labels(locale: &str) -> [&'static str; 6] {
@@ -114,8 +122,8 @@ pub struct Colors {
 }
 
 pub struct Menu {
-    /// The field it is of.
-    pub tag: i32,
+    /// The field it is of; None for the page's texts.
+    pub tag: Option<i32>,
     /// x, y, width, height in the window.
     pub area: [f32; 4],
     pub items: Vec<Item>,
@@ -138,9 +146,32 @@ impl Menu {
         window: (f32, f32),
         locale: &str,
     ) -> Menu {
-        // The window does not know the app's colour scheme: light text is
-        // written on dark.
-        let dark = field.light_ink();
+        let can = COMMANDS.map(|command| Some(field.can(command)));
+        let dark = is_light(field.ink());
+        Menu::place(Some(tag), can, dark, (x, y), below, window, locale)
+    }
+
+    /// The menu of the texts outside the fields, written in `ink`.
+    pub fn read(copies: bool, ink: u32, at: (f32, f32), window: (f32, f32), locale: &str) -> Menu {
+        let can = COMMANDS.map(|command| {
+            let able = command == Command::SelectAll || copies;
+            READING.contains(&command).then_some(able)
+        });
+        Menu::place(None, can, is_light(ink), at, 0.0, window, locale)
+    }
+
+    /// `can`: for each command, whether it can be used; None leaves it out.
+    /// The window does not know the app's colour scheme: light text is written
+    /// on `dark`.
+    fn place(
+        tag: Option<i32>,
+        can: [Option<bool>; 6],
+        dark: bool,
+        (x, y): (f32, f32),
+        below: f32,
+        window: (f32, f32),
+        locale: &str,
+    ) -> Menu {
         let (ink, muted, faint) = if dark {
             (0xffe5_e7eb, 0xff9c_a3af, 0xff6b_7280)
         } else {
@@ -153,8 +184,9 @@ impl Menu {
         let items: Vec<Item> = COMMANDS
             .into_iter()
             .zip(labels(locale))
-            .map(|(command, label)| {
-                let enabled = field.can(command);
+            .zip(can)
+            .filter_map(|(named, can)| Some((named, can?)))
+            .map(|((command, label), enabled)| {
                 if matches!(command, Command::Cut | Command::SelectAll) {
                     top += LINE;
                 }
@@ -297,6 +329,16 @@ mod tests {
             enabled(&open(&secret)),
             [Command::Paste, Command::SelectAll]
         );
+    }
+
+    #[test]
+    fn of_the_page_it_copies_and_selects_all() {
+        let open = |copies| Menu::read(copies, 0xff00_0000, (10.0, 10.0), WINDOW, "fr");
+        assert_eq!(enabled(&open(true)), [Command::Copy, Command::SelectAll]);
+        assert_eq!(enabled(&open(false)), [Command::SelectAll]);
+        let labels: Vec<_> = open(true).items.iter().map(|item| item.label).collect();
+        assert_eq!(labels, ["Copier", "Tout sélectionner"]);
+        assert_eq!(open(true).tag, None);
     }
 
     #[test]

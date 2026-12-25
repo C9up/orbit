@@ -1666,7 +1666,8 @@ function withSemantics(
 		attrs.keys !== null,
 		attrs.attributes.keys(),
 		(name) => attributeOf(attrs, name),
-		() => s.computed().through,
+		() => s.computed(),
+		attrs.contextmenu !== null,
 	);
 	return node;
 }
