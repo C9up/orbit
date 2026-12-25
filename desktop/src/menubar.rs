@@ -51,26 +51,41 @@ fn language(locale: &str) -> String {
     language.to_ascii_lowercase()
 }
 
-/// Close, Minimize and Quit.
-fn labels(locale: &str) -> [&'static str; 3] {
+/// Close, Minimize, Show and Quit.
+fn labels(locale: &str) -> [&'static str; 4] {
     match language(locale).as_str() {
-        "fr" => ["Fermer la fenêtre", "Réduire", "Quitter"],
-        "de" => ["Fenster schließen", "Minimieren", "Beenden"],
-        "es" => ["Cerrar ventana", "Minimizar", "Salir"],
-        "it" => ["Chiudi finestra", "Riduci a icona", "Esci"],
-        "pt" => ["Fechar janela", "Minimizar", "Sair"],
-        _ => ["Close window", "Minimize", "Quit"],
+        "fr" => [
+            "Fermer la fenêtre",
+            "Réduire",
+            "Afficher la fenêtre",
+            "Quitter",
+        ],
+        "de" => [
+            "Fenster schließen",
+            "Minimieren",
+            "Fenster anzeigen",
+            "Beenden",
+        ],
+        "es" => ["Cerrar ventana", "Minimizar", "Mostrar ventana", "Salir"],
+        "it" => [
+            "Chiudi finestra",
+            "Riduci a icona",
+            "Mostra finestra",
+            "Esci",
+        ],
+        "pt" => ["Fechar janela", "Minimizar", "Mostrar janela", "Sair"],
+        _ => ["Close window", "Minimize", "Show window", "Quit"],
     }
 }
 
 #[cfg(target_os = "macos")]
 pub fn quit_label() -> &'static str {
-    labels(&sys_locale::get_locale().unwrap_or_default())[2]
+    labels(&sys_locale::get_locale().unwrap_or_default())[3]
 }
 
 /// What a `role` does, its label, and the keys it has unless it is given some.
 fn role(name: &str, locale: &str) -> Option<(Act, &'static str, &'static str)> {
-    let [close, minimize, quit] = labels(locale);
+    let [close, minimize, show, quit] = labels(locale);
     let command = match name {
         "undo" => Command::Undo,
         "redo" => Command::Redo,
@@ -80,13 +95,15 @@ fn role(name: &str, locale: &str) -> Option<(Act, &'static str, &'static str)> {
         "selectAll" => Command::SelectAll,
         "close" => return Some((Act::Close, close, "Mod+W")),
         "minimize" => return Some((Act::Minimize, minimize, "")),
+        "show" => return Some((Act::Show, show, "")),
         "quit" => return Some((Act::Quit, quit, "Mod+Q")),
         _ => return None,
     };
     Some((Act::Do(command), menu::label_of(command, locale), ""))
 }
 
-fn read(said: &Value, locale: &str) -> Result<Vec<Asked>, String> {
+/// The items of a menu.
+pub fn read(said: &Value, locale: &str) -> Result<Vec<Asked>, String> {
     let mut line = false;
     let mut out = Vec::new();
     for item in said.as_array().map_or(&[][..], Vec::as_slice) {

@@ -53,6 +53,7 @@ scroll, gestures, animations   <----  mount operations, motion values
 - `src/field.rs`: the text fields: editing, selection, clipboard, undo, IME.
 - `src/spell.rs`: the spelling of the fields, `src/spell/` with what each system has.
 - `src/notify.rs`: notifications, `src/notify/` with what each system has.
+- `src/tray.rs`: the icon by the clock, `src/tray/` with what each system has.
 - `src/place.rs`, `src/instance.rs`, `src/opened.rs`: where windows were left, one
   app at a time, the files opened with it.
 - `src/selection.rs`: the texts selected outside the fields.
@@ -291,6 +292,34 @@ window to the front; a button does not. They are plain text, with the app's icon
 - Windows: for an app with an id. They go when the app closes.
 - macOS: for a packaged app. The user is asked the first time; refused, there or
   in Windows' settings, it is `E_ORBIT_NOTIFICATIONS_DENIED`.
+
+## By the clock
+
+```ts
+import { tray } from "../js/tray.js";
+
+tray(() => ({
+	title: `${unread()} unread`,
+	items: [
+		{ role: "show" },
+		{ label: "Mute", checked: muted(), run: () => muted(!muted()) },
+		"separator",
+		{ role: "quit" },
+	],
+}));
+```
+
+The app's icon in Windows' notification area, a Mac's menu bar or a Linux
+panel. While it shows, closing the app's window leaves the app running, with its
+timers, its network and its notifications: a click on the icon opens the window
+again, where it was; on a Mac the menu does. `keepRunning: false` ends the app
+with its window, `tray()` alone has a menu with Show window and Quit.
+
+- The window goes, and its share of the GPU's memory: `requestAnimationFrame`
+  waits for it to come back.
+- Linux: through StatusNotifierItem, which KDE, Xfce and Cinnamon show, and GNOME
+  with an extension. Where nothing shows the icon, closing the window ends the
+  app.
 
 ## The menu bar
 

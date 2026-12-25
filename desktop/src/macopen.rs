@@ -1,5 +1,6 @@
 //! On a Mac, a double-clicked file is not on the command line: the system
-//! tells the app that runs, just started or not.
+//! tells the app that runs, just started or not. So it does of a click in the
+//! Dock.
 
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
@@ -28,6 +29,15 @@ define_class!(
             let paths = files.filter_map(|url| url.path());
             opened::add(paths.map(|path| path.to_string().into()).collect());
             post(Post::Raise(0));
+        }
+
+        /// Its icon in the Dock was clicked: the window may be closed (tray.rs).
+        #[unsafe(method(applicationShouldHandleReopen:hasVisibleWindows:))]
+        fn reopen(&self, _app: &NSApplication, any: bool) -> bool {
+            if !any {
+                post(Post::Raise(0));
+            }
+            true
         }
     }
 );

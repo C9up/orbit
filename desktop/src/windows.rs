@@ -1,5 +1,5 @@
-//! The app's other windows and its menu bar, as it asks for them
-//! (js/window.ts, js/menubar.ts).
+//! The app's other windows, its menu bar and its icon by the clock, as it asks
+//! for them (js/window.ts, js/menubar.ts, js/tray.ts).
 
 use std::sync::OnceLock;
 
@@ -8,6 +8,7 @@ use serde_json::{json, Value};
 use crate::links;
 use crate::menubar::Bar;
 use crate::modules::{Emit, Module};
+use crate::tray::Look;
 use crate::window::{post, Post};
 
 static EMIT: OnceLock<Emit> = OnceLock::new();
@@ -50,7 +51,7 @@ pub fn failed(id: i32, why: &str) {
     emit("failed", json!({ "id": id, "message": why }));
 }
 
-/// An item of the menu bar's was chosen.
+/// An item of the app's menus was chosen.
 pub fn chosen(id: i64) {
     emit("menu", json!(id));
 }
@@ -58,7 +59,7 @@ pub fn chosen(id: i64) {
 impl Module for Windows {
     fn methods(&self) -> &'static [&'static str] {
         &[
-            "open", "close", "focus", "title", "menuBar", "least", "browse",
+            "open", "close", "focus", "title", "menuBar", "least", "browse", "tray",
         ]
     }
 
@@ -74,6 +75,11 @@ impl Module for Windows {
         if method == 6 {
             let url = links::read(first.as_str().unwrap_or(""))?;
             links::open(&url).map_err(|why| format!("{url}: {why}"))?;
+            return Ok(Value::Null);
+        }
+        if method == 7 {
+            let locale = sys_locale::get_locale().unwrap_or_default();
+            post(Post::Tray(Look::read(first, &locale)?));
             return Ok(Value::Null);
         }
         let id = first.as_i64().and_then(|id| i32::try_from(id).ok());
