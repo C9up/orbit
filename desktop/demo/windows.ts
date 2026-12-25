@@ -3,6 +3,7 @@ import { component, each, html, signal } from "@c9up/aurora/core";
 import { colorScheme, overlay, windowSize } from "../../src/index.js";
 import { focus } from "../js/keyboard.js";
 import { menuBar } from "../js/menubar.js";
+import { notify } from "../js/notifications.js";
 import { run } from "../js/run.js";
 import { type AppWindow, mainWindow, openWindow } from "../js/window.js";
 
@@ -78,6 +79,25 @@ function show(note: Note): void {
 	focus(`note-${note.id}`);
 }
 
+/** In five seconds: time to look at something else. */
+function remind(): void {
+	said("In five seconds…");
+	setTimeout(() => {
+		notify({
+			title: "Your notes",
+			body: `${notes().length} notes & counting`,
+			tag: "reminder",
+			actions: [{ id: "later", label: "Later" }],
+			onClick: (action) =>
+				action === "later" ? remind() : said("Back from the notification"),
+			onClose: () => said("The notification was dismissed"),
+		}).then(
+			() => said("Shown"),
+			(error: Error) => said(error.message),
+		);
+	}, 5000);
+}
+
 function add(): void {
 	last += 1;
 	const note: Note = { id: last, text: signal(""), window: null };
@@ -148,6 +168,7 @@ const App = component(() => {
 		<div class="flex-1 gap-4 p-6">
 			<h1 class="text-2xl font-bold">Notes</h1>
 			<button class=${BUTTON} @click=${add}>New note</button>
+			<button class=${BUTTON} @click=${remind}>Remind me</button>
 			<input class="rounded border border-slate-300 p-2" placeholder="Search" />
 			<div class="gap-2">
 				${each(
