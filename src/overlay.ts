@@ -9,8 +9,15 @@
  *     const off = onPressOutside(["menu", "more"], () => { off(); stop(); close(); });
  */
 import type { TemplateResult } from "@c9up/aurora/renderer";
-import { attentionTo, namedNode, onEveryCommit, treeHost } from "./commit.js";
+import {
+	afterCommit,
+	attentionTo,
+	namedNode,
+	onEveryCommit,
+	treeHost,
+} from "./commit.js";
 import { E_ORBIT_NOT_MOUNTED } from "./errors.js";
+import { EXIT_MARGIN, exitOf } from "./finish.js";
 import type { NativeNode } from "./node.js";
 import { viewportSize } from "./styles.js";
 
@@ -153,6 +160,27 @@ export function textOf(id: string): string {
 			: node.flatChildren().map(read).join("");
 	const node = namedNode(id);
 	return node ? read(node) : "";
+}
+
+/**
+ * Call `run` once the exit animations in the element with this `id` are over,
+ * those its next commit starts; at that commit when there are none, or no such
+ * element. The function returned forgets it.
+ */
+export function afterExit(id: string, run: () => void): () => void {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let cancelled = false;
+	afterCommit(() => {
+		if (cancelled) return;
+		const node = namedNode(id);
+		const ms = node ? exitOf(node) : 0;
+		if (ms > 0) timer = setTimeout(run, ms + EXIT_MARGIN);
+		else run();
+	});
+	return () => {
+		cancelled = true;
+		clearTimeout(timer);
+	};
 }
 
 /** The window's size, in dp (reactive). */

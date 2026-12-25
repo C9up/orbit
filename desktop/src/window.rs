@@ -1317,7 +1317,7 @@ impl App {
             self.scene.animate(tag, prop, value);
         }
 
-        self.scene.play(self.started.elapsed().as_secs_f64());
+        self.untold |= self.scene.play(self.started.elapsed().as_secs_f64());
 
         let scale = self.scale();
         let Some(gpu) = &mut self.gpu else { return };

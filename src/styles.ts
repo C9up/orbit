@@ -1,9 +1,10 @@
 import { type Signal, signal } from "@c9up/aurora/core";
 import { colorToArgb } from "./color.js";
 import { E_ORBIT_STYLE_TABLE } from "./errors.js";
-import { type Finish, finishes, finishOf } from "./finish.js";
+import { type Finish, finishes, finishOf, SHUTS } from "./finish.js";
 import { linearGradient } from "./gradient.js";
 import { has } from "./has.js";
+import { currentHost } from "./host.js";
 import { inlineDeclarations } from "./inlineStyle.js";
 import { STATES, type State, type Style } from "./node.js";
 
@@ -1859,6 +1860,8 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 		),
 	);
 	if (finish) computed.finish = finish;
+	if (finish?.animation?.name === SHUTS && currentHost().semantics === true)
+		Object.assign(box, { height: 0, minHeight: 0 });
 	if (state.through) computed.through = true;
 	if (state.bare) computed.bare = true;
 	if (state.inline) computed.inline = true;

@@ -1,6 +1,7 @@
 import { component, html, onUnmount, signal } from "@c9up/aurora/core";
 import { describe, expect, it, vi } from "vitest";
 import {
+	afterExit,
 	boxOf,
 	mount,
 	onPressOutside,
@@ -233,6 +234,27 @@ describe("a closed layer", () => {
 		at({ x: 9, y: 8 });
 		root.flush();
 		expect(layers()).toMatchObject([{ opacity: 1, left: 9 }]);
+		vi.useRealTimers();
+	});
+
+	it("tells when an element's exit is over", () => {
+		vi.useFakeTimers();
+		const { root, layers } = leaving();
+		overlay(() => out("closed"), { at: () => ({ x: 7, y: 8 }) });
+		root.flush();
+		expect(layers()).toHaveLength(1);
+		const [panel, none, forgotten] = [vi.fn(), vi.fn(), vi.fn()];
+		afterExit("panel", panel);
+		afterExit("nothing", none);
+		afterExit("nothing", forgotten)();
+		overlay(() => html`<i></i>`);
+		root.flush();
+		expect(none).toHaveBeenCalledTimes(1);
+		expect(forgotten).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(100);
+		expect(panel).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(100);
+		expect(panel).toHaveBeenCalledTimes(1);
 		vi.useRealTimers();
 	});
 });

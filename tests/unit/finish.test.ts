@@ -45,6 +45,7 @@ const classes: Record<string, Array<[string, string]>> = {
 	faded: [["--tw-enter-opacity", "0"]],
 	above: [["--tw-enter-translate-y", "-8px"]],
 	turning: [["animation", "spin 1s linear infinite"]],
+	shutting: [["animation", "accordion-up .2s ease-out"]],
 	unknown: [["animation", "wobble 1s linear infinite"]],
 };
 
@@ -94,6 +95,22 @@ describe("finish", () => {
 		over(3);
 		root.flush();
 		expect(cell()).toMatchObject({ colspan: 3 });
+	});
+
+	it("a section that closes is laid out closed, for the host to slide", () => {
+		const host = new DesktopHost();
+		finishes(html`<div class="shutting"><p>In</p></div>`, host);
+		const [, shut] =
+			host.all("RCTView").find(([, node]) => node.props.finish) ?? [];
+		expect(shut?.props).toMatchObject({
+			height: 0,
+			finish: { animation: { name: "accordion-up", ms: 200 } },
+		});
+		const phone = new FakeHost();
+		finishes(html`<div class="shutting"><p>In</p></div>`, phone);
+		expect(phone.all("RCTView").some(([, n]) => n.props.height === 0)).toBe(
+			false,
+		);
 	});
 
 	it("a class paints an svg over its attributes", () => {

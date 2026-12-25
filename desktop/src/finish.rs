@@ -5,7 +5,8 @@
 use serde_json::Value;
 use vello::kurbo::{CubicBez, ParamCurve as _};
 
-use crate::scene::{Effects, Look};
+use crate::scene::{Effects, Look, View};
+use std::collections::HashMap;
 
 /// What a transition plays: `src/finish.ts`'s sum.
 const COLORS: u64 = 1;
@@ -27,7 +28,7 @@ fn moved(shift: Shift, size: [f32; 2]) -> [f32; 2] {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Timing {
+pub struct Timing {
     /// In seconds.
     lasts: f64,
     delay: f64,
@@ -91,6 +92,9 @@ enum Keyframes {
     Pulse,
     Ping,
     Bounce,
+    /// A section opens or closes: see `Slide`.
+    Open,
+    Shut,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -114,6 +118,8 @@ impl Animation {
                 "pulse" => Keyframes::Pulse,
                 "ping" => Keyframes::Ping,
                 "bounce" => Keyframes::Bounce,
+                "accordion-down" => Keyframes::Open,
+                "accordion-up" => Keyframes::Shut,
                 _ => return None,
             },
             timing: Timing::read(from)?,
@@ -174,6 +180,7 @@ impl Animation {
                 shift: [0.0, size[1] * (half - 1.0) / 4.0],
                 ..still
             },
+            Keyframes::Open | Keyframes::Shut => still,
         }
     }
 }
@@ -213,6 +220,17 @@ pub struct Finish {
 }
 
 impl Finish {
+    /// Of a section that opens or closes: how, and whether it opens.
+    pub fn section(&self) -> Option<(Timing, bool)> {
+        let animation = self.animation?;
+        let opens = match animation.name {
+            Keyframes::Open => true,
+            Keyframes::Shut => false,
+            _ => return None,
+        };
+        Some((animation.timing, opens))
+    }
+
     pub fn read(from: &Value) -> Finish {
         let transition = &from["transition"];
         Finish {
@@ -435,6 +453,72 @@ impl Playing {
 
     pub fn edges(&self) -> Option<[f32; 4]> {
         self.finish.edges
+    }
+}
+
+/// A frame's top, left and height: a width would lay its texts out again.
+fn slid(from: [f32; 4], to: [f32; 4], much: f32) -> [f32; 4] {
+    let at = |i: usize| mix(from[i], to[i], much);
+    [at(0), at(1), to[2], at(3)]
+}
+
+/// A section opens or closes: the commit laid out how it ends, and what that
+/// moved gets there together, as if each frame had been laid out.
+pub struct Slide {
+    timing: Timing,
+    /// `None` until its first frame.
+    began: Option<f64>,
+    much: f32,
+    late: bool,
+    moved: HashMap<i32, ([f32; 4], [f32; 4])>,
+}
+
+/// How long the commits that follow from the first may still join it.
+const JOINED: f64 = 0.05;
+
+impl Slide {
+    /// `before` has a slide under way start again from where it is.
+    pub fn new(timing: Timing, before: Option<Slide>, views: &HashMap<i32, View>) -> Slide {
+        let mut moved = before.map(|slide| slide.moved).unwrap_or_default();
+        moved.retain(|tag, (from, _)| views.get(tag).map(|view| *from = view.frame).is_some());
+        Slide {
+            timing,
+            began: None,
+            much: 0.0,
+            late: false,
+            moved,
+        }
+    }
+
+    /// A commit took a view from `now`, where it showed, to `to`. Whether it
+    /// slides there.
+    pub fn take(&mut self, tag: i32, now: [f32; 4], to: [f32; 4]) -> bool {
+        if self.late && !self.moved.contains_key(&tag) {
+            return false;
+        }
+        // Where it would have come from, to show at `now` this far.
+        let left = (1.0 - self.much).max(0.01);
+        let from = std::array::from_fn(|i| (now[i] - to[i] * self.much) / left);
+        self.moved.insert(tag, (from, to));
+        true
+    }
+
+    /// One frame; false once it is over.
+    pub fn tick(&mut self, now: f64, views: &mut HashMap<i32, View>) -> bool {
+        let elapsed = now - *self.began.get_or_insert(now);
+        let over = self.timing.over(elapsed);
+        self.much = self.timing.at(elapsed) as f32;
+        self.late = elapsed > JOINED;
+        for (tag, (from, to)) in &self.moved {
+            if let Some(view) = views.get_mut(tag) {
+                view.frame = if over {
+                    *to
+                } else {
+                    slid(*from, *to, self.much)
+                };
+            }
+        }
+        !over
     }
 }
 

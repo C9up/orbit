@@ -39,6 +39,7 @@ export {
 export type { MenuPress, MouseCrossing } from "./node.js";
 /** What floats above the app: menus, popovers, dialogs. */
 export {
+	afterExit,
 	type Box,
 	boxOf,
 	type OverlayOptions,
