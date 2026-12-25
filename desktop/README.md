@@ -247,7 +247,8 @@ mouse ignores the latter.
 
 `<input type="checkbox">` and `type="radio"` are pressed, by the mouse, the
 keyboard or their `<label>`; `checked:` and `peer-checked:` follow.
-`pointer-events-none` lets the mouse through. `<input type="range">` is pressed,
+`pointer-events-none` lets the mouse through, and what sticks out of a box is
+pressed there too, unless the box clips. `<input type="range">` is pressed,
 dragged, or moved by the arrows, Page Up, Page Down, Home and End.
 
 ## What moves

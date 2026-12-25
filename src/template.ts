@@ -191,6 +191,18 @@ const areShapes = (nodes: readonly TNode[]): boolean =>
 			: n.parts.every((part) => typeof part === "string" && !/\S/.test(part)),
 	);
 
+/** Whether its class, as written, takes it out of the line it is in. */
+const isOutOfFlow = (n: TElement): boolean =>
+	n.attrs.some(
+		({ name, parts }) =>
+			name === "class" &&
+			parts.some(
+				(part) =>
+					typeof part === "string" &&
+					/(^|\s)(absolute|fixed|sr-only)(\s|$)/.test(part),
+			),
+	);
+
 /**
  * Whether an element made for text (`<span>`, `<p>`, `<label>`) holds what a
  * native text cannot, a field or a drawing: it is a box then.
@@ -3344,6 +3356,11 @@ function viewChildren(
 			if (n.tag === "br") {
 				// Between flex items it is nothing, as in CSS.
 				if (!flexItems) pending.add("\n");
+				continue;
+			}
+			if (!flexItems && isInline(n) && isOutOfFlow(n)) {
+				// Beside the sentence it is written in, which goes on.
+				out.push(element(n, values, ctx));
 				continue;
 			}
 			if (

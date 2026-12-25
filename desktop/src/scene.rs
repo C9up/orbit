@@ -1022,33 +1022,43 @@ impl Scene {
             .collect()
     }
 
-    /// The views under (x, y), from the root to the deepest. As on Android a
-    /// view is hit inside its parent's box only; with `pointer-events: none`,
-    /// neither it nor what it holds.
+    /// The views under (x, y), from the root to the deepest. As in a browser,
+    /// what a box lets out of it is hit there too, unless the box clips; with
+    /// `pointer-events: none`, neither a view nor what it holds is.
     pub fn path_at(&self, x: f32, y: f32) -> Vec<i32> {
         let mut path = Vec::new();
-        let Some(root) = self.root else {
-            return path;
-        };
-        let mut candidates: &[i32] = &[root];
-        let (mut x, mut y) = (x, y);
-        loop {
-            let hit = candidates.iter().rev().find_map(|tag| {
-                let view = self.views.get(tag)?;
-                let left = view.frame[0] + view.animated.translate.0;
-                let top = view.frame[1] + view.animated.translate.1;
-                let (inner_x, inner_y) = (x - left, y - top);
-                let inside = view.animated.visible && view.covers(inner_x, inner_y);
-                let through = view.says.as_ref().is_some_and(|says| says.through);
-                (inside && !through).then_some((*tag, view, inner_x, inner_y + view.scroll))
-            });
-            let Some((tag, view, inner_x, inner_y)) = hit else {
-                return path;
-            };
-            path.push(tag);
-            (x, y) = (inner_x, inner_y);
-            candidates = &view.children;
+        if let Some(root) = self.root {
+            self.descend(root, x, y, &mut path);
         }
+        path
+    }
+
+    /// Adds `tag` and what it holds under (x, y), its parent's coordinates, to
+    /// `path`; whether there was any.
+    fn descend(&self, tag: i32, x: f32, y: f32, path: &mut Vec<i32>) -> bool {
+        let Some(view) = self.views.get(&tag) else {
+            return false;
+        };
+        let through = view.says.as_ref().is_some_and(|says| says.through);
+        if through || !view.animated.visible {
+            return false;
+        }
+        let x = x - view.frame[0] - view.animated.translate.0;
+        let y = y - view.frame[1] - view.animated.translate.1;
+        let covers = view.covers(x, y);
+        if !covers && (view.effects.clip || view.kind == Kind::Scroll) {
+            return false;
+        }
+        path.push(tag);
+        let within = view
+            .children
+            .iter()
+            .rev()
+            .any(|child| self.descend(*child, x, y + view.scroll, path));
+        if !within && !covers {
+            path.pop();
+        }
+        within || covers
     }
 }
 
@@ -1173,6 +1183,24 @@ mod tests {
         // Over the header, nothing scrolls.
         scene.wheel(10.0, 50.0, -100.0, false);
         assert_eq!(scene.offsets(), [(3, 1300.0)]);
+    }
+
+    #[test]
+    fn what_a_box_lets_out_is_hit_unless_it_clips() {
+        let (mut host, mut scene) = (Host::default(), Scene::default());
+        let out = r#""RCTView",{"position":"absolute","left":120,"width":20,"height":20}"#;
+        commit(
+            &mut host,
+            &mut scene,
+            &format!(
+                r#"[["c",1,"RCTView",{{}}],["c",2,"RCTView",{{"width":100,"height":20}}],["c",3,{out}],["k",2,[3]],
+                    ["c",4,"RCTView",{{"width":100,"height":20,"overflow":"hidden"}}],["c",5,{out}],
+                    ["k",4,[5]],["k",1,[2,4]],["r",1]]"#
+            ),
+        );
+        assert_eq!(scene.path_at(125.0, 10.0), [1, 2, 3]);
+        assert_eq!(scene.path_at(110.0, 10.0), [1]);
+        assert_eq!(scene.path_at(125.0, 30.0), [1]);
     }
 
     #[test]
