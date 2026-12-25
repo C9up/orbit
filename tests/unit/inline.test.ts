@@ -101,6 +101,30 @@ describe("an element inside a text, on a desktop", () => {
 		expect(texts).toEqual(["12 9", "a b"]);
 	});
 
+	it("breaks its lines at a br", () => {
+		const { host } = show(
+			html`<div><p>One <br> two<br/><b>three<br>four</b><br></p><div>a<br>b</div><div><i></i><br><i></i></div><div class="flex">x<br>y</div></div>`,
+		);
+		const texts = host.all("RCTText").map(([tag]) => host.text(tag));
+		expect(texts).toContain("One\ntwo\nthree\nfour");
+		expect(texts).toContain("a\nb");
+		const alone = show(html`<div><div>a</div><br><div>b</div></div>`).host;
+		expect(alone.all("RCTText").map(([tag]) => alone.text(tag))).toEqual(
+			expect.arrayContaining(["a", "\u200b", "b"]),
+		);
+	});
+
+	it("is a shape of its own when there are no words at all", () => {
+		const { host } = show(
+			html`<div><button><span class="warm"></span></button><span><span class="warm"></span></span></div>`,
+		);
+		expect(host.all("RCTVirtualText")).toHaveLength(0);
+		expect(host.all("RCTText")).toHaveLength(2);
+		// In a sentence it stays a run of it.
+		const said = show(html`<p>a <span class="warm"></span> b</p>`).host;
+		expect(said.all("RCTVirtualText")).toHaveLength(1);
+	});
+
 	it("tells which way a toolbar goes", () => {
 		const { host } = show(
 			html`<div><div role="toolbar" aria-orientation="vertical"></div><div role="toolbar" aria-orientation="horizontal"></div></div>`,

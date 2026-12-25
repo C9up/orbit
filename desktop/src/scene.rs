@@ -14,6 +14,7 @@ use winit::keyboard::NamedKey;
 use crate::access::Says;
 use crate::field::Field;
 use crate::finish::{Finish, Playing, Shown, Slide, Timing};
+use crate::gradient::Ramp;
 use crate::images::{Images, Props};
 use crate::text::{self, Ink};
 
@@ -134,6 +135,8 @@ pub struct View {
     pub image: Option<Box<Props>>,
     /// What it is, for the keyboard and for a screen reader.
     pub says: Option<Box<Says>>,
+    /// Painted over its background colour.
+    pub gradient: Option<Box<Ramp>>,
     /// Its corners, and what of it moves.
     pub playing: Option<Box<Playing>>,
     /// A scroll view's offset, and where a wheel notch is taking it.
@@ -176,6 +179,7 @@ impl View {
             field: (kind == Kind::Input).then(Box::default),
             image: None,
             says: None,
+            gradient: None,
             playing: None,
             scroll: 0.0,
             scroll_target: 0.0,
@@ -372,6 +376,11 @@ impl Scene {
             11 => {
                 let drawing = read_drawing(r.blob()?)?;
                 self.views.get_mut(&tag)?.drawing = drawing;
+            }
+            15 => {
+                let said = serde_json::from_slice(r.blob()?).ok()?;
+                let ramp = Ramp::read(&said);
+                self.views.get_mut(&tag)?.gradient = ramp.map(Box::new);
             }
             13 => {
                 let finish = serde_json::from_slice(r.blob()?).ok()?;

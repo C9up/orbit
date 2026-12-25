@@ -118,7 +118,7 @@ Variants are conditions on orbit's own tree, followed when they change:
 
 What a touch screen never is (`hover:` sits behind `@media (hover:hover)`),
 what orbit does not see yet (`:empty`, `::after`) and what it
-does not draw (transitions, transforms, gradients) leave the class known and inert. A class the stylesheet does not have
+does not draw (transitions, transforms, gradients; a desktop has some, see `desktop/`) leave the class known and inert. A class the stylesheet does not have
 lands in `unknownClasses` (the first 1024 met).
 
 Text gets its line height (`leading-*`, and a size's own): every line exactly

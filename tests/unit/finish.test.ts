@@ -7,6 +7,7 @@ class DesktopHost extends FakeHost {
 	readonly semantics = true;
 }
 
+const [RED, BLUE] = [0xffff0000 | 0, 0xff0000ff | 0];
 const EASE = "cubic-bezier(0.4, 0, 0.2, 1)";
 const TRANSITION: Array<[string, string]> = [
 	["transition-property", "color,background-color,translate"],
@@ -46,6 +47,32 @@ const classes: Record<string, Array<[string, string]>> = {
 	above: [["--tw-enter-translate-y", "-8px"]],
 	turning: [["animation", "spin 1s linear infinite"]],
 	shutting: [["animation", "accordion-up .2s ease-out"]],
+	fading: [
+		["--from", "#ffffffff"],
+		[
+			"background-image",
+			"linear-gradient(to right in oklab, var(--from) 0%, currentcolor 4px 50%, #00000000)",
+		],
+	],
+	cornered: [
+		["background-image", "linear-gradient(to top left,#ff0000ff,#0000ffff)"],
+	],
+	striped: [
+		[
+			"background-image",
+			"repeating-linear-gradient(135deg,#00000000 0 6px,#ff0000ff 6px 8px)",
+		],
+	],
+	conic: [
+		[
+			"background-image",
+			"repeating-conic-gradient(#d4d4d4ff 0% 25%,#ffffffff 0% 50%)",
+		],
+	],
+	lettered: [
+		["background-image", "linear-gradient(#ff0000ff,#0000ffff)"],
+		["background-clip", "text"],
+	],
 	unknown: [["animation", "wobble 1s linear infinite"]],
 };
 
@@ -110,6 +137,46 @@ describe("finish", () => {
 		finishes(html`<div class="shutting"><p>In</p></div>`, phone);
 		expect(phone.all("RCTView").some(([, n]) => n.props.height === 0)).toBe(
 			false,
+		);
+	});
+
+	it("a linear gradient is told as it is laid out", () => {
+		const told = (template: Parameters<typeof mount>[0], host?: FakeHost) => {
+			const drawn = host ?? new DesktopHost();
+			finishes(template, drawn);
+			return drawn
+				.all("RCTView")
+				.map(([, node]) => node.props.gradient)
+				.find(Boolean);
+		};
+		expect(told(html`<div class="fading"></div>`)).toMatchObject({
+			angle: 90,
+			oklab: true,
+			stops: [
+				[-1, [0, 0]],
+				[expect.any(Number), [0, 4]],
+				[expect.any(Number), [0.5, 0]],
+				[0],
+			],
+		});
+		expect(told(html`<div class="cornered"></div>`)).toEqual({
+			corner: [-1, -1],
+			stops: [[RED], [BLUE]],
+		});
+		expect(told(html`<div class="striped"></div>`)).toMatchObject({
+			angle: 135,
+			repeats: true,
+			stops: [{}, {}, {}, {}],
+		});
+		const own = "background: linear-gradient(rgb(255 0 0 / 0.5), #00f)";
+		expect(told(html`<div style="${own}"></div>`)).toEqual({
+			angle: 180,
+			stops: [[0x80ff0000 | 0], [BLUE]],
+		});
+		expect(told(html`<div class="conic"></div>`)).toBeUndefined();
+		expect(told(html`<div class="lettered"></div>`)).toBeUndefined();
+		expect(told(html`<div class="fading"></div>`, new FakeHost())).toBe(
+			undefined,
 		);
 	});
 

@@ -237,10 +237,11 @@ export function exitOf(node: NativeNode): number {
 	return Math.max(own, ...node.flatChildren().map(exitOf));
 }
 
-/** Keep a node's `finish` up to date with its style. */
+/** Keep what only a desktop is told of a node up to date with its style. */
 export function bindFinish(
 	node: NativeNode,
-	read: () => Finish | undefined,
+	name: "finish" | "gradient",
+	read: () => object | undefined,
 ): void {
 	if (currentHost().semantics !== true) return;
 	let sent = "";
@@ -251,8 +252,8 @@ export function bindFinish(
 		if (text !== sent) {
 			sent = text;
 			// The first is part of the node's creation.
-			if (!first) node.setProps({ finish: next ?? null });
-			else if (next) node.props.finish = { ...next };
+			if (!first) node.setProps({ [name]: next ?? null });
+			else if (next) node.props[name] = { ...next };
 		}
 		first = false;
 	});

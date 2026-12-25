@@ -1,6 +1,8 @@
 import { type Signal, signal } from "@c9up/aurora/core";
+import { colorToArgb } from "./color.js";
 import { E_ORBIT_STYLE_TABLE } from "./errors.js";
 import { type Finish, finishes, finishOf, SHUTS } from "./finish.js";
+import { type Gradient, gradientOf } from "./gradient.js";
 import { line, tracks } from "./grid.js";
 import { has } from "./has.js";
 import { currentHost } from "./host.js";
@@ -137,6 +139,8 @@ export interface Computed {
 	nowrap?: boolean;
 	/** What an `<svg>` paints with, over its attributes. */
 	paint?: Paint;
+	/** Painted over its background colour. */
+	gradient?: Gradient;
 	/** Its own corners, turn and scale, and how it moves. */
 	finish?: Finish;
 	/** `::placeholder`'s colour, for a text field. */
@@ -797,6 +801,9 @@ function apply(
 		fixed?: boolean;
 		/** Sizes that mix a percentage and a length, by the host's key. */
 		mixed?: Map<string, string>;
+		/** `background-image`, as said, and whether only the letters show it. */
+		image?: string;
+		clipped?: boolean;
 	},
 ): void {
 	const len = (x: string) => length(x, state.fontSize);
@@ -1117,6 +1124,22 @@ function apply(
 			if (first !== undefined) set("borderRadius", len(first));
 			return;
 		}
+		case "background":
+			if (!v.includes("gradient(")) {
+				const color = cssColor(v, state.color);
+				if (color !== undefined) set("backgroundColor", color);
+				state.image = undefined;
+				return;
+			}
+			state.image = v;
+			return;
+		case "background-image":
+			state.image = v;
+			return;
+		case "background-clip":
+		case "-webkit-background-clip":
+			state.clipped = v === "text";
+			return;
 		case "background-color":
 			set("backgroundColor", cssColor(v, state.color));
 			return;
@@ -1521,6 +1544,8 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 		bare: false,
 		fixed: false,
 		mixed: undefined as Map<string, string> | undefined,
+		image: undefined as string | undefined,
+		clipped: false,
 	};
 	const style: Style = {};
 	// font-size, color and font-weight first: em lengths, currentcolor and
@@ -1591,6 +1616,22 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 	if (finish) computed.finish = finish;
 	if (finish?.animation?.name === SHUTS && currentHost().semantics === true)
 		Object.assign(box, { height: 0, minHeight: 0 });
+	// A gradient that shows through the letters alone is not painted.
+	if (state.image !== undefined && !state.clipped) {
+		const gradient = gradientOf(
+			state.image,
+			split,
+			(text) => {
+				const color = cssColor(text.toLowerCase(), state.color);
+				return color === undefined ? undefined : colorToArgb(color);
+			},
+			(text) => {
+				const dp = length(evaluateCalc(text), state.fontSize);
+				return typeof dp === "number" ? dp : undefined;
+			},
+		);
+		if (gradient) computed.gradient = gradient;
+	}
 	if (state.through) computed.through = true;
 	if (state.bare) computed.bare = true;
 	if (state.inline) computed.inline = true;

@@ -178,11 +178,26 @@ function holdsBox(
 }
 
 /**
+ * Whether `nodes` are only styled elements with nothing in them
+ * (`<span class="absolute inset-0 bg-red-500"></span>`): shapes, not words.
+ */
+const areShapes = (nodes: readonly TNode[]): boolean =>
+	nodes.some((n) => n.kind === "el") &&
+	nodes.every((n) =>
+		n.kind === "el"
+			? INLINE.has(n.tag) &&
+				n.children.length === 0 &&
+				n.attrs.some(({ name }) => /^(class|\.?style)$/.test(name))
+			: n.parts.every((part) => typeof part === "string" && !/\S/.test(part)),
+	);
+
+/**
  * Whether an element made for text (`<span>`, `<p>`, `<label>`) holds what a
  * native text cannot, a field or a drawing: it is a box then.
  */
 const isTextBox = (n: TElement, values: readonly unknown[]): boolean =>
-	(isInline(n) || TEXT_BLOCK.has(n.tag)) && holdsBox(n.children, values);
+	(isInline(n) || TEXT_BLOCK.has(n.tag)) &&
+	(holdsBox(n.children, values) || areShapes(n.children));
 
 /**
  * A link: an `<a href>`. Sitting in a view, it is a touch target of its own
@@ -405,10 +420,10 @@ const isBlock = (n: TNode | undefined) =>
 
 // A space next to a block boundary renders nothing in CSS; next to inline content it stays.
 // White space between blocks is no node at all.
-function trimAtBlocks(children: TNode[]): void {
+function trimAtBlocks(children: TNode[], within?: TElement): void {
 	children.forEach((n, i) => {
 		if (n.kind === "el") {
-			trimAtBlocks(n.children);
+			trimAtBlocks(n.children, n);
 			return;
 		}
 		const first = n.parts[0];
@@ -421,6 +436,16 @@ function trimAtBlocks(children: TNode[]): void {
 		n.parts = n.parts.filter((p) => p !== "");
 	});
 	const kept = children.filter((n) => n.kind === "el" || n.parts.length > 0);
+	// The last `<br>` of a block ends its last line, and starts none.
+	const last = kept.at(-1);
+	if (
+		within &&
+		!isInline(within) &&
+		kept.length > 1 &&
+		last?.kind === "el" &&
+		last.tag === "br"
+	)
+		kept.pop();
 	children.splice(0, children.length, ...kept);
 }
 
@@ -1546,7 +1571,8 @@ function withSemantics(
 	node.states = attrs.states;
 	node.placed = s.placed;
 	s.placed.node = node;
-	bindFinish(node, () => s.computed().finish);
+	bindFinish(node, "finish", () => s.computed().finish);
+	bindFinish(node, "gradient", () => s.computed().gradient);
 	if (attrs.attributes.has("id")) node.id = () => attributeOf(attrs, "id");
 	// A field says its own.
 	// A field tells its own focus and blur, with its text (`inputElement`).
@@ -3223,6 +3249,10 @@ function textChildren(
 	};
 	for (const n of nodes) {
 		if (n.kind === "el") {
+			if (n.tag === "br") {
+				pending.add("\n");
+				continue;
+			}
 			flushText();
 			out.push(virtualText(n, values, ctx));
 			continue;
@@ -3271,6 +3301,16 @@ function standsAlone(nodes: TNode[], node: TNode): boolean {
 	);
 }
 
+/** `<br>`s alone between blocks: a line each, where "\n" would make one more. */
+function linesOf(run: Child[]): Child[] {
+	const [only] = run;
+	if (run.length !== 1 || !(only instanceof NativeNode)) return run;
+	const text = only.props.text;
+	if (typeof text !== "string" || !/^\s*$/.test(text)) return run;
+	const lines = text.split("\n").length - 1;
+	return [rawText(Array(lines).fill("\u200b").join("\n"))];
+}
+
 function viewChildren(
 	nodes: TNode[],
 	values: readonly unknown[],
@@ -3293,18 +3333,24 @@ function viewChildren(
 			(c) =>
 				c instanceof NativeNode &&
 				c.viewName === "RCTRawText" &&
-				!/\S/.test(str(c.props.text)),
+				!/[\S\n]/.test(str(c.props.text)),
 		);
-		if (run.length > 0 && !blank) out.push(textRun(ctx, run));
+		if (run.length > 0 && !blank) out.push(textRun(ctx, linesOf(run)));
 		run = [];
 	};
 	for (const n of nodes) {
 		if (flexItems) flushRun();
 		if (n.kind === "el") {
+			if (n.tag === "br") {
+				// Between flex items it is nothing, as in CSS.
+				if (!flexItems) pending.add("\n");
+				continue;
+			}
 			if (
 				isInline(n) &&
 				!flexItems &&
 				!standsApart(n, nodes) &&
+				!areShapes(nodes) &&
 				!isTextBox(n, values)
 			) {
 				flushText();

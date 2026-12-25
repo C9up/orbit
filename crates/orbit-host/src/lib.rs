@@ -59,6 +59,8 @@ const OP_FINISH: u8 = 13;
 /// The runs of a text that are elements of their own, for a host that asked
 /// what elements are: JSON, `[[tag, first byte, byte past the last, says], …]`.
 const OP_RUNS: u8 = 14;
+/// As `OP_FINISH` (src/gradient.ts).
+const OP_GRADIENT: u8 = 15;
 
 const KIND_VIEW: u8 = 0;
 const KIND_TEXT: u8 = 1;
@@ -183,6 +185,7 @@ struct Mounted {
     effects: Option<Effects>,
     semantics: Option<Value>,
     finish: Option<Value>,
+    gradient: Option<Value>,
     text: Vec<u8>,
     elements: String,
     children: Vec<i32>,
@@ -260,7 +263,7 @@ fn percent(s: &str) -> Option<f32> {
         .filter(|p| p.is_finite())
 }
 
-fn color(v: &Value) -> Option<i32> {
+pub fn color(v: &Value) -> Option<i32> {
     v.as_i64().map(|n| n as i32)
 }
 
@@ -1509,6 +1512,7 @@ impl Host {
             for (op, name, sent) in [
                 (OP_SEMANTICS, "semantics", &mut mounted.semantics),
                 (OP_FINISH, "finish", &mut mounted.finish),
+                (OP_GRADIENT, "gradient", &mut mounted.gradient),
             ] {
                 let value = node.props.get(name).filter(|s| !s.is_null());
                 if value != sent.as_ref() {

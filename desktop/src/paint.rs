@@ -210,6 +210,9 @@ fn paint_taken(
         if !is_clear(look.background) {
             canvas.fill(Fill::NonZero, at, color(look.background), None, &shape);
         }
+        if let Some(ramp) = &view.gradient {
+            canvas.fill(Fill::NonZero, at, &ramp.over(w, h), None, &shape);
+        }
         if let Some(props) = &view.image {
             // In device px, whatever scales the view.
             let [a, b, c, d, _, _] = at.as_coeffs();

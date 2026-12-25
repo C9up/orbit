@@ -42,6 +42,10 @@ function color(text: string): string {
 	return all.every(Number.isFinite) ? `#${all.map(hex).join("")}` : text;
 }
 
+/** A gradient's colours, wherever they are in it. */
+const COLORS =
+	/(?:rgb|hsl)a?\([^()]*\)|#[0-9a-f]{3,8}(?![\w-])|\btransparent\b/gi;
+
 /** Split at the `by` that no parenthesis holds. */
 function apart(text: string, by: RegExp): string[] {
 	const out = [""];
@@ -87,6 +91,8 @@ export function inlineDeclarations(style: string): Array<[string, string]> {
 		if (value === "") continue;
 		if (name.startsWith("--")) out.push([name, color(value)]);
 		else if (/^transform$/i.test(name)) out.push(...transform(value));
+		else if (/^background(-image)?$/i.test(name) && value.includes("gradient("))
+			out.push(["background-image", value.replace(COLORS, color)]);
 		else if (/^background$/i.test(name))
 			out.push(["background-color", color(value)]);
 		else out.push([name.toLowerCase(), color(value)]);
