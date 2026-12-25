@@ -6,6 +6,7 @@ import { BaseSchema } from "@c9up/atlas/schema";
 import { component, each, html, signal } from "@c9up/aurora/core";
 import { openFile, saveFile } from "../js/picker.js";
 import { run } from "../js/run.js";
+import { checkForUpdate, type Update } from "../js/updates.js";
 
 const TEXT = [{ name: "Text", extensions: ["txt"] }];
 const BUTTON = "px-3 py-1 border border-slate-300 rounded-md";
@@ -36,6 +37,7 @@ const Notes = component(() => {
 	const notes = signal<Note[]>([]);
 	const draft = signal("");
 	const status = signal("Opening…");
+	const update = signal<Update | null>(null);
 
 	const attempt = (work: () => Promise<string>) =>
 		work().then(
@@ -78,7 +80,21 @@ const Notes = component(() => {
 		await load();
 		return `Imported ${texts.length} notes from ${file.name}`;
 	};
+	const renew = async (found: Update) => {
+		if (!found.installs) {
+			await found.open();
+			return "The new version is in your browser";
+		}
+		status("Downloading…");
+		await found.download((received, total) =>
+			status(`Downloading… ${Math.floor((received / total) * 100)} %`),
+		);
+		found.restart();
+		return "Restarting…";
+	};
 	attempt(load);
+	// Packaged without updates, or offline: there is none to offer.
+	checkForUpdate().then(update, () => {});
 
 	return html`<div class="flex flex-col h-full p-4 gap-3 bg-slate-50">
 		<div class="flex items-center justify-between">
@@ -92,6 +108,15 @@ const Notes = component(() => {
 				</button>
 			</div>
 		</div>
+		${() => {
+			const found = update();
+			return found
+				? html`<button class="px-3 py-2 rounded-md bg-blue-600"
+					@click=${() => attempt(() => renew(found))}>
+					<p class="text-sm text-white">Update to ${found.version}</p>
+				</button>`
+				: "";
+		}}
 		<input class="px-3 py-2 text-sm text-slate-900 bg-white border border-slate-300 rounded-md"
 			placeholder="A note, then Enter" .value=${draft}
 			@input=${(e: { target: { value: string } }) => draft(e.target.value)}

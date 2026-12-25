@@ -16,6 +16,7 @@ use crate::keyboard::Keyboard;
 use crate::picker::Picker;
 use crate::secure_store::SecureStore;
 use crate::sqlite::Sqlite;
+use crate::updates::Updates;
 use crate::web::Web;
 use crate::windows::Windows;
 
@@ -72,7 +73,7 @@ pub fn no_method() -> Failure {
 
 /// The modules by name, each made when the app first asks for it.
 type Entry = (&'static str, fn(Emit) -> Result<Box<dyn Module>, String>);
-const MODULES: [Entry; 11] = [
+const MODULES: [Entry; 12] = [
     ("AtlasDb", |_| Ok(Box::<Atlas>::default())),
     ("AtlasQuery", |_| Ok(Box::new(Compiler))),
     ("ChronosEngine", |_| Ok(Box::new(Chronos))),
@@ -83,6 +84,7 @@ const MODULES: [Entry; 11] = [
     ("OrbitPicker", |_| Ok(Box::new(Picker::new()?))),
     ("OrbitSecureStore", |_| Ok(Box::new(SecureStore::new()?))),
     ("OrbitSqlite", |_| Ok(Box::<Sqlite>::default())),
+    ("OrbitUpdates", |emit| Ok(Box::new(Updates::new(emit)))),
     ("OrbitWindows", |emit| Ok(Box::new(Windows::new(emit)))),
 ];
 static MADE: [OnceLock<Result<Box<dyn Module>, String>>; MODULES.len()] =

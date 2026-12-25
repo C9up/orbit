@@ -3,13 +3,20 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
 const TEXTS = ["name", "id", "version", "publisher", "entry", "css", "icon"];
-const OTHERS = ["description", "category", "homepage", "email", "assets"];
+const OTHERS = ["description", "category", "homepage", "email", "assets", "background", "updates", "updatesKey"];
 const NUMBERS = ["width", "height"];
 /** freedesktop's main categories. */
 const CATEGORIES =
 	"AudioVideo Audio Video Development Education Game Graphics Network Office Science Settings System Utility".split(
 		" ",
 	);
+
+/** As src/updates.rs has it: this machine is trusted without TLS. */
+const isSafe = (address) => {
+	const { protocol, hostname } = URL.parse(address) ?? {};
+	const here = ["127.0.0.1", "localhost"].includes(hostname);
+	return protocol === "https:" || (protocol === "http:" && here);
+};
 
 /** Read and check it. Paths in it are from its folder. */
 export function config(path) {
@@ -36,6 +43,14 @@ export function config(path) {
 		throw bad("“version” must read as 1.2.3");
 	if (/[<>:"/\\|?*]|\.$/.test(said.name))
 		throw bad("“name” holds what a file's name cannot");
+	if (!said.updates !== !said.updatesKey)
+		throw bad("“updates” and “updatesKey” go together");
+	if (said.updates && !isSafe(said.updates))
+		throw bad("“updates” must be an https:// address");
+	if (said.updatesKey && !/^[A-Za-z0-9+/]{43}=$/.test(said.updatesKey))
+		throw bad("“updatesKey” must be the key that package-key.mjs printed");
+	if (said.background && !/^#[0-9a-f]{6}$/i.test(said.background))
+		throw bad("“background” must read as #1a2b3c");
 	const category = said.category ?? "Utility";
 	if (!CATEGORIES.includes(category))
 		throw bad(`“category” must be one of ${CATEGORIES.join(", ")}`);
@@ -54,6 +69,7 @@ export function config(path) {
 		.replace(/[^a-z0-9]+/g, "-")
 		.replace(/^-+|-+$/g, "");
 	return {
+		background: "#ffffff",
 		width: 420,
 		height: 760,
 		description: said.name,

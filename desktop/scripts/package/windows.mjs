@@ -45,6 +45,12 @@ Function ${prefix}WaitClosed
   ClearErrors
   FileOpen $0 "$INSTDIR\\${program}" a
   IfErrors 0 free
+    ; The app that starts this one to update itself is closing.
+    \${If} $Closing > 0
+      IntOp $Closing $Closing - 1
+      Sleep 250
+      Goto again
+    \${EndIf}
     MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(RUNNING)" /SD IDCANCEL IDRETRY again
     SetErrorLevel 3
     Quit
@@ -57,6 +63,9 @@ Unicode true
 SetCompressor /SOLID lzma
 !include MUI2.nsh
 !include WinVer.nsh
+!include FileFunc.nsh
+
+Var Closing
 
 Name ${quoted(app.name).replaceAll("&", "&&")}
 OutFile ${quoted(file)}
@@ -93,6 +102,14 @@ Function .onInit
     SetErrorLevel 2
     Quit
   \${EndIf}
+  ; Counted in quarters of a second.
+  StrCpy $Closing 0
+  \${GetParameters} $1
+  ClearErrors
+  \${GetOptions} $1 "/UPDATE" $2
+  \${IfNot} \${Errors}
+    StrCpy $Closing 120
+  \${EndIf}
 FunctionEnd
 ${wait("")}
 ${wait("un.")}
@@ -100,7 +117,10 @@ ${wait("un.")}
 Section
   Call WaitClosed
   SetOutPath "$INSTDIR"
-  File ${quoted(`/oname=${app.name}.exe`)} ${quoted(executable)}
+  ; Beside the old one until it is whole.
+  File ${quoted(`/oname=${app.name}.exe.new`)} ${quoted(executable)}
+  Delete "$INSTDIR\\${program}"
+  Rename "$INSTDIR\\${program}.new" "$INSTDIR\\${program}"
   WriteUninstaller "$INSTDIR\\uninstall.exe"
   CreateShortcut "$SMPROGRAMS\\${inside(app.name)}.lnk" "$INSTDIR\\${program}"
 ${[
@@ -116,6 +136,12 @@ ${[
   WriteRegDWORD HKCU "${uninstall}" "EstimatedSize" ${Math.ceil(size / 1024)}
   WriteRegDWORD HKCU "${uninstall}" "NoModify" 1
   WriteRegDWORD HKCU "${uninstall}" "NoRepair" 1
+  \${GetParameters} $1
+  ClearErrors
+  \${GetOptions} $1 "/REOPEN" $2
+  \${IfNot} \${Errors}
+    Exec '"$INSTDIR\\${program}"'
+  \${EndIf}
 SectionEnd
 
 ; What the app kept stays, as when it is updated.

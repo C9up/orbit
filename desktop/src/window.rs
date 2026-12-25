@@ -4,6 +4,7 @@
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -14,6 +15,7 @@ use vello::kurbo::{Affine, Point, Rect};
 use vello::peniko::color::palette::css::WHITE;
 use vello::util::{RenderContext, RenderSurface};
 use vello::wgpu::{self, CurrentSurfaceTexture, PresentMode};
+use vello::{kurbo, peniko};
 use vello::{AaConfig, AaSupport, RenderParams, Renderer, RendererOptions};
 use winit::application::ApplicationHandler;
 use winit::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
@@ -40,12 +42,18 @@ use crate::pointer;
 use crate::room::{Outcome, Room};
 use crate::scene::{Kind, Reader, Scene, Sight};
 use crate::selection::Unit;
+use crate::splash::{self, Splash};
 use crate::windows::{self, Asked};
 
 /// How far one wheel notch scrolls, in dp (what Chromium does on Linux).
 const NOTCH: f32 = 53.0;
 /// What Page Down keeps of the page: a tenth of it.
 const PAGE: f32 = 0.9;
+
+/// Windows may put back what a new window showed first, the splash or nothing,
+/// over the app's first images, and a still app would draw no more: it draws
+/// for this long.
+const SETTLING: Duration = Duration::from_millis(500);
 
 /// How long the caret shows, then hides.
 const BLINK: Duration = Duration::from_millis(530);
@@ -257,6 +265,15 @@ struct Screen {
     blank: bool,
 }
 
+/// A window nothing draws in yet.
+struct Boot {
+    window: Arc<Window>,
+    access: accesskit_winit::Adapter,
+    splash: Option<Splash>,
+    /// Where the mouse and the keyboard went meanwhile.
+    heard: Vec<WindowEvent>,
+}
+
 /// Files on the clipboard, or the pixels of an image.
 enum Pasted {
     Files(Vec<PathBuf>),
@@ -451,6 +468,11 @@ const AWAY: (f32, f32) = (-1.0, -100.0);
 struct App {
     options: Options,
     gpu: Option<Gpu>,
+    /// Its GPU, once ready; and the app's window until then.
+    preparing: Receiver<Result<Gpu, String>>,
+    boot: Option<Boot>,
+    /// When a window last took over from what Windows showed in it.
+    fresh: Option<Instant>,
     /// The window all below is about, and the scene looks at (`enter`).
     win: Win,
     /// The others, in no order.
@@ -518,6 +540,7 @@ fn shown_at(place: Affine, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
 
 /// Run the window until it closes. Blocks: call it on the main thread.
 pub fn run(options: Options) -> Result<Report, String> {
+    let preparing = prepare();
     gesture::with(|g| g.mouse = true);
     let event_loop = EventLoop::<()>::with_user_event()
         .build()
@@ -527,6 +550,9 @@ pub fn run(options: Options) -> Result<Report, String> {
         .map_err(|_| "a window is already open".to_owned())?;
     let mut app = App {
         gpu: None,
+        preparing,
+        boot: None,
+        fresh: None,
         win: Win::new(0, options.title.clone()),
         options,
         others: Vec::new(),
@@ -572,17 +598,10 @@ struct Look<'a> {
 }
 
 /// The app's, built in (`ORBIT_APP_ICON`, see build.rs).
-#[cfg(orbit_icon)]
 fn icon() -> Option<winit::window::Icon> {
-    let png = image::load_from_memory(include_bytes!(env!("ORBIT_APP_ICON"))).ok()?;
-    let png = png.into_rgba8();
-    let (width, height) = png.dimensions();
-    winit::window::Icon::from_rgba(png.into_raw(), width, height).ok()
-}
-
-#[cfg(not(orbit_icon))]
-const fn icon() -> Option<winit::window::Icon> {
-    None
+    let icon = splash::icon()?;
+    let (width, height) = icon.dimensions();
+    winit::window::Icon::from_rgba(icon.into_raw(), width, height).ok()
 }
 
 /// Tell the system which app a window is of: it finds its icon by that.
@@ -607,14 +626,8 @@ const fn named(attributes: WindowAttributes) -> WindowAttributes {
     attributes
 }
 
-/// Open a window. `gpu`: what draws the others, or gets what draws this one.
-/// Returns the GPU's name too.
-fn open(
-    event_loop: &ActiveEventLoop,
-    gpu: &mut Option<Gpu>,
-    look: &Look,
-    uncapped: bool,
-) -> Result<(Screen, String), String> {
+/// Make a window, with what tells a screen reader of it. Nothing draws in it.
+fn make(event_loop: &ActiveEventLoop, look: &Look) -> Result<Boot, String> {
     let attributes = Window::default_attributes()
         .with_title(look.title)
         .with_resizable(look.resizable)
@@ -628,50 +641,169 @@ fn open(
     let access =
         accesskit_winit::Adapter::with_direct_handlers(event_loop, &window, access, access, access);
     window.set_visible(true);
-    let size = window.inner_size();
-    let mode = if uncapped {
-        PresentMode::AutoNoVsync
-    } else {
-        PresentMode::AutoVsync
+    Ok(Boot {
+        window,
+        access,
+        splash: None,
+        heard: Vec::new(),
+    })
+}
+
+/// Start what draws, on a thread of its own: the app's JS starts meanwhile,
+/// and the window shows a splash.
+fn prepare() -> Receiver<Result<Gpu, String>> {
+    let (tell, ready) = channel();
+    let work = move || {
+        // Vulkan, Metal or Direct3D: looking for OpenGL too takes as long again,
+        // and is left to `Gpu::of`, for the computers without any of them.
+        let mut context = RenderContext {
+            instance: wgpu::Instance::new(wgpu::InstanceDescriptor {
+                backends: wgpu::Backends::from_env().unwrap_or(wgpu::Backends::PRIMARY),
+                ..wgpu::InstanceDescriptor::new_without_display_handle_from_env()
+            }),
+            devices: Vec::new(),
+        };
+        let device = pollster::block_on(context.device(None));
+        let gpu = device
+            .ok_or_else(|| "no GPU to draw with".to_owned())
+            .and_then(|device| Gpu::new(context, device));
+        let _ = tell.send(gpu);
+        if let Some(proxy) = PROXY.get() {
+            let _ = proxy.send_event(());
+        }
     };
-    let (width, height) = (size.width.max(1), size.height.max(1));
-    let mut first = None;
-    let context = match gpu {
-        Some(gpu) => &mut gpu.context,
-        None => first.insert(RenderContext::new()),
-    };
-    let surface = context.create_surface(window.clone(), width, height, mode);
-    let mut surface = pollster::block_on(surface).map_err(|e| e.to_string())?;
-    // One frame in flight: a wheel notch shows a frame sooner.
-    surface.config.desired_maximum_frame_latency = 1;
-    context.configure_surface(&surface);
-    let device = &context.devices[surface.dev_id];
-    let info = device.adapter().get_info();
-    let limits = device.device.limits();
-    if gpu.as_ref().is_some_and(|gpu| gpu.device != surface.dev_id) {
-        return Err("the window is on another GPU than the first".to_owned());
-    }
-    if let Some(context) = first {
+    let _ = std::thread::Builder::new()
+        .name("gpu".to_owned())
+        .spawn(work);
+    ready
+}
+
+/// A small picture with some of all there is to draw.
+fn sample() -> vello::Scene {
+    let mut scene = vello::Scene::new();
+    let whole = kurbo::Rect::new(0.0, 0.0, 64.0, 64.0);
+    let round = whole.inset(-8.0).to_rounded_rect(6.0);
+    let still = kurbo::Affine::IDENTITY;
+    let blue = peniko::Color::from_rgb8(0, 0, 255);
+    let blend = peniko::Gradient::new_linear((0.0, 0.0), (64.0, 0.0)).with_stops([WHITE, blue]);
+    scene.fill(peniko::Fill::NonZero, still, blue, None, &round);
+    scene.push_clip_layer(peniko::Fill::NonZero, still, &round);
+    scene.fill(peniko::Fill::NonZero, still, &blend, None, &whole);
+    scene.pop_layer();
+    scene.draw_blurred_rounded_rect(still, whole.inset(-16.0), blue, 4.0, 3.0);
+    scene.stroke(&kurbo::Stroke::new(2.0), still, blue, None, &round);
+    scene
+}
+
+impl Gpu {
+    /// What draws on `device`, its programs compiled. Slow: the first time on
+    /// a computer above all, before its driver keeps them.
+    fn new(context: RenderContext, device: usize) -> Result<Gpu, String> {
+        let handle = &context.devices[device];
         let options = RendererOptions {
             antialiasing_support: AaSupport::area_only(),
             ..RendererOptions::default()
         };
-        let device = &context.devices[surface.dev_id].device;
-        let renderer = Renderer::new(device, options).map_err(|e| e.to_string())?;
-        *gpu = Some(Gpu {
+        // All the cores, but where vello wants one: the app waits for it.
+        let options = RendererOptions {
+            num_init_threads: options
+                .num_init_threads
+                .or_else(|| std::thread::available_parallelism().ok()),
+            ..options
+        };
+        let mut renderer = Renderer::new(&handle.device, options).map_err(|e| e.to_string())?;
+        let room = Room::new(handle.device.limits().max_storage_buffer_binding_size);
+        // Some drivers compile a program when it first runs.
+        let target = handle.device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: 64,
+                height: 64,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let params = RenderParams {
+            base_color: WHITE,
+            width: 64,
+            height: 64,
+            antialiasing_method: AaConfig::Area,
+        };
+        renderer
+            .render_in_room(
+                &handle.device,
+                &handle.queue,
+                &sample(),
+                &target.create_view(&wgpu::TextureViewDescriptor::default()),
+                &params,
+                &room.sizes(),
+            )
+            .map_err(|e| e.to_string())?;
+        handle
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .map_err(|e| e.to_string())?;
+        Ok(Gpu {
             context,
             renderer,
-            device: surface.dev_id,
-            room: Room::new(limits.max_storage_buffer_binding_size),
-        });
+            device,
+            room,
+        })
     }
-    let screen = Screen {
-        surface,
-        window,
-        access,
-        blank: true,
-    };
-    Ok((screen, format!("{} ({:?})", info.name, info.backend)))
+
+    /// Draw in a window from now on. Returns the GPU's name too.
+    fn show(&mut self, boot: Boot, uncapped: bool) -> Result<(Screen, String), String> {
+        let Boot { window, access, .. } = boot;
+        let size = window.inner_size();
+        let mode = if uncapped {
+            PresentMode::AutoNoVsync
+        } else {
+            PresentMode::AutoVsync
+        };
+        let (width, height) = (size.width.max(1), size.height.max(1));
+        let surface = self
+            .context
+            .create_surface(window.clone(), width, height, mode);
+        let mut surface = pollster::block_on(surface).map_err(|e| e.to_string())?;
+        // One frame in flight: a wheel notch shows a frame sooner.
+        surface.config.desired_maximum_frame_latency = 1;
+        self.context.configure_surface(&surface);
+        if self.device != surface.dev_id {
+            return Err("the window is on another GPU than the first".to_owned());
+        }
+        let info = self.context.devices[surface.dev_id].adapter().get_info();
+        let screen = Screen {
+            surface,
+            window,
+            access,
+            blank: true,
+        };
+        Ok((screen, format!("{} ({:?})", info.name, info.backend)))
+    }
+
+    /// Whether it can draw in this window. A computer may have several GPUs,
+    /// and the one taken before there was a window not be the window's.
+    fn suits(&mut self, window: &Arc<Window>) -> bool {
+        let Ok(surface) = self.context.instance.create_surface(window.clone()) else {
+            return false;
+        };
+        pollster::block_on(self.context.device(Some(&surface))) == Some(self.device)
+    }
+
+    /// The window's own, looked for from it.
+    fn of(window: &Arc<Window>) -> Result<Gpu, String> {
+        let mut context = RenderContext::new();
+        let surface = context.instance.create_surface(window.clone());
+        let surface = surface.map_err(|e| e.to_string())?;
+        let device = pollster::block_on(context.device(Some(&surface)));
+        let device = device.ok_or("no GPU to draw with")?;
+        Gpu::new(context, device)
+    }
 }
 
 impl Gpu {
@@ -863,11 +995,16 @@ impl App {
             size: (asked.width, asked.height),
             resizable: asked.resizable,
         };
-        match open(event_loop, &mut self.gpu, &look, self.options.uncapped) {
+        let Some(gpu) = &mut self.gpu else {
+            return;
+        };
+        let shown = make(event_loop, &look).and_then(|boot| gpu.show(boot, self.options.uncapped));
+        match shown {
             Ok((screen, _)) => {
                 let mut win = Win::new(asked.id, asked.title);
                 win.screen = Some(screen);
                 self.others.push(win);
+                self.fresh = cfg!(windows).then(Instant::now);
                 // The window manager had the last word on the size.
                 let here = self.win.id;
                 self.enter_other(self.others.len() - 1);
@@ -1032,6 +1169,81 @@ impl App {
                 }
             }
             Act::More => {}
+        }
+    }
+
+    /// Until the GPU is ready.
+    fn booting(&mut self, event_loop: &ActiveEventLoop, event: WindowEvent) {
+        let Some(boot) = &mut self.boot else {
+            return;
+        };
+        boot.access.process_event(&boot.window, &event);
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::RedrawRequested => {
+                if let Some(splash) = &mut boot.splash {
+                    splash.draw(boot.window.inner_size(), boot.window.scale_factor());
+                }
+                event_loop.set_control_flow(ControlFlow::wait_duration(splash::TICK));
+                self.boot(event_loop);
+            }
+            // Asked of the window when it is over.
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {
+                boot.window.request_redraw();
+            }
+            WindowEvent::Focused(_)
+            | WindowEvent::ModifiersChanged(_)
+            | WindowEvent::CursorMoved { .. }
+            | WindowEvent::CursorLeft { .. } => boot.heard.push(event),
+            // Not what is pressed or typed: the user does not see on what.
+            _ => {}
+        }
+    }
+
+    /// Draw the app from now on, if both it and the GPU are ready.
+    fn boot(&mut self, event_loop: &ActiveEventLoop) {
+        // The splash stays until the app has something to show, or waits for a
+        // frame to go on.
+        let idle = lock(&POSTS).is_empty() && !JS_FRAME.load(Ordering::Acquire);
+        if self.boot.is_none() || idle {
+            return;
+        }
+        let ready = match self.preparing.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => Err("the GPU's thread stopped".to_owned()),
+            Ok(ready) => ready,
+        };
+        let Some(mut boot) = self.boot.take() else {
+            return;
+        };
+        // One at a time draws in a window.
+        boot.splash = None;
+        let heard = std::mem::take(&mut boot.heard);
+        let ready = ready
+            .ok()
+            .and_then(|mut gpu: Gpu| gpu.suits(&boot.window).then_some(gpu));
+        let gpu = ready.map_or_else(|| Gpu::of(&boot.window), Ok);
+        let size = boot.window.inner_size();
+        let id = boot.window.id();
+        let shown = gpu.and_then(|mut gpu| {
+            let shown = gpu.show(boot, self.options.uncapped)?;
+            self.gpu = Some(gpu);
+            Ok(shown)
+        });
+        match shown {
+            Ok((screen, adapter)) => {
+                self.win.screen = Some(screen);
+                self.report.adapter = adapter;
+            }
+            Err(failure) => return self.fail(event_loop, failure),
+        }
+        event_loop.set_control_flow(ControlFlow::Wait);
+        self.fresh = cfg!(windows).then(Instant::now);
+        // The window manager had the last word on the size.
+        self.resized(size);
+        self.redraw();
+        for event in heard {
+            self.window_event(event_loop, id, event);
         }
     }
 
@@ -2157,9 +2369,6 @@ impl App {
         for menu in self.win.menu.iter().flat_map(Menu::open_ones) {
             paint::paint_menu(menu, &mut self.canvas, from);
         }
-        // Windows may lose what is shown before the window is on screen, and a
-        // still app would draw nothing more: it is shown twice.
-        let first = screen.blank;
         let waited = match gpu.present(screen, &self.canvas) {
             Ok(waited) => waited,
             Err(failure) => return self.fail(event_loop, failure),
@@ -2182,14 +2391,15 @@ impl App {
             || animating
             || self.scene.plays()
             || self.win.mouse_down
-            || self.options.bench_frames > 0;
+            || self.options.bench_frames > 0
+            || self.fresh.is_some_and(|since| since.elapsed() < SETTLING);
         self.last_frame = moving.then_some(began);
         let again = match &mut self.gpu {
             Some(gpu) if !moving => gpu.settle(),
             _ => Ok(false),
         };
         match again {
-            Ok(again) if moving || again || first => self.redraw(),
+            Ok(again) if moving || again => self.redraw(),
             Ok(_) => {}
             Err(failure) => return self.fail(event_loop, failure),
         }
@@ -2252,7 +2462,7 @@ impl App {
 
 impl ApplicationHandler<()> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.gpu.is_some() {
+        if self.gpu.is_some() || self.boot.is_some() {
             return;
         }
         let look = Look {
@@ -2261,19 +2471,20 @@ impl ApplicationHandler<()> for App {
             size: (self.options.width, self.options.height),
             resizable: true,
         };
-        match open(event_loop, &mut self.gpu, &look, self.options.uncapped) {
-            Ok((screen, adapter)) => {
-                let size = screen.window.inner_size();
-                self.win.screen = Some(screen);
-                self.report.adapter = adapter;
-                // The window manager had the last word on the size.
-                self.resized(size);
+        match make(event_loop, &look) {
+            Ok(mut boot) => {
+                boot.splash = Splash::new(&boot.window);
+                boot.window.request_redraw();
+                self.boot = Some(boot);
             }
             Err(failure) => self.fail(event_loop, failure),
         }
     }
 
     fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
+        if let (Some(boot), StartCause::ResumeTimeReached { .. }) = (&self.boot, cause) {
+            return boot.window.request_redraw();
+        }
         // The caret blinks.
         if let StartCause::ResumeTimeReached { .. } = cause {
             let mut others = self.others.iter();
@@ -2281,7 +2492,8 @@ impl ApplicationHandler<()> for App {
         }
     }
 
-    fn user_event(&mut self, _: &ActiveEventLoop, (): ()) {
+    fn user_event(&mut self, event_loop: &ActiveEventLoop, (): ()) {
+        self.boot(event_loop);
         self.redraw_all();
     }
 
@@ -2291,6 +2503,9 @@ impl ApplicationHandler<()> for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        if self.boot.is_some() {
+            return self.booting(event_loop, event);
+        }
         let is = |win: &Win| win.screen.as_ref().is_some_and(|s| s.window.id() == id);
         if !is(&self.win) {
             let Some(index) = self.others.iter().position(is) else {

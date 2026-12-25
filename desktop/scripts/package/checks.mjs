@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createPublicKey, verify } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,6 +8,7 @@ import { config } from "./config.mjs";
 import { icns, ico, read, resize, sizes, write } from "./icons.mjs";
 import { control, entry, glibc } from "./linux.mjs";
 import { bundle, plist } from "./mac.mjs";
+import { manifest, newKey, readKey } from "./updates.mjs";
 import { script } from "./windows.mjs";
 
 const folder = mkdtempSync(join(tmpdir(), "orbit-package-"));
@@ -19,6 +21,8 @@ function halves(size) {
 		if ((at / 4) % size < size / 2) rgba.set([255, 0, 0, 255], at);
 	return { size, rgba };
 }
+
+const KEY = `${"A".repeat(43)}=`;
 
 const APP = {
 	name: 'Café "$HOME" & co',
@@ -90,6 +94,10 @@ test("desktop.json is checked", () => {
 		[{ width: "420" }, /width/],
 		[{ colour: "red" }, /not known/],
 		[{ entry: undefined }, /missing/],
+		[{ background: "white" }, /background/],
+		[{ updates: "https://example.com" }, /together/],
+		[{ updates: "http://example.com", updatesKey: KEY }, /https/],
+		[{ updates: "https://example.com", updatesKey: "key" }, /updatesKey/],
 	])
 		assert.throws(() => checked(wrong), why);
 });
@@ -111,6 +119,24 @@ test("NSIS reads the name as it is", () => {
 	assert.ok(said.includes('Name "Café $\\"$$HOME$\\" && co"'));
 	assert.ok(!/[^$]\$HOME/.test(said));
 	assert.ok(!/RMDir \/r/i.test(said));
+});
+
+test("an update is signed with the app's key only", () => {
+	const path = join(folder, "app.key");
+	const app = { ...APP, updatesKey: newKey(path) };
+	assert.throws(() => newKey(path), /EEXIST/);
+	assert.throws(() => readKey(path, { ...app, updatesKey: KEY }), /not the key/);
+	const file = join(folder, "cafe.exe");
+	writeFileSync(file, "new");
+	const key = readKey(path, app);
+	const made = manifest({ app, format: "nsis", file, key, notes: "Été" });
+	assert.match(made, /windows-(x86_64|aarch64)\.json$/);
+	const { release, signature } = JSON.parse(readFileSync(made, "utf8"));
+	const signed = Buffer.from(signature, "base64");
+	const text = Buffer.from(release);
+	assert.ok(verify(null, text, createPublicKey(key), signed));
+	const { size, version, notes } = JSON.parse(release);
+	assert.deepEqual([size, version, notes], [3, "1.2.3", "Été"]);
 });
 
 test("a Mac's app is a folder it knows", () => {

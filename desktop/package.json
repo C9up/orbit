@@ -12,6 +12,7 @@
     "demo:notes": "node scripts/run.mjs demo/dist/notes.hbc --id=com.c9up.orbit.notes --title=\"orbit notes\"",
     "demo:windows": "node scripts/run.mjs demo/dist/windows.hbc --title=\"orbit windows\"",
     "package": "node scripts/package.mjs",
+    "package:key": "node scripts/package-key.mjs",
     "package:notes": "node scripts/package.mjs demo/notes/desktop.json",
     "bench": "node scripts/run.mjs --bench=600",
     "test": "cargo test",

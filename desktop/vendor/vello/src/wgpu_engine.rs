@@ -180,6 +180,8 @@ impl WgpuEngine {
                 })
                 .min(new_shaders.len());
             log::info!("Initialising shader modules in parallel using {num_threads} threads");
+            // orbit: the longest first, so that none is left to wait for at the end.
+            new_shaders.sort_by_key(|it| std::cmp::Reverse(it.wgsl.len()));
             let remainder = new_shaders.split_off(num_threads);
             let (tx, rx) = std::sync::mpsc::channel::<(ShaderId, WgpuShader)>();
 

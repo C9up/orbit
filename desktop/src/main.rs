@@ -37,8 +37,10 @@ mod room;
 mod scene;
 mod secure_store;
 mod selection;
+mod splash;
 mod sqlite;
 mod text;
+mod updates;
 mod vault;
 mod web;
 mod window;
@@ -197,6 +199,7 @@ fn main() {
         1
     });
     pasted::forget();
+    updates::install();
     std::process::exit(code);
 }
 
