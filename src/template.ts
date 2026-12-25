@@ -263,6 +263,11 @@ export function setLinkHandler(
 	followLink = handler;
 }
 
+/** @internal Who follows links when nobody was set. */
+export function setUsualLinkHandler(handler: (href: string) => void): void {
+	followLink ??= handler;
+}
+
 // Tailwind's preflight resets headings; only these keep a user-agent look.
 const TAG_TEXT: { [tag: string]: Style } = {
 	strong: { fontWeight: "700" },

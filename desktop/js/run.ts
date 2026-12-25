@@ -11,7 +11,9 @@ import styles from "@c9up/orbit-styles";
 import { useDroppedFiles } from "../../src/commit.js";
 import { isOrbitHost } from "../../src/host.js";
 import { colorScheme, mount, useHost, useStyles } from "../../src/index.js";
+import { setUsualLinkHandler } from "../../src/template.js";
 import { installClipboard } from "./clipboard.js";
+import { followLink } from "./links.js";
 import { droppedFiles } from "./picker.js";
 
 export interface RunOptions {
@@ -29,6 +31,7 @@ export function run(
 	useStyles(styles);
 	installClipboard();
 	useDroppedFiles(droppedFiles);
+	setUsualLinkHandler(followLink);
 	colorScheme(options.colorScheme ?? "light");
 	const { width, height } = Reflect.get(globalThis, "__orbitViewport");
 	mount(root(), {

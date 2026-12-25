@@ -28,6 +28,11 @@ export interface WindowOptions {
 	minHeight?: number;
 	/** Whether the user can change its size: true when left out. */
 	resizable?: boolean;
+	/**
+	 * Open it where the user left the window of this name, in the size they
+	 * gave it. The app's own always is.
+	 */
+	remember?: string;
 	/** The user closes it. Return false to keep it open. */
 	onClose?: () => unknown;
 }
@@ -77,6 +82,7 @@ export function openWindow(
 	options: WindowOptions = {},
 ): AppWindow {
 	const { title = "", minWidth = 0, minHeight = 0, resizable = true } = options;
+	const remember = options.remember ?? "";
 	const width = Math.max(options.width ?? 420, minWidth);
 	const height = Math.max(options.height ?? 420, minHeight);
 	const open = pageOpener();
@@ -107,6 +113,7 @@ export function openWindow(
 				minWidth,
 				minHeight,
 				resizable,
+				remember,
 			});
 	});
 	return {

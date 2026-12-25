@@ -71,6 +71,7 @@ function show(note: Note): void {
 		height: 300,
 		minWidth: 240,
 		minHeight: 180,
+		remember: "note",
 		// An empty one has nothing to lose; a written one can be kept open.
 		onClose: () => !keep() || !note.text(),
 	});
@@ -164,6 +165,7 @@ const App = component(() => {
 				)}
 			</div>
 			<p class="text-sm text-slate-500">${said}</p>
+			<p class="text-sm">Made with <a class="text-indigo-600 underline" href="https://github.com/C9up/orbit">orbit</a>.</p>
 		</div>
 	`;
 });
