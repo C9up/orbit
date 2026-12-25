@@ -40,14 +40,14 @@ export interface OrbitHost {
 	scroll(tag: number, by: number, toEnd: boolean): void;
 	/**
 	 * Scroll a scroll view to `y` dp. For a host that scrolls by itself to what
-	 * takes the keyboard: a distance would add up with that.
+	 * takes the keyboard: a distance would add up with that. `smooth` glides.
 	 */
-	scrollTo?(tag: number, y: number): void;
+	scrollTo?(tag: number, y: number, smooth: boolean): void;
 	/**
 	 * Events from host views: touches (React Native's touch event types, in dp),
 	 * text fields (`topChange`, `topFocus`, `topBlur`, `topSubmit`, with the
 	 * text in `data`), `topScroll` from a scroll view with its offset in `y`
-	 * (dp), and `topViewport` on tag 0 when the window resized (the keyboard),
+	 * (dp; a host with `states` says `user` in `data` when it is their doing), and `topViewport` on tag 0 when the window resized (the keyboard),
 	 * with `x`/`y` the new size in dp. A host with `states` sends `topHover` with
 	 * the deepest view under the mouse each time it is another one, 0 for none;
 	 * so it does `topActive` with the one held down, and `topFocused` with the

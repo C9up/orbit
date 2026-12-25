@@ -921,14 +921,34 @@ function lazyRegion(
 	const measured = signal(0);
 	let placed: Array<[unknown, Region]> = [];
 
+	/** The last list read, its keys, and the same as a set. */
+	let known: { items: readonly unknown[]; keys: unknown[]; set: Set<unknown> } =
+		{
+			items: [],
+			keys: [],
+			set: new Set(),
+		};
 	const keys = memo(() => {
-		const all = readEachItems(list.items).map((item, index) =>
-			list.key(item, index),
+		const items = readEachItems(list.items);
+		// Rows added at the end, as a log's are: only theirs are asked for. The
+		// same array again may hold other rows, or a key read a signal.
+		const old = known.items;
+		let same = 0;
+		if (items !== old && items.length >= old.length)
+			while (same < old.length && Object.is(items[same], old[same])) same++;
+		const grows = same > 0 && same === old.length;
+		const added = (grows ? items.slice(same) : items).map((item, index) =>
+			list.key(item, grows ? same + index : index),
 		);
-		if (new Set(all).size !== all.length) {
+		const all = grows ? known.keys.concat(added) : added;
+		const set = grows ? known.set : new Set<unknown>();
+		for (const key of added) set.add(key);
+		if (set.size !== all.length) {
+			known = { items: [], keys: [], set: new Set() };
 			const duplicate = all.find((key, i) => all.indexOf(key) !== i);
 			throw new E_ORBIT_DUPLICATE_KEY([String(duplicate)]);
 		}
+		known = { items, keys: all, set };
 		return all;
 	});
 	const win = memo(
@@ -1137,6 +1157,9 @@ function lazyRegion(
 						setTimeout(run, 0);
 					};
 		const onScroll = (y: number) => {
+			// A commit may come before the frame below: it must not bring the
+			// user back to the end they are leaving.
+			if (y < offset - 0.5 && scroller.scrolledByUser) pinned = false;
 			offset = y;
 			if (scheduled) return;
 			scheduled = true;
@@ -1916,7 +1939,7 @@ function withSemantics(
 		attrs.keys !== null,
 		attrs.attributes.keys(),
 		(name) => attributeOf(attrs, name),
-		() => s.computed().through === true,
+		() => s.computed().through,
 	);
 	return node;
 }

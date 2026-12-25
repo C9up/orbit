@@ -112,8 +112,8 @@ extern "C" fn desktop_ops(ops: OrbitBuf) {
 }
 
 #[no_mangle]
-extern "C" fn desktop_scroll_to(tag: i32, y: f32) {
-    window::post(Post::ScrollTo { tag, y });
+extern "C" fn desktop_scroll_to(tag: i32, y: f32, smooth: bool) {
+    window::post(Post::ScrollTo { tag, y, smooth });
 }
 
 #[no_mangle]

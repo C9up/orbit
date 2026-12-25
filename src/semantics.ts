@@ -20,8 +20,8 @@ export type Semantics = {
 	keys?: true;
 	disabled?: true;
 	hidden?: true;
-	/** `pointer-events: none`: the mouse goes through it. */
-	through?: true;
+	/** `pointer-events: none`: the mouse goes through it; false: not here. */
+	through?: boolean;
 	/** It floats above the app: an `overlay()`. */
 	layer?: true;
 	modal?: true;
@@ -82,7 +82,7 @@ function semanticsOf(
 	press: boolean,
 	keys: boolean,
 	read: Read,
-	through: boolean,
+	through: boolean | undefined,
 ): Semantics {
 	const out: Semantics = {};
 	const bool = (name: string): boolean | undefined => {
@@ -103,7 +103,7 @@ function semanticsOf(
 	if (keys) out.keys = true;
 	if (read("disabled") !== null || bool("aria-disabled")) out.disabled = true;
 	if (bool("aria-hidden")) out.hidden = true;
-	if (through) out.through = true;
+	if (through !== undefined) out.through = through;
 	if (bool("aria-modal")) out.modal = true;
 	const tabindex = read("tabindex");
 	if (tabindex !== null && Number.isInteger(Number(tabindex)))
@@ -151,7 +151,7 @@ export function bindSemantics(
 	keys: boolean,
 	names: Iterable<string>,
 	read: Read,
-	through: () => boolean = () => false,
+	through: () => boolean | undefined = () => undefined,
 ): void {
 	if (currentHost().semantics !== true) return;
 	const own = ROLES[tag] !== undefined;
@@ -159,7 +159,7 @@ export function bindSemantics(
 		!press &&
 		!keys &&
 		!own &&
-		!untrack(through) &&
+		untrack(through) === undefined &&
 		![...names].some((name) => READ.test(name))
 	)
 		return;
