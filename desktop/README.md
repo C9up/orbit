@@ -205,12 +205,15 @@ const settings = openWindow(() => html`${Settings({})}`, {
 	title: "Settings",
 	width: 480,
 	height: 360,
+	minWidth: 320,
+	minHeight: 240,
 	onClose: () => saved(), // false keeps it open
 });
 settings.setTitle("Settings, changed");
 settings.focus();
 settings.close();
 mainWindow.setTitle("My app");
+mainWindow.setMinSize(360, 480);
 ```
 
 All windows run in the same JS and share its signals. `sm:`, `vw` and
@@ -271,6 +274,10 @@ Those are in the folder `ORBIT_ASSETS` names when the app is built, or in
 
 A photo is decoded to the size it shows at, large ones one at a time. Images
 that leave the screen stay in a 32 MB cache, then go.
+
+Animated GIF, WebP and PNG play, as many times as they say, 16 at once: past
+that, the first frame shows. Frames are decoded one by one as they show, and
+none for an image off screen; it starts again from the first when it is back.
 
 ## Keyboard and screen readers
 
@@ -533,10 +540,8 @@ one on screen and is drawn again with more.
 - In a field: spell checking, scrolling while a selection is
   dragged past the edge, the middle click's paste on Linux. `inputmode` and
   `autocomplete` do nothing.
-- Animated images (the first frame shows), AVIF, SVG files. Backdrop blur.
-- Dragging the scrollbar.
-- Windows without the system's frame, always on top, or with a size they cannot
-  go under; a menu bar in another window than the app's own.
+- AVIF, SVG files. Backdrop blur.
+- Windows without the system's frame, or always on top; a menu bar in another window than the app's own.
 - Outside the fields: extending the selection with the keyboard, the middle
   click's paste on Linux, and Ctrl+A over a lazy list's rows not built yet. A
   screen reader is not told what is selected.

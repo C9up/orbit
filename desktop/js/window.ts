@@ -23,6 +23,9 @@ export interface WindowOptions {
 	/** In dp; 420 × 420 when left out. */
 	width?: number;
 	height?: number;
+	/** The size the user cannot take it under, in dp: any when left out. */
+	minWidth?: number;
+	minHeight?: number;
 	/** Whether the user can change its size: true when left out. */
 	resizable?: boolean;
 	/** The user closes it. Return false to keep it open. */
@@ -43,6 +46,7 @@ interface NativeWindows {
 	close(id: number): void;
 	focus(id: number): void;
 	title(id: number, title: string): void;
+	least(id: number, options: { [name: string]: unknown }): void;
 }
 
 const native = () => nativeModule<NativeWindows>("OrbitWindows");
@@ -72,7 +76,9 @@ export function openWindow(
 	content: () => TemplateResult,
 	options: WindowOptions = {},
 ): AppWindow {
-	const { title = "", width = 420, height = 420, resizable = true } = options;
+	const { title = "", minWidth = 0, minHeight = 0, resizable = true } = options;
+	const width = Math.max(options.width ?? 420, minWidth);
+	const height = Math.max(options.height ?? 420, minHeight);
 	const open = pageOpener();
 	if (!open) throw new E_ORBIT_NOT_MOUNTED();
 	listen();
@@ -94,7 +100,14 @@ export function openWindow(
 	// With its content there: it never shows empty.
 	afterCommit(() => {
 		if (windows.has(id))
-			native().open(id, { title: shownTitle, width, height, resizable });
+			native().open(id, {
+				title: shownTitle,
+				width,
+				height,
+				minWidth,
+				minHeight,
+				resizable,
+			});
 	});
 	return {
 		close,
@@ -115,4 +128,7 @@ export function openWindow(
 export const mainWindow = {
 	focus: (): void => native().focus(0),
 	setTitle: (title: string): void => native().title(0, title),
+	/** The size the user cannot take it under, in dp. */
+	setMinSize: (minWidth: number, minHeight: number): void =>
+		native().least(0, { minWidth, minHeight }),
 };

@@ -196,3 +196,93 @@ fn bytes_go_with_their_view() {
     images.loaded(&key, Ok(plain(3, 3)));
     assert!(images.cache.is_empty());
 }
+
+/// A GIF of plain frames, each its colour and how long it lasts, in ms.
+fn gif(frames: &[([u8; 4], u32)], repeat: Option<u16>) -> Vec<u8> {
+    use image::codecs::gif::{GifEncoder, Repeat};
+    let mut out = Vec::new();
+    let mut encoder = GifEncoder::new(&mut out);
+    let repeat = repeat.map_or(Repeat::Infinite, Repeat::Finite);
+    encoder.set_repeat(repeat).unwrap();
+    for (color, ms) in frames {
+        let pixels = RgbaImage::from_pixel(8, 8, Rgba(*color));
+        let delay = image::Delay::from_numer_denom_ms(*ms, 1);
+        let frame = image::Frame::from_parts(pixels, 0, 0, delay);
+        encoder.encode_frame(frame).unwrap();
+    }
+    drop(encoder);
+    out
+}
+
+const RED: [u8; 4] = [255, 0, 0, 255];
+const BLUE: [u8; 4] = [0, 0, 255, 255];
+
+/// The colours a reel shows in `ms`, taken as a window draws.
+fn watch(reel: &mut Reel, ms: u64) -> Vec<[u8; 4]> {
+    let mut seen: Vec<[u8; 4]> = Vec::new();
+    let from = std::time::Instant::now();
+    while from.elapsed() < Duration::from_millis(ms) {
+        let color = <[u8; 4]>::try_from(&reel.frame().data.data.data()[..4]).unwrap();
+        if seen.last() != Some(&color) {
+            seen.push(color);
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    seen
+}
+
+#[test]
+fn a_gif_plays_over_and_over_at_the_size_of_its_view() {
+    let source = gif(&[(RED, 40), (BLUE, 40)], None);
+    let still = Arc::new(decode(&source, &key(Fit::Fill, (4, 4))).unwrap());
+    let mut reel = Reel::start(&still).unwrap();
+    let seen = watch(&mut reel, 1500);
+    assert!(seen.len() >= 4, "{seen:?}");
+    assert_eq!(seen[..3], [RED, BLUE, RED]);
+    let frame = reel.frame();
+    assert_eq!((frame.data.width, frame.natural), (4, [8, 8]));
+}
+
+#[test]
+fn a_gif_that_plays_once_stays_on_its_last_frame() {
+    let source = gif(&[(RED, 30), (BLUE, 30)], Some(0));
+    let still = Arc::new(decode(&source, &key(Fit::Fill, (8, 8))).unwrap());
+    let mut reel = Reel::start(&still).unwrap();
+    assert_eq!(watch(&mut reel, 600), [RED, BLUE]);
+    // Once more.
+    let source = gif(&[(RED, 30), (BLUE, 30)], Some(1));
+    let still = Arc::new(decode(&source, &key(Fit::Fill, (8, 8))).unwrap());
+    let mut reel = Reel::start(&still).unwrap();
+    assert_eq!(watch(&mut reel, 800), [RED, BLUE, RED, BLUE]);
+}
+
+#[test]
+fn only_what_is_animated_has_a_reel() {
+    let still = Arc::new(plain(8, 8));
+    assert!(still.source.is_none() && Reel::start(&still).is_none());
+}
+
+#[test]
+fn a_view_plays_its_gif_and_lets_go_of_it_off_screen() {
+    let mut images = Images::default();
+    let props = props(json!({ "src": "asset:test", "fit": "fill" }));
+    let _ = images.show(1, &props, (8, 8));
+    let key = Key {
+        size: (8, 8),
+        ..key(Fit::Fill, (8, 8))
+    };
+    let decoded = decode(&gif(&[(RED, 20), (BLUE, 20)], None), &key);
+    images.loaded(&key, decoded);
+    let first = images.show(1, &props, (8, 8)).unwrap();
+    let slot = |images: &Images| images.shown[&1].reel.is_some();
+    assert!(slot(&images));
+    let from = std::time::Instant::now();
+    while Arc::ptr_eq(&first, &images.show(1, &props, (8, 8)).unwrap()) {
+        assert!(from.elapsed() < Duration::from_secs(5));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    images.frame_done();
+    // A frame it is not drawn in.
+    images.frame_done();
+    assert!(!images.shown.contains_key(&1));
+}

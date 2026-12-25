@@ -1,4 +1,4 @@
-/** Images: how they fit, where they come from, a sprite sheet. */
+/** Images: how they fit, where they come from, a sprite sheet, a GIF. */
 import { component, html, signal } from "@c9up/aurora/core";
 import { data } from "../js/files.js";
 import { run } from "../js/run.js";
@@ -47,6 +47,7 @@ const Gallery = component(() => {
 		<div class="flex gap-4">
 			<img class="size-20 [image-rendering:pixelated] [object-view-box:xywh(0_0_8px_8px)]" src="sprites.png" alt="" />
 			<img class="size-20 [image-rendering:pixelated] [object-view-box:xywh(8px_0_8px_8px)]" src="sprites.png" alt="" />
+			<img class="size-20" src="spinner.gif" alt="Loading" />
 		</div>
 	</div>`;
 });
