@@ -680,6 +680,7 @@ fn encode_input(props: &Map<String, Value>, layout: &taffy::Layout) -> Vec<u8> {
         "maxLength",
         "editable",
         "takesFiles",
+        "spellcheck",
         "autocomplete",
         "text",
         "textVersion",

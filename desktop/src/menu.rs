@@ -91,6 +91,19 @@ fn labels(locale: &str) -> [&'static str; 6] {
     }
 }
 
+/// No suggestion, and Add to the dictionary.
+fn spelling(locale: &str) -> [&'static str; 2] {
+    let language = locale.split(['-', '_', '.']).next().unwrap_or("");
+    match language.to_ascii_lowercase().as_str() {
+        "fr" => ["Aucune suggestion", "Ajouter au dictionnaire"],
+        "de" => ["Keine Vorschläge", "Zum Wörterbuch hinzufügen"],
+        "es" => ["Sin sugerencias", "Añadir al diccionario"],
+        "it" => ["Nessun suggerimento", "Aggiungi al dizionario"],
+        "pt" => ["Sem sugestões", "Adicionar ao dicionário"],
+        _ => ["No suggestions", "Add to dictionary"],
+    }
+}
+
 pub const fn shortcut(command: Command) -> &'static str {
     if cfg!(target_os = "macos") {
         match command {
@@ -120,6 +133,10 @@ pub enum Act {
     Do(Command),
     /// The app's own, by the number it gave it.
     App(i64),
+    /// Write this instead of the wrong word the caret is in.
+    Mend(String),
+    /// This word is right.
+    Learn(String),
     Close,
     Minimize,
     Quit,
@@ -210,7 +227,8 @@ impl Menu {
     pub const SIDE: f32 = SIDE;
 
     /// The menu of `field` for a click at (x, y), or for its caret there,
-    /// `below` high, in a window of this size.
+    /// `below` high, in a window of this size. `wrong`: the misspelt word it
+    /// is on, and what could be written instead.
     pub fn open(
         tag: i32,
         field: &Field,
@@ -218,8 +236,13 @@ impl Menu {
         below: f32,
         window: (f32, f32),
         locale: &str,
+        wrong: Option<(String, Vec<String>)>,
     ) -> Menu {
-        let entries = Menu::entries(&COMMANDS, |command| field.can(command), locale);
+        let mut entries =
+            wrong.map_or_else(Vec::new, |(word, fixes)| Menu::mending(word, fixes, locale));
+        let first = entries.len();
+        entries.extend(Menu::entries(&COMMANDS, |c| field.can(c), locale));
+        entries[first].line = true;
         let dark = is_light(field.ink());
         Menu {
             tag: Some(tag),
@@ -232,6 +255,32 @@ impl Menu {
         let can = |command| command == Command::SelectAll || copies;
         let entries = Menu::entries(&READING, can, locale);
         Menu::place(&entries, is_light(ink), at, 0.0, window)
+    }
+
+    fn mending(word: String, fixes: Vec<String>, locale: &str) -> Vec<Entry> {
+        let [none, learn] = spelling(locale);
+        let entry = |act, label: &str| Entry {
+            act,
+            label: label.to_owned(),
+            keys: String::new(),
+            enabled: true,
+            checked: None,
+            line: false,
+            items: Vec::new(),
+        };
+        let mend = |fix: &String| entry(Act::Mend(fix.clone()), fix);
+        let mut all: Vec<Entry> = fixes.iter().map(mend).collect();
+        if all.is_empty() {
+            all.push(Entry {
+                enabled: false,
+                ..entry(Act::Mend(String::new()), none)
+            });
+        }
+        all.push(Entry {
+            line: true,
+            ..entry(Act::Learn(word), learn)
+        });
+        all
     }
 
     fn entries(commands: &[Command], can: impl Fn(Command) -> bool, locale: &str) -> Vec<Entry> {
@@ -504,7 +553,7 @@ mod tests {
     #[test]
     fn offers_what_the_field_can_do_now() {
         let mut f = field(json!({}));
-        let open = |f: &Field| Menu::open(2, f, (10.0, 10.0), 0.0, WINDOW, "en");
+        let open = |f: &Field| Menu::open(2, f, (10.0, 10.0), 0.0, WINDOW, "en", None);
         assert_eq!(enabled(&open(&f)), [Command::Paste]);
         f.insert("hello");
         assert_eq!(
@@ -545,7 +594,7 @@ mod tests {
     #[test]
     fn stays_in_the_window() {
         let f = field(json!({}));
-        let area = |at, below, window| Menu::open(2, &f, at, below, window, "en").area;
+        let area = |at, below, window| Menu::open(2, &f, at, below, window, "en", None).area;
         let [x, y, w, h] = area((10.0, 10.0), 0.0, WINDOW);
         assert_eq!((x, y), (10.0, 10.0));
         let [x, y, ..] = area((395.0, 590.0), 0.0, WINDOW);
@@ -561,7 +610,7 @@ mod tests {
     fn the_arrows_skip_what_cannot_be_used_and_go_round() {
         let mut f = field(json!({}));
         f.insert("hello");
-        let mut menu = Menu::open(2, &f, (10.0, 10.0), 0.0, WINDOW, "en");
+        let mut menu = Menu::open(2, &f, (10.0, 10.0), 0.0, WINDOW, "en", None);
         let mut walk = |back| {
             menu.step(back);
             chosen(&menu).unwrap()
@@ -585,7 +634,7 @@ mod tests {
     #[test]
     fn the_mouse_chooses_what_it_is_over() {
         let f = field(json!({}));
-        let mut menu = Menu::open(2, &f, (10.0, 10.0), 0.0, WINDOW, "en");
+        let mut menu = Menu::open(2, &f, (10.0, 10.0), 0.0, WINDOW, "en", None);
         let row = |menu: &Menu, at: usize| 10.0 + menu.items[at].top + 5.0;
         menu.point(20.0, row(&menu, 4));
         assert_eq!(chosen(&menu), Some(Command::Paste));
@@ -600,7 +649,7 @@ mod tests {
     fn speaks_the_system_s_language() {
         let f = field(json!({}));
         let cut = |locale| {
-            Menu::open(2, &f, (0.0, 0.0), 0.0, WINDOW, locale).items[2]
+            Menu::open(2, &f, (0.0, 0.0), 0.0, WINDOW, locale, None).items[2]
                 .entry
                 .label
                 .clone()
@@ -609,6 +658,26 @@ mod tests {
             ["fr-CH", "fr", "de_DE.UTF-8", "C", "ja-JP"].map(cut),
             ["Couper", "Couper", "Ausschneiden", "Cut", "Cut"]
         );
+    }
+
+    #[test]
+    fn a_wrong_word_s_menu_starts_with_what_to_write() {
+        let f = field(json!({}));
+        let open = |fixes: &[&str]| {
+            let fixes = fixes.iter().map(|fix| (*fix).to_owned()).collect();
+            let wrong = Some(("chta".to_owned(), fixes));
+            Menu::open(2, &f, (0.0, 0.0), 0.0, WINDOW, "fr", wrong)
+        };
+        let mut menu = open(&["chat", "tcha"]);
+        assert_eq!(menu.items.len(), 9);
+        menu.end(false);
+        assert_eq!(menu.act(), Some(Act::Mend("chat".to_owned())));
+        assert_eq!(menu.items[2].entry.act, Act::Learn("chta".to_owned()));
+        assert!(menu.items[3].entry.line);
+        let mut menu = open(&[]);
+        assert_eq!(menu.items[0].entry.label, "Aucune suggestion");
+        menu.end(false);
+        assert_eq!(menu.act(), Some(Act::Learn("chta".to_owned())));
     }
 
     fn entry(act: Act, items: Vec<Entry>) -> Entry {

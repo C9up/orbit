@@ -309,3 +309,83 @@ fn files_are_pasted_only_where_the_app_takes_them() {
     field.run(Command::Paste, &mut files);
     assert_eq!((field.value().as_str(), files.0), ("", 1));
 }
+
+/// Checked as `spell.rs` does, `words` being wrong.
+fn check(field: &mut Field, words: &[&str]) {
+    let Some(text) = field.take_unchecked() else {
+        return;
+    };
+    let find = |word: &&str| text.find(word).map(|at| at..at + word.len());
+    let wrong = words.iter().filter_map(find).collect();
+    field.checked(text, wrong, false);
+}
+
+/// The words with a wave under them.
+fn waves(field: &mut Field) -> usize {
+    field.arrange(300.0, 60.0);
+    field.picture().wrong.len()
+}
+
+#[test]
+fn a_wrong_word_is_marked_once_it_is_written() {
+    let mut f = Field::default();
+    f.apply(&json!({}));
+    f.arrange(300.0, 60.0);
+    for letter in ["c", "h", "t", "a"] {
+        f.insert(letter);
+        check(&mut f, &["chta"]);
+        assert_eq!(waves(&mut f), 0);
+    }
+    f.insert(" ");
+    check(&mut f, &["chta"]);
+    assert_eq!(waves(&mut f), 1);
+    assert_eq!(f.take_unchecked(), None);
+    // What is written elsewhere moves it, before it is checked again.
+    f.select(0, 0);
+    f.insert("un ");
+    assert_eq!(waves(&mut f), 1);
+    f.select(1, 1);
+    assert_eq!(f.misspelt(), None);
+    f.select(5, 5);
+    assert_eq!(f.misspelt(), Some((3..7, "chta".to_owned())));
+    f.insert("x");
+    assert_eq!(f.misspelt(), None);
+}
+
+#[test]
+fn a_wrong_word_is_mended_and_that_can_be_undone() {
+    let mut f = Field::default();
+    f.apply(&json!({}));
+    f.arrange(300.0, 60.0);
+    f.insert("été chta noir");
+    check(&mut f, &["chta"]);
+    f.select(8, 8);
+    f.mend("chat");
+    assert_eq!((f.value().as_str(), waves(&mut f)), ("été chat noir", 0));
+    f.run(Command::Undo, &mut Pocket::default());
+    assert_eq!(f.value(), "été chta noir");
+    check(&mut f, &["chta"]);
+    f.learnt("chta");
+    assert_eq!(waves(&mut f), 0);
+}
+
+#[test]
+fn checks_what_is_prose() {
+    let checks = |props: serde_json::Value| {
+        let mut f = Field::default();
+        f.apply(&props);
+        f.insert("chta");
+        f.take_unchecked().is_some()
+    };
+    assert!(checks(json!({ "keyboard": "text" })));
+    assert!(checks(json!({ "keyboard": "email", "spellcheck": true })));
+    for off in [
+        json!({ "keyboard": "text", "spellcheck": false }),
+        json!({ "keyboard": "email" }),
+        json!({ "autocomplete": "username" }),
+        json!({ "secure": true, "spellcheck": true }),
+        json!({ "editable": false }),
+    ] {
+        assert!(!checks(off.clone()), "{off}");
+    }
+}

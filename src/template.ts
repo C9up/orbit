@@ -1868,6 +1868,7 @@ function inputElement(
 	effect(() => {
 		const type = said("type").toLowerCase();
 		const maxLength = Number(said("maxlength"));
+		const spellcheck = attributeOf(attrs, "spellcheck");
 		const next: Props = {
 			placeholder: said("placeholder"),
 			secure: type === "password",
@@ -1875,6 +1876,8 @@ function inputElement(
 				KEYBOARDS[said("inputmode").toLowerCase()] ?? KEYBOARDS[type] ?? "text",
 			maxLength: Number.isFinite(maxLength) && maxLength > 0 ? maxLength : 0,
 			editable: attributeOf(attrs, "disabled") === null,
+			// Left out, the platform does as a browser.
+			...(spellcheck === null ? {} : { spellcheck: spellcheck !== "false" }),
 		};
 		const before = sent;
 		sent = next;

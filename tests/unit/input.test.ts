@@ -244,4 +244,24 @@ describe("text fields", () => {
 		await Promise.resolve();
 		expect(second).toMatchObject({ maxLength: 20, text: long, textVersion: 1 });
 	});
+
+	it("says whether its spelling is checked only when the app does", () => {
+		const host = setup();
+		const checked = signal("false");
+		mount(
+			html`<div>
+				<input />
+				<input spellcheck="false" />
+				<textarea spellcheck=${() => checked()}></textarea>
+			</div>`,
+			{ viewport },
+		);
+		const said = () =>
+			host.all("OrbitTextInput").map(([, node]) => node.props.spellcheck);
+		expect(said()).toEqual([undefined, false, false]);
+		checked("true");
+		return Promise.resolve().then(() =>
+			expect(said()).toEqual([undefined, false, true]),
+		);
+	});
 });

@@ -31,6 +31,7 @@ const SELECTION: Color = Color::from_rgba8(59, 130, 246, 90);
 const MENU_SHADOW: Color = Color::from_rgba8(0, 0, 0, 70);
 const RING: Color = Color::from_rgb8(37, 99, 235);
 const THUMB: Color = Color::from_rgba8(120, 120, 120, 140);
+const WRONG: Color = Color::from_rgba8(239, 68, 68, 255);
 const THUMB_HELD: Color = Color::from_rgba8(120, 120, 120, 220);
 
 /// Draw the tree at `scale` device px per dp, for a surface `width` × `height` px.
@@ -493,7 +494,24 @@ fn paint_field(canvas: &mut Canvas, field: &mut Field, focus: Option<bool>, at: 
             canvas.fill(Fill::NonZero, text_at, ink, None, &rect(caret));
         }
     }
+    let mut waves = BezPath::new();
+    for [left, right, top] in picture.wrong {
+        wave(&mut waves, left.into(), right.into(), top.into());
+    }
+    canvas.stroke(&Stroke::new(1.1), text_at, WRONG, None, &waves);
     canvas.pop_layer();
+}
+
+/// Up and down from `left` to `right`, 2 dp a side.
+fn wave(path: &mut BezPath, left: f64, right: f64, top: f64) {
+    let steps = ((right - left) / 2.0).round().max(2.0) as usize;
+    let step = (right - left) / steps as f64;
+    path.move_to((left, top + 1.0));
+    for n in 0..steps {
+        let x = left + step * n as f64;
+        let peak = if n % 2 == 0 { top - 1.0 } else { top + 3.0 };
+        path.quad_to((x + step / 2.0, peak), (x + step, top + 1.0));
+    }
 }
 
 /// The colour behind an element of a text, on each line it is on.

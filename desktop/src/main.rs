@@ -37,6 +37,7 @@ mod room;
 mod scene;
 mod secure_store;
 mod selection;
+mod spell;
 mod splash;
 mod sqlite;
 mod text;

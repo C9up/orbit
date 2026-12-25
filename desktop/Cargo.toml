@@ -64,16 +64,22 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = { version = "1", default-features = false }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_Com"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 apple-native-keyring-store = { version = "1", default-features = false, features = ["keychain"] }
 # The menu bar at the top of the screen.
 muda = { version = "0.22", default-features = false }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSView", "NSWindow", "objc2-core-foundation"] }
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSSpellChecker", "NSView", "NSWindow", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSEnumerator", "NSRange", "NSString"] }
 
-# 1, not 2: it speaks D-Bus through the zbus that accesskit uses.
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+# Spelling (spell.rs): Linux has dictionaries, the others have a checker.
+spellbook = "0.4"
+encoding_rs = "0.8"
+# 1, not 2: it speaks D-Bus through the zbus that accesskit uses.
 zbus-secret-service-keyring-store = { version = "1", default-features = false, features = ["rt-tokio-crypto-rust"] }
 x11rb = "0.13"
 

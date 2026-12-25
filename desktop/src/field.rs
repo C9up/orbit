@@ -9,9 +9,10 @@
 use std::ops::Range;
 
 use parley::editing::PlainEditorDriver;
+use parley::editing::{Cursor, Selection};
 use parley::{
-    Alignment, BoundingBox, FontFamily, FontStyle, FontWeight, GenericFamily, Layout, PlainEditor,
-    StyleProperty,
+    Affinity, Alignment, BoundingBox, FontFamily, FontStyle, FontWeight, GenericFamily, Layout,
+    PlainEditor, StyleProperty,
 };
 use serde_json::Value;
 use winit::keyboard::{Key, ModifiersState, NamedKey};
@@ -70,11 +71,63 @@ struct Past {
     selection: (usize, usize),
 }
 
+/// The words found wrong, in the text they were found in.
+#[derive(Default)]
+struct Spelling {
+    /// The last text sent to be checked.
+    asked: String,
+    text: String,
+    wrong: Vec<Range<usize>>,
+}
+
+impl Spelling {
+    /// The text is `now`: keep the words that were not touched, where they are.
+    fn follow(&mut self, now: &str) {
+        if self.text == now {
+            return;
+        }
+        let same = |(a, b): &(char, char)| a == b;
+        let length = |c: (char, char)| c.0.len_utf8();
+        let was = &self.text;
+        let before: usize = was
+            .chars()
+            .zip(now.chars())
+            .take_while(same)
+            .map(length)
+            .sum();
+        let room = was.len().min(now.len()) - before;
+        let mut after = 0;
+        for (a, b) in was.chars().rev().zip(now.chars().rev()) {
+            if a != b || after + a.len_utf8() > room {
+                break;
+            }
+            after += a.len_utf8();
+        }
+        let (old, new) = (was.len(), now.len());
+        // Beside what changed, it is the same word if a space parts them.
+        let parted = |c: Option<char>| c.is_none_or(char::is_whitespace);
+        let left = parted(now[..new - after].chars().next_back());
+        let right = parted(now[before..].chars().next());
+        self.wrong.retain_mut(|range| {
+            let from = old - after;
+            if range.start > from || (range.start == from && left) {
+                *range = range.start + new - old..range.end + new - old;
+                return true;
+            }
+            range.end < before || (range.end == before && right)
+        });
+        now.clone_into(&mut self.text);
+    }
+}
+
 pub struct Field {
     editor: PlainEditor<Ink>,
     secret: Option<String>,
     pub multiline: bool,
     pub editable: bool,
+    /// Its spelling is checked, and what was found.
+    checks: bool,
+    spelling: Spelling,
     /// The app listens to `@paste`: files go to it.
     takes_files: bool,
     max_length: usize,
@@ -133,6 +186,8 @@ impl Default for Field {
             secret: None,
             multiline: false,
             editable: true,
+            checks: false,
+            spelling: Spelling::default(),
             takes_files: false,
             max_length: 0,
             padding: [0.0; 4],
@@ -197,6 +252,14 @@ impl Field {
         self.multiline = flag("multiline");
         self.editable = props["editable"].as_bool().unwrap_or(true);
         self.takes_files = flag("takesFiles");
+        // As a browser, but not what is filled in for the user: names, streets.
+        let filled = !matches!(string("autocomplete"), "" | "on" | "off");
+        let prose = matches!(string("keyboard"), "" | "text" | "search");
+        let asked = props["spellcheck"].as_bool();
+        self.checks = asked.unwrap_or(prose && !filled) && !flag("secure") && self.editable;
+        if !self.checks {
+            self.spelling = Spelling::default();
+        }
         self.max_length = props["maxLength"].as_u64().unwrap_or(0) as usize;
 
         let value = self.value();
@@ -453,6 +516,81 @@ impl Field {
             }
             Command::SelectAll => self.select_all(),
         }
+    }
+
+    /// The text, when its spelling is to be checked.
+    pub fn take_unchecked(&mut self) -> Option<String> {
+        let text = self.editor.raw_text();
+        if !self.checks || self.editor.is_composing() || self.spelling.asked == text {
+            return None;
+        }
+        text.clone_into(&mut self.spelling.asked);
+        Some(text.to_owned())
+    }
+
+    /// What is wrong in `text`, which it had. `more`: it is to be checked again.
+    pub fn checked(&mut self, text: String, wrong: Vec<Range<usize>>, more: bool) {
+        if !self.checks {
+            return;
+        }
+        self.spelling.text = text;
+        self.spelling.wrong = wrong;
+        self.spelling.follow(self.editor.raw_text());
+        if more {
+            self.spelling.asked.clear();
+        }
+    }
+
+    /// The word is right from now on.
+    pub fn learnt(&mut self, word: &str) {
+        let Spelling { text, wrong, .. } = &mut self.spelling;
+        wrong.retain(|range| &text[range.clone()] != word);
+    }
+
+    /// The wrong word that the caret is in, or that is selected.
+    pub fn misspelt(&mut self) -> Option<(Range<usize>, String)> {
+        self.spelling.follow(self.editor.raw_text());
+        let on = self.editor.raw_selection().text_range();
+        let holds = |range: &&Range<usize>| range.start <= on.start && on.end <= range.end;
+        let range = self.spelling.wrong.iter().find(holds)?.clone();
+        Some((range.clone(), self.spelling.text[range].to_owned()))
+    }
+
+    /// Write `fix` instead of the wrong word the caret is in.
+    pub fn mend(&mut self, fix: &str) {
+        if let Some((range, _)) = self.misspelt() {
+            self.go(|d| d.select_byte_range(range.start, range.end));
+            self.insert(fix);
+            self.last = None;
+        }
+    }
+
+    /// Where to draw under the wrong words: left, right, top, from the text's
+    /// origin. Not under the one being written.
+    fn wavy(&mut self) -> Vec<[f32; 3]> {
+        self.spelling.follow(self.editor.raw_text());
+        let Some(layout) = self.editor.try_layout() else {
+            return Vec::new();
+        };
+        let at = self.editor.raw_selection().focus().index();
+        let writing = matches!(self.last, Some((Edit::Typing | Edit::Deleting, _)));
+        let (shown, height) = (self.scroll.1, self.content()[3]);
+        let mut out = Vec::new();
+        for range in &self.spelling.wrong {
+            if writing && (range.start..=range.end).contains(&at) {
+                continue;
+            }
+            let end = |at| Cursor::from_byte_index(layout, at, Affinity::Downstream);
+            let word = Selection::new(end(range.start), end(range.end));
+            for (area, line) in word.geometry(layout) {
+                let seen = area.y1 as f32 >= shown && area.y0 as f32 <= shown + height;
+                if let Some(line) = layout.get(line).filter(|_| seen || !self.multiline) {
+                    let top = line.metrics().baseline + 2.5;
+                    out.push([area.x0 as f32, area.x1 as f32, top]);
+                }
+            }
+        }
+        out
     }
 
     /// Its text's colour, ARGB.
@@ -743,6 +881,7 @@ impl Field {
     pub fn picture(&mut self) -> Picture<'_> {
         let clip = self.content();
         let origin = self.origin();
+        let wrong = self.wavy();
         if self.editor.raw_text().is_empty() && self.placeholder_layout.is_none() {
             let width = if self.multiline {
                 clip[2]
@@ -782,6 +921,7 @@ impl Field {
                 .map(|(rect, _)| rect)
                 .collect(),
             caret: self.editor.cursor_geometry(CARET_WIDTH),
+            wrong,
         }
     }
 }
@@ -859,6 +999,8 @@ pub struct Picture<'a> {
     /// From the text's origin.
     pub selection: Vec<BoundingBox>,
     pub caret: Option<BoundingBox>,
+    /// Under the words that are wrong: left, right, top.
+    pub wrong: Vec<[f32; 3]>,
 }
 
 #[cfg(test)]
