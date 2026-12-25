@@ -2,6 +2,7 @@
 //! tree, what `OrbitHost.kt` does with Android views. Drawing reads it,
 //! hit-testing and scrolling act on it. Nothing here touches the GPU.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -237,6 +238,8 @@ impl View {
 pub struct Scene {
     pub views: HashMap<i32, View>,
     pub root: Option<i32>,
+    /// The `z-index` of those that have one.
+    raised: HashMap<i32, i64>,
     /// The field, or what can be pressed, that has the keyboard.
     pub focus: Option<i32>,
     /// The control each toolbar was left on.
@@ -323,6 +326,7 @@ impl Scene {
             2 => {
                 self.forget(tag);
                 self.left_on.remove(&tag);
+                self.raised.remove(&tag);
                 if let Some(view) = self.views.remove(&tag) {
                     if view.image.is_some() {
                         self.images.release(tag);
@@ -389,6 +393,13 @@ impl Scene {
             11 => {
                 let drawing = read_drawing(r.blob()?)?;
                 self.views.get_mut(&tag)?.drawing = drawing;
+            }
+            16 => {
+                let said: Value = serde_json::from_slice(r.blob()?).ok()?;
+                match said["z"].as_i64() {
+                    Some(z) if z != 0 => self.raised.insert(tag, z),
+                    _ => self.raised.remove(&tag),
+                };
             }
             14 => {
                 let finish = serde_json::from_slice(r.blob()?).ok()?;
@@ -1061,6 +1072,18 @@ impl Scene {
             .collect()
     }
 
+    /// What a view holds, from the one drawn first to the one over the others:
+    /// in the tree's order, but for a `z-index`.
+    pub fn stacked<'a>(&self, view: &'a View) -> Cow<'a, [i32]> {
+        let z = |tag: &i32| self.raised.get(tag).copied().unwrap_or(0);
+        if self.raised.is_empty() || view.children.iter().all(|tag| z(tag) == 0) {
+            return Cow::Borrowed(&view.children);
+        }
+        let mut order = view.children.clone();
+        order.sort_by_key(z);
+        Cow::Owned(order)
+    }
+
     /// The views under (x, y), from the root to the deepest. As in a browser,
     /// what a box lets out of it is hit there too, unless the box clips; with
     /// `pointer-events: none`, neither a view nor what it holds is, but for
@@ -1092,8 +1115,8 @@ impl Scene {
             return false;
         }
         path.push(tag);
-        let within = view
-            .children
+        let within = self
+            .stacked(view)
             .iter()
             .rev()
             .any(|child| self.descend(*child, x, y + view.scroll, through, path));
@@ -1226,6 +1249,29 @@ mod tests {
         // Over the header, nothing scrolls.
         scene.wheel(10.0, 50.0, -100.0, false);
         assert_eq!(scene.offsets(), [(3, 1300.0)]);
+    }
+
+    #[test]
+    fn a_z_index_goes_over_its_siblings_and_tab_keeps_the_order() {
+        let (mut host, mut scene) = (Host::default(), Scene::default());
+        let props = |more: &str| {
+            format!(
+                r#""RCTView",{{"position":"absolute","width":50,"height":50,"semantics":{{"press":true}}{more}}}"#
+            )
+        };
+        let (up, plain) = (props(r#","stack":{"z":10}"#), props(""));
+        commit(
+            &mut host,
+            &mut scene,
+            &format!(
+                r#"[["c",1,"RCTView",{{}}],["c",2,{up}],["c",3,{plain}],["k",1,[2,3]],["r",1]]"#
+            ),
+        );
+        assert_eq!(*scene.stacked(&scene.views[&1]), [3, 2]);
+        assert_eq!(scene.path_at(10.0, 10.0), [1, 2]);
+        assert_eq!(scene.focusables(), [2, 3]);
+        commit(&mut host, &mut scene, r#"[["u",2,{"stack":null}]]"#);
+        assert_eq!(scene.path_at(10.0, 10.0), [1, 3]);
     }
 
     #[test]

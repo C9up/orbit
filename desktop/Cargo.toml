@@ -38,7 +38,7 @@ sys-locale = "0.3"
 # Open and Save As. `log`: how it says that a Linux has no dialog to show.
 rfd = "0.18"
 log = "0.4"
-arboard = { version = "3", default-features = false, features = ["wayland-data-control"] }
+arboard = { version = "3", default-features = false, features = ["image-data", "wayland-data-control"] }
 
 # The network (web.rs). `reqwest` opens the WebSockets' connections too: one
 # TLS stack, one proxy setting.

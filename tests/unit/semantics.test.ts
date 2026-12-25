@@ -29,14 +29,16 @@ describe("semantics", () => {
 			<button @click=${() => {}}><p>Go</p></button>
 			<div @click=${() => {}}><p>Card</p></div>
 			<div role="switch" @click=${() => {}}></div>
+			<div role="presentation" @click=${() => {}}></div>
 			<a href="/x" class="block"><div></div></a>
 			<label for="name">Name</label>
 			<input id="name" />
 			<div><p>nothing to say</p></div>
 		</div>`);
-		expect(said()).toHaveLength(7);
+		expect(said()).toHaveLength(8);
 		expect(said()).toEqual(
 			expect.arrayContaining([
+				{ role: "presentation" },
 				{ role: "heading", level: 2 },
 				{ role: "button", press: true },
 				{ press: true },

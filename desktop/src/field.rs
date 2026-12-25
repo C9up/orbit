@@ -27,6 +27,11 @@ type Driver<'a> = PlainEditorDriver<'a, Ink>;
 pub trait Clipboard {
     fn read(&mut self) -> Option<String>;
     fn write(&mut self, text: String);
+    /// Hand the files it holds, an image included, to the app; false when it
+    /// holds none.
+    fn files(&mut self) -> bool {
+        false
+    }
 }
 
 /// What a key did.
@@ -69,6 +74,8 @@ pub struct Field {
     secret: Option<String>,
     pub multiline: bool,
     pub editable: bool,
+    /// The app listens to `@paste`: files go to it.
+    takes_files: bool,
     max_length: usize,
     /// Left, top, right, bottom.
     padding: [f32; 4],
@@ -125,6 +132,7 @@ impl Default for Field {
             secret: None,
             multiline: false,
             editable: true,
+            takes_files: false,
             max_length: 0,
             padding: [0.0; 4],
             align: Alignment::Start,
@@ -185,6 +193,7 @@ impl Field {
         }
         self.multiline = flag("multiline");
         self.editable = props["editable"].as_bool().unwrap_or(true);
+        self.takes_files = flag("takesFiles");
         self.max_length = props["maxLength"].as_u64().unwrap_or(0) as usize;
 
         let value = self.value();
@@ -432,6 +441,7 @@ impl Field {
             Command::Copy => {
                 self.copy(clipboard);
             }
+            Command::Paste if self.editable && self.takes_files && clipboard.files() => {}
             Command::Paste => {
                 if let Some(text) = clipboard.read() {
                     self.insert(&text);

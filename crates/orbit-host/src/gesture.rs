@@ -121,6 +121,9 @@ impl Active {
 pub struct Gestures {
     nodes: HashMap<i32, NodeInfo>,
     active: Option<Active>,
+    /// The pointer is a mouse: dragging it scrolls nothing, so a pan has no
+    /// scroll view to leave it to.
+    pub mouse: bool,
 }
 
 pub static GESTURES: Mutex<Option<Gestures>> = Mutex::new(None);
@@ -285,6 +288,7 @@ impl Gestures {
         let Some(active) = self.active.as_mut() else {
             return;
         };
+        let scrolls = active.in_scroll && !self.mouse;
         active.sample(now, x, y);
         let (sx, sy, _) = active.start;
         let (dx, dy) = (x - sx, y - sy);
@@ -293,7 +297,7 @@ impl Gestures {
             State::Pending if dx.hypot(dy) > SLOP => {
                 // Along a scroll view's axis, the scroll view wins; across
                 // it, or outside one, a pan or a swipe claims the gesture.
-                let claims = !active.in_scroll || dx.abs() > dy.abs();
+                let claims = !scrolls || dx.abs() > dy.abs();
                 let Some(claimer) = pan.or(active.owners.swipe).filter(|_| claims) else {
                     self.end(out, x, y);
                     return;
@@ -651,6 +655,21 @@ mod tests {
         assert!(cmds[3].2.contains(r#""phase":"end""#));
         assert!(cmds[4].2.contains(r#""direction":"left""#), "{}", cmds[4].2);
         assert!(!kinds(&cmds).contains(&"topPress"));
+    }
+
+    #[test]
+    fn a_mouse_drags_down_in_a_scroll_view_too() {
+        let mut g = tree(PAN, true);
+        g.mouse = true;
+        let cmds = run(
+            &mut g,
+            &[
+                (DOWN, 10.0, 10.0, 0),
+                (MOVE, 12.0, 40.0, 16),
+                (UP, 12.0, 120.0, 40),
+            ],
+        );
+        assert_eq!(kinds(&cmds), vec!["claim", "topPan", "topPan"]);
     }
 
     #[test]

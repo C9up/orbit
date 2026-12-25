@@ -154,6 +154,8 @@ export interface Computed {
 	nowrap?: boolean;
 	/** What an `<svg>` paints with, over its attributes. */
 	paint?: Paint;
+	/** `z-index`: over which of its siblings it is drawn. */
+	stack?: { z: number };
 	/** Its own corners, turn and scale, and how it moves. */
 	finish?: Finish;
 	/** `::placeholder`'s colour, for a text field. */
@@ -1034,6 +1036,7 @@ function apply(
 		inline?: boolean;
 		valign?: string;
 		nowrap?: boolean;
+		z?: number;
 		through?: boolean;
 		bare?: boolean;
 		/** `position: fixed`: its percentages are the window's. */
@@ -1077,6 +1080,9 @@ function apply(
 			else delete out[key];
 			return;
 		}
+		case "z-index":
+			state.z = Math.trunc(Number(v)) || 0;
+			return;
 		case "grid-auto-flow":
 			if (/^(row|column)?\s*(dense)?$/.test(v))
 				out.gridAutoFlow = `${/column/.test(v) ? "column" : "row"}${/dense/.test(v) ? " dense" : ""}`;
@@ -1800,6 +1806,7 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 		inline: false,
 		valign: undefined as string | undefined,
 		nowrap: false,
+		z: 0,
 		through: undefined as boolean | undefined,
 		bare: false,
 		fixed: false,
@@ -1894,6 +1901,7 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 			: null;
 	if (gradient === null) delete box.backgroundGradient;
 	else box.backgroundGradient = gradient;
+	if (state.z) computed.stack = { z: state.z };
 	if (state.through !== undefined) computed.through = state.through;
 	if (state.bare) computed.bare = true;
 	if (state.inline) computed.inline = true;

@@ -38,6 +38,7 @@ import { colorToArgb } from "./color.js";
 import {
 	afterCommit,
 	beforeCommit,
+	droppedFiles,
 	type MountOptions,
 	mountTree,
 	namedNode,
@@ -1826,10 +1827,16 @@ function bindStyle(node: NativeNode, compute: () => Style): Style {
 	return initial;
 }
 
+const SHRINKS: Style = { flexShrink: 1 };
+
 /** A text node holding a run, styled by what it inherits. */
 function textRun(ctx: Ctx, run: Child[]): NativeNode {
 	const node = new NativeNode("RCTText", {}, run);
-	node.props = flatten(bindStyle(node, () => textProps(ctx.text())));
+	// Words in a flex row wrap when it lacks room, as any other item shrinks.
+	const item = ctx.flexParent ? SHRINKS : NO_STYLE;
+	node.props = flatten(
+		bindStyle(node, () => textProps(merged(ctx.text(), item))),
+	);
 	return node;
 }
 
@@ -1920,6 +1927,7 @@ function withSemantics(
 ): NativeNode {
 	node.states = attrs.states;
 	bindFinish(node, "finish", () => s.computed().finish);
+	bindFinish(node, "stack", () => s.computed().stack);
 	if (attrs.attributes.has("id")) node.id = () => attributeOf(attrs, "id");
 	// A field says its own.
 	// A field tells its own focus and blur, with its text (`inputElement`).
@@ -2068,6 +2076,25 @@ function fieldEvent(type: string, value: string, key?: string) {
 	};
 }
 
+/** What `@paste` is given: files alone, a text goes in the field by itself. */
+function pasteEvent(files: readonly File[]) {
+	return {
+		type: "paste",
+		clipboardData: {
+			types: ["Files"],
+			files,
+			items: files.map((file) => ({
+				kind: "file",
+				type: file.type,
+				getAsFile: () => file,
+			})),
+			getData: () => "",
+		},
+		preventDefault: () => {},
+		stopPropagation: () => {},
+	};
+}
+
 function call(handler: unknown, event: unknown): void {
 	if (typeof handler === "function") handler(event);
 }
@@ -2135,6 +2162,7 @@ function inputElement(
 		...flatten(style),
 		...untrack(said),
 		multiline,
+		...(typeof raw.get("@paste") === "function" ? { takesFiles: true } : {}),
 		text: lastNative,
 		textVersion: version,
 	};
@@ -2187,6 +2215,9 @@ function inputElement(
 			call(raw.get("@blur"), fieldEvent("blur", value));
 		} else if (eventType === "topPress") {
 			call(raw.get("@click"), fieldEvent("click", lastNative));
+		} else if (eventType === "topPaste") {
+			const files = typeof text === "string" ? droppedFiles(text) : [];
+			if (files.length > 0) call(raw.get("@paste"), pasteEvent(files));
 		} else if (eventType === "topSubmit") {
 			call(raw.get("@keydown"), fieldEvent("keydown", value, "Enter"));
 		}
@@ -3728,6 +3759,29 @@ function linesOf(run: Child[]): Child[] {
 	return [rawText(Array(lines).fill("\u200b").join("\n"))];
 }
 
+/**
+ * What a `display: contents` holds, for the box around it to lay out; null for
+ * any other element. Read once, and one that listens keeps a box to be hit on.
+ */
+function boxless(
+	el: TElement,
+	values: readonly unknown[],
+	ctx: Ctx,
+	flexItems: boolean,
+): Child[] | null {
+	if (!splitClasses(classesOf(el, values)).includes("contents")) return null;
+	if (el.attrs.some(({ name }) => name.startsWith("@"))) return null;
+	const s = styled(el.tag, readAttrs(el, values), ctx);
+	const inside = childCtx(s, ctx, TAG_TEXT[el.tag] ?? NO_STYLE);
+	const { around, flexParent } = ctx;
+	return viewChildren(
+		el.children,
+		values,
+		{ ...inside, around, flexParent },
+		flexItems,
+	);
+}
+
 function viewChildren(
 	nodes: TNode[],
 	values: readonly unknown[],
@@ -3768,6 +3822,11 @@ function viewChildren(
 			out.push(...viewValue(v, ctx));
 		}
 	};
+	const place = (n: TElement, values: readonly unknown[]): void => {
+		const inside = boxless(n, values, ctx, flexItems);
+		if (inside) out.push(...inside);
+		else out.push(element(n, values, ctx));
+	};
 	const walk = (among: TNode[], values: readonly unknown[]): void => {
 		for (const n of among) {
 			if (flexItems) flushRun();
@@ -3802,7 +3861,7 @@ function viewChildren(
 					}
 				} else {
 					flushRun();
-					out.push(element(n, values, ctx));
+					place(n, values);
 				}
 				continue;
 			}

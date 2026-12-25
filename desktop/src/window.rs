@@ -32,6 +32,7 @@ use crate::memory;
 use crate::menu::Menu;
 use crate::modules::{Answer, Failure, Settle};
 use crate::paint;
+use crate::pasted;
 use crate::picker::{self, Dialog};
 use crate::pointer;
 use crate::room::{Outcome, Room};
@@ -233,19 +234,29 @@ struct Gpu {
     blank: bool,
 }
 
+/// Files on the clipboard, or the pixels of an image.
+enum Pasted {
+    Files(Vec<PathBuf>),
+    Image(arboard::ImageData<'static>),
+}
+
 /// The system's clipboard, opened when first used and kept: on Linux what was
 /// copied is served by the process that copied it.
 #[derive(Default)]
-struct SystemClipboard(Option<arboard::Clipboard>);
+struct SystemClipboard {
+    open: Option<arboard::Clipboard>,
+    /// What a field was asked to paste and is the app's to take.
+    pasted: Option<Pasted>,
+}
 
 impl SystemClipboard {
     fn open(&mut self) -> Option<&mut arboard::Clipboard> {
-        if self.0.is_none() {
-            self.0 = arboard::Clipboard::new()
+        if self.open.is_none() {
+            self.open = arboard::Clipboard::new()
                 .map_err(|error| eprintln!("no clipboard: {error}"))
                 .ok();
         }
-        self.0.as_mut()
+        self.open.as_mut()
     }
 }
 
@@ -271,6 +282,22 @@ impl SystemClipboard {
 impl Clipboard for SystemClipboard {
     fn read(&mut self) -> Option<String> {
         self.open()?.get_text().ok()
+    }
+    /// Files first: a file manager gives their paths as a text too. An image
+    /// last, for a spreadsheet gives its cells as one.
+    fn files(&mut self) -> bool {
+        let Some(clipboard) = self.open() else {
+            return false;
+        };
+        let paths = clipboard.get().file_list().unwrap_or_default();
+        self.pasted = if paths.iter().any(|path| path.is_file()) {
+            Some(Pasted::Files(paths))
+        } else if clipboard.get_text().is_ok_and(|text| !text.is_empty()) {
+            None
+        } else {
+            clipboard.get_image().ok().map(Pasted::Image)
+        };
+        self.pasted.is_some()
     }
     fn write(&mut self, text: String) {
         if let Some(Err(error)) = self.open().map(|clipboard| clipboard.set_text(text)) {
@@ -375,6 +402,7 @@ struct App {
 
 /// Run the window until it closes. Blocks: call it on the main thread.
 pub fn run(options: Options) -> Result<Report, String> {
+    gesture::with(|g| g.mouse = true);
     let event_loop = EventLoop::<()>::with_user_event()
         .build()
         .map_err(|e| e.to_string())?;
@@ -881,6 +909,7 @@ impl App {
         let command = menu.command().filter(|_| choose);
         if let (Some(command), Some(field)) = (command, self.scene.field(menu.tag)) {
             field.run(command, &mut self.clipboard);
+            self.hand_pasted(menu.tag);
         }
         self.shape_cursor();
         self.changed();
@@ -1006,6 +1035,25 @@ impl App {
         }
     }
 
+    /// Give the app the files pasted in a field.
+    fn hand_pasted(&mut self, tag: i32) {
+        let tell = move |paths| {
+            let files = picker::dropped(paths);
+            Self::tell_at(tag, "topPaste", (0.0, 0.0), files.to_string());
+        };
+        match self.clipboard.pasted.take() {
+            None => {}
+            Some(Pasted::Files(paths)) => tell(paths),
+            // A large one takes a while to write.
+            Some(Pasted::Image(image)) => {
+                std::thread::spawn(move || match pasted::write(&image) {
+                    Ok(path) => tell(vec![path]),
+                    Err(error) => eprintln!("pasting an image failed: {error}"),
+                });
+            }
+        }
+    }
+
     /// What a key does.
     fn key(&mut self, event: &KeyEvent, modifiers: ModifiersState) {
         let space = event.logical_key == Key::Named(NamedKey::Space);
@@ -1041,6 +1089,9 @@ impl App {
             modifiers,
             &mut self.clipboard,
         );
+        if let Some(tag) = focus {
+            self.hand_pasted(tag);
+        }
         match pressed {
             Pressed::Ignored => {}
             Pressed::Done => self.changed(),
