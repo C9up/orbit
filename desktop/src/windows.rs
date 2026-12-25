@@ -20,6 +20,8 @@ pub struct Asked {
     pub title: String,
     pub width: f64,
     pub height: f64,
+    /// The size it cannot go under; 0 is none.
+    pub least: (f64, f64),
     pub resizable: bool,
 }
 
@@ -52,7 +54,7 @@ pub fn chosen(id: i64) {
 
 impl Module for Windows {
     fn methods(&self) -> &'static [&'static str] {
-        &["open", "close", "focus", "title", "menuBar"]
+        &["open", "close", "focus", "title", "menuBar", "least"]
     }
 
     fn call(&self, method: usize, args: &[Value]) -> Result<Value, String> {
@@ -67,16 +69,22 @@ impl Module for Windows {
         let id = first.as_i64().and_then(|id| i32::try_from(id).ok());
         let id = id.ok_or("no such window")?;
         let more = args.get(1).unwrap_or(&Value::Null);
+        let least = || {
+            let side = |name: &str| more[name].as_f64().unwrap_or(0.0).max(0.0);
+            (side("minWidth"), side("minHeight"))
+        };
         post(match method {
             0 => Post::Open(Asked {
                 id,
                 title: more["title"].as_str().unwrap_or("").to_owned(),
                 width: more["width"].as_f64().unwrap_or(420.0),
                 height: more["height"].as_f64().unwrap_or(420.0),
+                least: least(),
                 resizable: more["resizable"].as_bool().unwrap_or(true),
             }),
             1 => Post::Close(id),
             2 => Post::Raise(id),
+            5 => Post::Least(id, least()),
             _ => Post::Title(id, more.as_str().unwrap_or("").to_owned()),
         });
         Ok(Value::Null)

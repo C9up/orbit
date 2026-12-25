@@ -102,6 +102,8 @@ pub enum Post {
     Close(i32),
     Raise(i32),
     Title(i32, String),
+    /// The size a window cannot go under, in dp.
+    Least(i32, (f64, f64)),
     /// The app's menu bar, as menubar.rs reads it.
     MenuBar(Value),
     /// An item of the Mac's own menu bar.
@@ -397,6 +399,8 @@ struct Win {
     pressed: Option<i32>,
     /// The field the mouse went down in: dragging selects its text.
     selecting: Option<i32>,
+    /// The scroll view whose thumb the mouse holds, and how far below its top.
+    grip: Option<(i32, f32)>,
     /// The mouse went down where dragging it selects the page's texts.
     sweep: Option<Sweep>,
     /// The deepest view the left button holds down, and as JS knows it.
@@ -435,6 +439,7 @@ impl Win {
             mouse_down: false,
             pressed: None,
             selecting: None,
+            grip: None,
             sweep: None,
             down: None,
             told_down: 0,
@@ -594,6 +599,8 @@ struct Look<'a> {
     id: i32,
     title: &'a str,
     size: (f64, f64),
+    /// It cannot go under it; 0 is none.
+    least: (f64, f64),
     resizable: bool,
 }
 
@@ -634,7 +641,8 @@ fn make(event_loop: &ActiveEventLoop, look: &Look) -> Result<Boot, String> {
         .with_window_icon(icon())
         // Shown once a screen reader can see it.
         .with_visible(false)
-        .with_inner_size(LogicalSize::new(look.size.0, look.size.1));
+        .with_inner_size(LogicalSize::new(look.size.0, look.size.1))
+        .with_min_inner_size(LogicalSize::new(look.least.0, look.least.1));
     let window = event_loop.create_window(named(attributes));
     let window = Arc::new(window.map_err(|e| e.to_string())?);
     let access = Access(look.id);
@@ -993,6 +1001,7 @@ impl App {
             id: asked.id,
             title: &asked.title,
             size: (asked.width, asked.height),
+            least: asked.least,
             resizable: asked.resizable,
         };
         let Some(gpu) = &mut self.gpu else {
@@ -1432,7 +1441,8 @@ impl App {
 
     /// The mouse's shape for what is under it.
     fn shape_cursor(&mut self) {
-        let icon = if self.win.menu.is_some() || self.win.cursor.1 < 0.0 {
+        let ours = self.win.menu.is_some() || self.win.cursor.1 < 0.0 || self.scene.grip.is_some();
+        let icon = if ours {
             CursorIcon::Default
         } else if let Some(shape) = self.shape {
             shape
@@ -1445,6 +1455,17 @@ impl App {
         if let Some(screen) = screen.filter(|_| icon != self.win.icon) {
             screen.window.set_cursor(icon);
             self.win.icon = icon;
+        }
+    }
+
+    /// The thumb under the mouse, if any, shows that it can be held.
+    fn shape_thumb(&mut self) {
+        let (x, y) = self.win.cursor;
+        let on = self.win.grip.or_else(|| self.scene.thumb_at(x, y));
+        let on = on.map(|(tag, _)| tag);
+        if self.scene.grip != on {
+            self.scene.grip = on;
+            self.redraw();
         }
     }
 
@@ -2288,6 +2309,14 @@ impl App {
                     }
                     self.enter(here);
                 }
+                Post::Least(id, (width, height)) => {
+                    let mut all = self.others.iter().chain([&self.win]);
+                    let win = all.find(|win| win.id == id);
+                    if let Some(screen) = win.and_then(|win| win.screen.as_ref()) {
+                        let least = LogicalSize::new(width, height);
+                        screen.window.set_min_inner_size(Some(least));
+                    }
+                }
                 Post::MenuBar(said) => self.set_bar(&said),
                 #[cfg(target_os = "macos")]
                 Post::Chosen(act) => {
@@ -2469,6 +2498,7 @@ impl ApplicationHandler<()> for App {
             id: 0,
             title: &self.options.title,
             size: (self.options.width, self.options.height),
+            least: (0.0, 0.0),
             resizable: true,
         };
         match make(event_loop, &look) {
@@ -2532,6 +2562,11 @@ impl ApplicationHandler<()> for App {
                 if let Some(tag) = self.win.selecting {
                     return self.drag(tag);
                 }
+                if let Some((tag, grab)) = self.win.grip {
+                    let (x, y) = self.win.cursor;
+                    self.scene.drag_thumb(tag, grab, x, y);
+                    return self.redraw();
+                }
                 let title = self.title_under();
                 if let Some(bar) = self.bar.as_mut().filter(|bar| bar.over != title) {
                     bar.over = title;
@@ -2553,6 +2588,9 @@ impl ApplicationHandler<()> for App {
                 if self.move_sweep() {
                     return;
                 }
+                if !self.win.mouse_down {
+                    self.shape_thumb();
+                }
                 self.shape_cursor();
                 self.tell_states(true);
                 if self.win.mouse_down {
@@ -2561,6 +2599,7 @@ impl ApplicationHandler<()> for App {
             }
             WindowEvent::CursorLeft { .. } => {
                 self.win.cursor = AWAY;
+                self.shape_thumb();
                 if let Some(bar) = &mut self.bar {
                     if bar.over.take().is_some() {
                         self.win.redraw();
@@ -2575,7 +2614,9 @@ impl ApplicationHandler<()> for App {
             } => {
                 // Not in the middle of what the left one does.
                 let above = self.win.cursor.1 < 0.0;
-                let busy = self.win.selecting.is_some() || self.win.sweep.is_some();
+                let busy = self.win.selecting.is_some()
+                    || self.win.sweep.is_some()
+                    || self.win.grip.is_some();
                 if !busy && !above && !self.win.mouse_down {
                     self.tell_down();
                     self.right_click();
@@ -2613,6 +2654,17 @@ impl ApplicationHandler<()> for App {
                     return;
                 }
                 let (x, y) = self.win.cursor;
+                // Neither what is under the thumb nor the keyboard hears of it.
+                let held = self.win.grip.take().is_some();
+                if down {
+                    self.win.grip = self.scene.thumb_at(x, y);
+                }
+                if held || self.win.grip.is_some() {
+                    self.win.clicked = None;
+                    self.shape_thumb();
+                    self.shape_cursor();
+                    return;
+                }
                 self.win.down = (down && !self.scene.disabled_at(x, y))
                     .then(|| self.scene.path_at(x, y).last().copied())
                     .flatten();
@@ -2663,6 +2715,7 @@ impl ApplicationHandler<()> for App {
                     self.win.untold = true;
                     self.let_go();
                     self.win.selecting = None;
+                    self.win.grip = None;
                     self.win.sweep = None;
                     if std::mem::take(&mut self.win.mouse_down) {
                         self.touch(gesture::CANCEL);

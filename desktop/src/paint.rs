@@ -31,7 +31,7 @@ const SELECTION: Color = Color::from_rgba8(59, 130, 246, 90);
 const MENU_SHADOW: Color = Color::from_rgba8(0, 0, 0, 70);
 const RING: Color = Color::from_rgb8(37, 99, 235);
 const THUMB: Color = Color::from_rgba8(120, 120, 120, 140);
-const THUMB_WIDTH: f64 = 6.0;
+const THUMB_HELD: Color = Color::from_rgba8(120, 120, 120, 220);
 
 /// Draw the tree at `scale` device px per dp, for a surface `width` × `height` px.
 /// From dp under what is `top` high to the window's px.
@@ -329,15 +329,11 @@ fn paint_taken(
         for child in scene.stacked(view).iter() {
             paint_view(scene, canvas, *child, inside, visible);
         }
-        if view.kind == Kind::Scroll {
-            // Its own frame is out of the map: the range is read from the children.
-            let content = view
-                .children
-                .iter()
-                .filter_map(|c| scene.views.get(c))
-                .map(|c| f64::from(c.frame[1] + c.frame[3]))
-                .fold(0.0, f64::max);
-            paint_thumb(canvas, at, bounds, content, f64::from(view.scroll));
+        if let Some(thumb) = scene.thumb_of(tag, view) {
+            let held = scene.grip == Some(tag);
+            let ink = if held { THUMB_HELD } else { THUMB };
+            let shape = thumb.to_rounded_rect(thumb.width() / 2.0);
+            canvas.fill(Fill::NonZero, at, ink, None, &shape);
         }
         if clips {
             canvas.pop_layer();
@@ -596,25 +592,6 @@ fn paint_drawing(canvas: &mut Canvas, view: &View, at: Affine) {
             canvas.stroke(&stroke, at, color(shape.stroke), None, &shape.path);
         }
     }
-}
-
-/// Where a scroll view is in its content. Shown, not draggable yet.
-fn paint_thumb(canvas: &mut Canvas, at: Affine, bounds: Rect, content: f64, offset: f64) {
-    let height = bounds.height();
-    if content <= height {
-        return;
-    }
-    let length = (height * height / content).max(24.0).min(height);
-    let top = (height - length) * (offset / (content - height));
-    let right = bounds.width() - 2.0;
-    let thumb = Rect::new(right - THUMB_WIDTH, top, right, top + length);
-    canvas.fill(
-        Fill::NonZero,
-        at,
-        THUMB,
-        None,
-        &thumb.to_rounded_rect(THUMB_WIDTH / 2.0),
-    );
 }
 
 #[cfg(test)]

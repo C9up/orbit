@@ -21,6 +21,7 @@ use serde_json::Value;
 use vello::kurbo::{Affine, Rect};
 use vello::peniko::{Blob, ImageAlphaType, ImageData, ImageFormat};
 
+use self::reel::{Reel, Source};
 use crate::assets;
 use crate::window::{self, Post};
 
@@ -150,11 +151,14 @@ pub struct Decoded {
     pub data: ImageData,
     /// The source's own size, in px.
     natural: [u32; 2],
+    /// What an animated one goes on from.
+    source: Option<Arc<Source>>,
 }
 
 impl Decoded {
     fn bytes(&self) -> usize {
-        self.data.width as usize * self.data.height as usize * 4
+        let source = self.source.as_ref().map_or(0, |source| source.len());
+        self.data.width as usize * self.data.height as usize * 4 + source
     }
 }
 
@@ -177,6 +181,8 @@ struct Shown {
     /// The size `image` was asked for, or the one that failed.
     asked: (u32, u32),
     loading: Option<Key>,
+    /// `image` as it plays, when it is animated.
+    reel: Option<Reel>,
     frame: u64,
 }
 
@@ -197,6 +203,19 @@ impl Images {
     /// The image of a view that draws now, `size` device px. Loads it, or
     /// loads it larger, when it has to: `loaded` comes later.
     pub fn show(&mut self, tag: i32, props: &Props, size: (u32, u32)) -> Option<Arc<Decoded>> {
+        let image = self.find(tag, props, size)?;
+        let shown = self.shown.get_mut(&tag)?;
+        if image.source.is_none() {
+            shown.reel = None;
+            return Some(image);
+        }
+        if !shown.reel.as_ref().is_some_and(|reel| reel.is_of(&image)) {
+            shown.reel = Reel::start(&image);
+        }
+        Some(shown.reel.as_mut().map_or(image, Reel::frame))
+    }
+
+    fn find(&mut self, tag: i32, props: &Props, size: (u32, u32)) -> Option<Arc<Decoded>> {
         let (frame, window) = (self.frame, self.window);
         let shown = self.shown.entry(tag).or_insert_with(|| Shown {
             window,
@@ -204,6 +223,7 @@ impl Images {
             image: None,
             asked: (0, 0),
             loading: None,
+            reel: None,
             frame,
         });
         shown.frame = frame;
@@ -459,6 +479,7 @@ fn decode(source: &[u8], key: &Key) -> Result<Decoded, String> {
     let reader = ImageReader::new(Cursor::new(source))
         .with_guessed_format()
         .map_err(|e| e.to_string())?;
+    let format = reader.format();
     let mut decoder = reader.into_decoder().map_err(readable)?;
     if decoder.total_bytes() > MAX_DECODED {
         let (w, h) = decoder.dimensions();
@@ -488,18 +509,27 @@ fn decode(source: &[u8], key: &Key) -> Result<Decoded, String> {
         DynamicImage::ImageRgb8(shrink(image.into_rgb8(), size))
     };
     image.apply_orientation(orientation);
-    let pixels = image.into_rgba8();
-    let (w, h) = pixels.dimensions();
+    // One that is turned too stays still: no camera makes any.
+    let source = format
+        .filter(|_| orientation == Orientation::NoTransforms)
+        .and_then(|format| Source::of(source, format));
     Ok(Decoded {
-        data: ImageData {
-            data: Blob::new(Arc::new(pixels.into_raw())),
-            format: ImageFormat::Rgba8,
-            alpha_type: ImageAlphaType::AlphaPremultiplied,
-            width: w,
-            height: h,
-        },
+        data: to_data(image.into_rgba8()),
         natural,
+        source: source.map(Arc::new),
     })
+}
+
+/// Premultiplied pixels, as vello takes them.
+fn to_data(pixels: RgbaImage) -> ImageData {
+    let (width, height) = pixels.dimensions();
+    ImageData {
+        data: Blob::new(Arc::new(pixels.into_raw())),
+        format: ImageFormat::Rgba8,
+        alpha_type: ImageAlphaType::AlphaPremultiplied,
+        width,
+        height,
+    }
 }
 
 type Pixels<P> = ImageBuffer<P, Vec<u8>>;
@@ -528,5 +558,6 @@ fn premultiply(pixels: &mut RgbaImage) {
     }
 }
 
+mod reel;
 #[cfg(test)]
 mod tests;

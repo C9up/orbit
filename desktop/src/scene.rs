@@ -8,7 +8,7 @@ use std::ops::Range;
 
 use parley::Layout;
 use serde_json::Value;
-use vello::kurbo::{Affine, BezPath, Cap, Join, Point};
+use vello::kurbo::{Affine, BezPath, Cap, Join, Point, Rect};
 use vello::peniko::Fill;
 use winit::keyboard::NamedKey;
 
@@ -290,6 +290,8 @@ pub struct Scene {
     /// The texts selected outside the fields.
     pub picked: Option<Picked>,
     pub images: Images,
+    /// The scroll view whose thumb the mouse is on, or holds.
+    pub grip: Option<i32>,
     /// Motion values that reached a view before its creation.
     early: HashMap<i32, Vec<(u8, f32)>>,
     /// What the ops being applied say of a view's finish, or of what it plays.
@@ -314,6 +316,12 @@ pub struct BadOps;
 const SCROLL_DONE: f32 = 0.4;
 /// The time constant of a wheel notch's glide, in seconds.
 const SCROLL_GLIDE: f32 = 0.055;
+/// A scroll view's thumb: how thick, how thick under the mouse, how far from
+/// the edge, and the shortest it gets, in dp.
+const THUMB: f64 = 6.0;
+const THUMB_HELD: f64 = 10.0;
+const THUMB_APART: f64 = 2.0;
+const THUMB_LEAST: f64 = 24.0;
 /// How long the end is followed once reached, in seconds.
 const END_FOLLOWED: f32 = 0.3;
 
@@ -1070,9 +1078,10 @@ impl Scene {
 
     /// How far a scroll view goes.
     pub fn scroll_range(&self, tag: i32) -> f32 {
-        let Some(view) = self.views.get(&tag) else {
-            return 0.0;
-        };
+        self.views.get(&tag).map_or(0.0, |view| self.range_of(view))
+    }
+
+    fn range_of(&self, view: &View) -> f32 {
         let content = view
             .children
             .iter()
@@ -1080,6 +1089,55 @@ impl Scene {
             .map(|c| c.frame[1] + c.frame[3])
             .fold(0.0, f32::max);
         (content - view.frame[3]).max(0.0)
+    }
+
+    /// Where the thumb of a scroll view is, over its content and in its own
+    /// coordinates. None when all of it shows.
+    pub fn thumb_of(&self, tag: i32, view: &View) -> Option<Rect> {
+        let range = f64::from(self.range_of(view));
+        if view.kind != Kind::Scroll || range <= 0.0 {
+            return None;
+        }
+        let [width, height] = [view.frame[2], view.frame[3]].map(f64::from);
+        let length = (height * height / (height + range))
+            .max(THUMB_LEAST)
+            .min(height);
+        let top = (height - length) * (f64::from(view.scroll) / range).clamp(0.0, 1.0);
+        let right = width - THUMB_APART;
+        let thick = if self.grip == Some(tag) {
+            THUMB_HELD
+        } else {
+            THUMB
+        };
+        Some(Rect::new(right - thick, top, right, top + length))
+    }
+
+    /// The scroll view whose thumb is under (x, y), and how far below the
+    /// thumb's top that is.
+    pub fn thumb_at(&self, x: f32, y: f32) -> Option<(i32, f32)> {
+        self.path_at(x, y).into_iter().rev().find_map(|tag| {
+            let thumb = self.thumb_of(tag, self.views.get(&tag)?)?;
+            let (x, y) = self.within(tag, x, y)?;
+            let (x, y) = (f64::from(x), f64::from(y));
+            // Up to the edge, and as wide as it gets, whatever it is now.
+            let left = thumb.x1 - THUMB_HELD;
+            (x >= left && (thumb.y0..thumb.y1).contains(&y)).then_some((tag, (y - thumb.y0) as f32))
+        })
+    }
+
+    /// Bring the thumb to the mouse, held `grab` dp below its top.
+    pub fn drag_thumb(&mut self, tag: i32, grab: f32, x: f32, y: f32) {
+        let thumb = self.views.get(&tag).and_then(|view| {
+            let room = f64::from(view.frame[3]) - self.thumb_of(tag, view)?.height();
+            Some((room as f32, view.scroll))
+        });
+        let (Some((room, scroll)), Some((_, y))) = (thumb, self.within(tag, x, y)) else {
+            return;
+        };
+        if room > 0.0 {
+            let to = (y - grab) / room * self.scroll_range(tag);
+            self.drag_scroll(tag, to - scroll);
+        }
     }
 
     fn clamp_scrolls(&mut self) {
@@ -1391,6 +1449,30 @@ mod tests {
         // Over the header, nothing scrolls.
         scene.wheel(10.0, 50.0, -100.0, false);
         assert_eq!(scene.offsets(), [(3, 1300.0)]);
+    }
+
+    #[test]
+    fn the_thumb_is_held_and_takes_the_content_to_its_end() {
+        let (_, mut scene) = page();
+        let [_, top, width, height] = scene.views[&3].frame;
+        let edge = width - 4.0;
+        let (tag, grab) = scene.thumb_at(edge, top + 10.0).unwrap();
+        assert_eq!((tag, grab), (3, 10.0));
+        // Beside it, or under it on the same edge, is the content's.
+        assert_eq!(scene.thumb_at(width - 20.0, top + 10.0), None);
+        assert_eq!(scene.thumb_at(edge, top + height - 2.0), None);
+
+        // It follows the mouse, off to the side too, and stops at both ends.
+        let length = scene.thumb_of(3, &scene.views[&3]).unwrap().height() as f32;
+        let half = (height - length) / 2.0;
+        scene.drag_thumb(3, grab, 5.0, top + 10.0 + half);
+        assert!((scene.views[&3].scroll - 650.0).abs() < 1.0);
+        assert!(scene.scrolled_by_user(3));
+        assert_eq!(scene.thumb_at(edge, top + 10.0 + half).unwrap().0, 3);
+        scene.drag_thumb(3, grab, 5.0, 5000.0);
+        assert_eq!(scene.offsets(), [(3, 1300.0)]);
+        scene.drag_thumb(3, grab, 5.0, -5000.0);
+        assert_eq!(scene.offsets(), [(3, 0.0)]);
     }
 
     #[test]

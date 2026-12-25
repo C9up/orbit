@@ -69,6 +69,8 @@ function show(note: Note): void {
 		title: `Note ${note.id}`,
 		width: 360,
 		height: 300,
+		minWidth: 240,
+		minHeight: 180,
 		// An empty one has nothing to lose; a written one can be kept open.
 		onClose: () => !keep() || !note.text(),
 	});
@@ -167,3 +169,4 @@ const App = component(() => {
 });
 
 run(() => html`${App({})}`);
+mainWindow.setMinSize(300, 360);
