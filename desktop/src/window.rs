@@ -45,6 +45,7 @@ use crate::scene::{Kind, Reader, Scene, Sight};
 use crate::selection::Unit;
 use crate::spell;
 use crate::splash::{self, Splash};
+use crate::tray;
 use crate::windows::{self, Asked};
 
 /// How far one wheel notch scrolls, in dp (what Chromium does on Linux).
@@ -99,7 +100,8 @@ pub enum Post {
     Cursor(Option<CursorIcon>),
     /// Open or Save As (picker.rs).
     Dialog(Dialog),
-    /// Another window (windows.rs), and what becomes of it.
+    /// Another window (windows.rs), and what becomes of it. Closing the app's
+    /// own is as if the user did.
     Open(Asked),
     Close(i32),
     Raise(i32),
@@ -110,9 +112,10 @@ pub enum Post {
     Spelled(spell::Found),
     /// The app's menu bar, as menubar.rs reads it.
     MenuBar(Value),
-    /// An item of the Mac's own menu bar.
-    #[cfg(target_os = "macos")]
+    /// An item of a menu the system draws.
     Chosen(Act),
+    /// The icon by the clock, or none.
+    Tray(Option<tray::Look>),
     /// The app reads the clipboard, or writes this in it (clipboard.rs).
     Clipboard {
         write: Option<String>,
@@ -401,6 +404,8 @@ struct Win {
     /// Where it is, and the name that is kept under, if it is.
     place: Option<Place>,
     remember: Option<String>,
+    /// The size it cannot go under.
+    least: (f64, f64),
     /// What the scene keeps of it while it looks at another.
     sight: Sight,
     cursor: (f32, f32),
@@ -445,6 +450,7 @@ impl Win {
             screen: None,
             place: None,
             remember: None,
+            least: (0.0, 0.0),
             sight: Sight::of(id),
             cursor: AWAY,
             mouse_down: false,
@@ -532,6 +538,7 @@ struct App {
     keyboard: i32,
     /// The app's menu bar, shown in its own window.
     bar: Option<Bar>,
+    tray: tray::Tray,
     /// Alt went down, and nothing else was typed since.
     alt: bool,
     #[cfg(target_os = "macos")]
@@ -610,6 +617,7 @@ pub fn run(options: Options) -> Result<Report, String> {
         mouse: 0,
         keyboard: 0,
         bar: None,
+        tray: tray::Tray::default(),
         alt: false,
         #[cfg(target_os = "macos")]
         system_bar: None,
@@ -1069,10 +1077,11 @@ impl App {
         }
     }
 
-    /// The user closes the window: the app's own ends it, and it has the last
-    /// word on the others.
+    /// The user closes the window: the app's own ends it, unless its icon by
+    /// the clock keeps it, and it has the last word on the others.
     fn asked_to_close(&mut self, event_loop: &ActiveEventLoop) {
         match self.win.id {
+            0 if self.tray.keeps() => self.hide(),
             0 => event_loop.exit(),
             id => windows::asked_to_close(id),
         }
@@ -1120,9 +1129,23 @@ impl App {
     }
 
     /// Drop the windows the app closed.
-    fn close_others(&mut self) {
+    fn close_others(&mut self, event_loop: &ActiveEventLoop) {
         for id in std::mem::take(&mut self.closing) {
             self.enter(0);
+            if id == 0 {
+                self.drop_menu();
+                let gone = Win::new(0, std::mem::take(&mut self.win.title));
+                let was = std::mem::replace(&mut self.win, gone);
+                self.win.place = was.place;
+                self.win.remember = was.remember;
+                self.win.least = was.least;
+                self.win.sight = was.sight;
+                self.win.active = false;
+                self.let_go();
+                // No frame says when the next one is.
+                event_loop.set_control_flow(ControlFlow::Wait);
+                continue;
+            }
             self.others.retain(|win| win.id != id);
             if self.mouse == id {
                 self.mouse = 0;
@@ -1131,6 +1154,66 @@ impl App {
                 self.keyboard = 0;
             }
         }
+    }
+
+    /// Close the app's own window, not the app. On Wayland no window can hide:
+    /// it goes, on every system, and what the GPU keeps for it.
+    fn hide(&mut self) {
+        self.win.note_place();
+        self.win.keep_place();
+        if let Some(screen) = &self.win.screen {
+            screen.window.set_visible(false);
+            self.closing.push(0);
+        }
+    }
+
+    /// Whether the app's own window is closed, and the app goes on.
+    fn hidden(&self) -> bool {
+        let mut all = self.others.iter().chain([&self.win]);
+        let own = all.find(|win| win.id == 0);
+        self.gpu.is_some() && own.is_some_and(|win| win.screen.is_none())
+    }
+
+    /// Open the app's own window again, where it was.
+    fn unhide(&mut self, event_loop: &ActiveEventLoop) {
+        let here = self.win.id;
+        self.enter(0);
+        self.reopen(event_loop);
+        self.enter(here);
+    }
+
+    fn reopen(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(screen) = &self.win.screen {
+            // It was about to go.
+            if self.closing.contains(&0) {
+                self.closing.retain(|id| *id != 0);
+                screen.window.set_visible(true);
+            }
+            return;
+        }
+        let Some(gpu) = &mut self.gpu else {
+            return;
+        };
+        let place = self.win.place.map(|at| at.on(&monitors(event_loop)));
+        let look = Look {
+            id: 0,
+            title: &self.win.title,
+            size: place.map_or((self.options.width, self.options.height), |place| {
+                place.size
+            }),
+            least: self.win.least,
+            resizable: true,
+            place,
+        };
+        let shown = make(event_loop, &look).and_then(|boot| gpu.show(boot, self.options.uncapped));
+        match shown {
+            Ok((screen, _)) => self.win.screen = Some(screen),
+            Err(why) => return self.fail(event_loop, why),
+        }
+        self.win.untold = true;
+        self.fresh = cfg!(windows).then(Instant::now);
+        self.tell_size();
+        self.redraw();
     }
 
     /// The app's menu bar, or none.
@@ -1275,7 +1358,8 @@ impl App {
                 spell::learn(&word);
             }
             Act::App(id) => windows::chosen(id),
-            Act::Close if self.win.id == 0 => post(Post::Quit(0)),
+            Act::Close if self.win.id == 0 => post(Post::Close(0)),
+            Act::Show => post(Post::Raise(0)),
             Act::Close => windows::asked_to_close(self.win.id),
             Act::Quit => post(Post::Quit(0)),
             Act::Minimize => {
@@ -2398,9 +2482,17 @@ impl App {
                     self.enter(here);
                 }
                 Post::Open(asked) => self.open_other(event_loop, asked),
+                Post::Close(0) => {
+                    let here = self.win.id;
+                    self.enter(0);
+                    if self.win.screen.is_some() {
+                        self.asked_to_close(event_loop);
+                    }
+                    self.enter(here);
+                }
                 Post::Close(id) => {
                     let mut all = self.others.iter().chain([&self.win]);
-                    let win = all.find(|win| win.id == id && id != 0);
+                    let win = all.find(|win| win.id == id);
                     if let Some(win) = win {
                         win.keep_place();
                     }
@@ -2410,6 +2502,9 @@ impl App {
                     }
                 }
                 Post::Raise(id) => {
+                    if id == 0 {
+                        self.unhide(event_loop);
+                    }
                     let mut all = self.others.iter().chain([&self.win]);
                     let win = all.find(|win| win.id == id);
                     if let Some(screen) = win.and_then(|win| win.screen.as_ref()) {
@@ -2429,11 +2524,13 @@ impl App {
                     self.enter(here);
                 }
                 Post::Least(id, (width, height)) => {
-                    let mut all = self.others.iter().chain([&self.win]);
-                    let win = all.find(|win| win.id == id);
-                    if let Some(screen) = win.and_then(|win| win.screen.as_ref()) {
-                        let least = LogicalSize::new(width, height);
-                        screen.window.set_min_inner_size(Some(least));
+                    let mut all = self.others.iter_mut().chain([&mut self.win]);
+                    if let Some(win) = all.find(|win| win.id == id) {
+                        win.least = (width, height);
+                        if let Some(screen) = &win.screen {
+                            let least = LogicalSize::new(width, height);
+                            screen.window.set_min_inner_size(Some(least));
+                        }
                     }
                 }
                 Post::Spelled(found) => {
@@ -2442,7 +2539,14 @@ impl App {
                     }
                 }
                 Post::MenuBar(said) => self.set_bar(&said),
-                #[cfg(target_os = "macos")]
+                Post::Tray(look) => {
+                    let gone = look.is_none();
+                    self.tray.show(look);
+                    // Nothing else opens it.
+                    if gone && self.hidden() {
+                        self.unhide(event_loop);
+                    }
+                }
                 Post::Chosen(act) => {
                     let here = self.win.id;
                     self.enter(self.keyboard);
@@ -2653,11 +2757,15 @@ impl ApplicationHandler<()> for App {
 
     fn user_event(&mut self, event_loop: &ActiveEventLoop, (): ()) {
         self.boot(event_loop);
+        // No frame may come to take them.
+        if self.hidden() && !self.take_posts(event_loop) {
+            return;
+        }
         self.redraw_all();
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        self.close_others();
+        self.close_others(event_loop);
         self.in_each(|app| app.attend_drag(event_loop));
     }
 

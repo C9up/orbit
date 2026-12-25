@@ -47,7 +47,10 @@ mod selection;
 mod spell;
 mod splash;
 mod sqlite;
+#[cfg(any(windows, target_os = "macos"))]
+mod sysmenu;
 mod text;
+mod tray;
 mod updates;
 mod vault;
 mod web;

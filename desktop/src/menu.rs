@@ -139,6 +139,8 @@ pub enum Act {
     Learn(String),
     Close,
     Minimize,
+    /// The app's window, closed or behind others.
+    Show,
     Quit,
     /// It opens the menu it holds.
     More,

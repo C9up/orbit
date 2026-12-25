@@ -9,7 +9,8 @@
  * All windows run in the same JS: they share the app's signals. `sm:`, `vw`
  * and `windowSize()` are of the window they are in, an `overlay()` opens in the
  * one the user is in, and an `id` is one among all of them. Closing the app's
- * own window, the first, ends the app.
+ * own window, the first, ends the app, unless it has an icon by the clock
+ * (tray.ts).
  */
 import type { TemplateResult } from "@c9up/aurora/renderer";
 import { afterCommit } from "../../src/commit.js";
@@ -133,7 +134,10 @@ export function openWindow(
 
 /** The app's own window. */
 export const mainWindow = {
+	/** Bring it to the front; open it again if it was closed. */
 	focus: (): void => native().focus(0),
+	/** As when the user closes it. */
+	close: (): void => native().close(0),
 	setTitle: (title: string): void => native().title(0, title),
 	/** The size the user cannot take it under, in dp. */
 	setMinSize: (minWidth: number, minHeight: number): void =>

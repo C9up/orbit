@@ -1,10 +1,11 @@
-/** Notes in windows of their own, and a menu bar. */
+/** Notes in windows of their own, a menu bar, and an icon by the clock. */
 import { component, each, html, signal } from "@c9up/aurora/core";
 import { colorScheme, overlay, windowSize } from "../../src/index.js";
 import { focus } from "../js/keyboard.js";
 import { menuBar } from "../js/menubar.js";
 import { notify } from "../js/notifications.js";
 import { run } from "../js/run.js";
+import { tray } from "../js/tray.js";
 import { type AppWindow, mainWindow, openWindow } from "../js/window.js";
 
 interface Note {
@@ -21,6 +22,7 @@ const notes = signal<Note[]>([]);
 const said = signal("Nothing yet");
 const wrap = signal(true);
 const keep = signal(false);
+const stay = signal(true);
 
 const nameOf = (note: Note) => note.text().split("\n")[0] || `Note ${note.id}`;
 
@@ -105,6 +107,29 @@ function add(): void {
 	show(note);
 }
 
+/** The app goes on without its window. */
+function byTheClock(): void {
+	tray(() => ({
+		title: `${notes().length} notes`,
+		items: [
+			{ role: "show" },
+			{ label: "New note", run: add },
+			{ label: "Show texts", checked: wrap(), run: () => wrap(!wrap()) },
+			{
+				label: "Notes",
+				items: notes().map((note) => ({
+					label: nameOf(note),
+					run: () => show(note),
+				})),
+			},
+			{ label: "Remind me", run: remind },
+			"separator",
+			{ role: "quit" },
+		],
+		keepRunning: stay(),
+	}));
+}
+
 const App = component(() => {
 	menuBar(() => [
 		{
@@ -143,6 +168,11 @@ const App = component(() => {
 					label: "Keep written notes open",
 					checked: keep(),
 					run: () => keep(!keep()),
+				},
+				{
+					label: "Stay by the clock",
+					checked: stay(),
+					run: () => stay(!stay()),
 				},
 				{
 					label: "Busy for 3 s",
@@ -192,4 +222,5 @@ const App = component(() => {
 });
 
 run(() => html`${App({})}`);
+byTheClock();
 mainWindow.setMinSize(300, 360);
