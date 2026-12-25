@@ -23,7 +23,7 @@ fn bundle_assets() {
     }
     println!("cargo:rerun-if-env-changed=ORBIT_ASSETS");
     let mut assets = Vec::new();
-    if let Some(folder) = env::var_os("ORBIT_ASSETS") {
+    if let Some(folder) = env::var_os("ORBIT_ASSETS").filter(|folder| !folder.is_empty()) {
         walk(Path::new(&folder), "", &mut assets);
     }
     let table = format!("const ASSETS: &[(&str, &[u8])] = &[{}];", assets.join(", "));
@@ -31,7 +31,50 @@ fn bundle_assets() {
     fs::write(Path::new(&out).join("assets.rs"), table).expect("OUT_DIR is not writable");
 }
 
+/// What Windows shows of the executable: its icon, name and version.
+fn describe_to_windows() {
+    let names = ["ICO", "NAME", "VERSION", "PUBLISHER"].map(|name| format!("ORBIT_APP_{name}"));
+    for name in &names {
+        println!("cargo:rerun-if-env-changed={name}");
+    }
+    let [icon, name, version, publisher] = names.map(|name| env::var(name).ok());
+    let windows = env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows");
+    let (true, Some(icon), Some(name)) = (windows, icon, name) else {
+        return;
+    };
+    println!("cargo:rerun-if-changed={icon}");
+    let mut resource = winresource::WindowsResource::new();
+    resource
+        .set_icon(&icon)
+        .set("ProductName", &name)
+        .set("FileDescription", &name);
+    if let Some(publisher) = publisher {
+        resource
+            .set("CompanyName", &publisher)
+            .set("LegalCopyright", &publisher);
+    }
+    if let Some(version) = version {
+        let mut parts = version.split('.').map(|part| part.parse().unwrap_or(0));
+        let number = (0..4).fold(0, |all: u64, _| all << 16 | parts.next().unwrap_or(0));
+        resource
+            .set("FileVersion", &version)
+            .set("ProductVersion", &version)
+            .set_version_info(winresource::VersionInfo::FILEVERSION, number)
+            .set_version_info(winresource::VersionInfo::PRODUCTVERSION, number);
+    }
+    resource
+        .compile()
+        .expect("the executable's icon and version");
+}
+
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(orbit_icon)");
+    println!("cargo:rerun-if-env-changed=ORBIT_APP_ICON");
+    if let Ok(icon) = env::var("ORBIT_APP_ICON") {
+        println!("cargo:rerun-if-changed={icon}");
+        println!("cargo:rustc-cfg=orbit_icon");
+    }
+    describe_to_windows();
     println!("cargo:rustc-check-cfg=cfg(orbit_app)");
     println!("cargo:rerun-if-env-changed=ORBIT_APP");
     println!("cargo:rerun-if-env-changed=ORBIT_APP_ID");

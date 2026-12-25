@@ -395,6 +395,7 @@ for in the usual folders and in `ORBIT_ICU_DIR`.
 
 ```sh
 pnpm test           # the Rust side
+pnpm test:package   # the packaging scripts
 pnpm test:web       # orbit's web API conformance suite, in the executable
 pnpm test:intl      # dates, numbers, plurals, order…
 pnpm test:storage   # files and databases, over two launches (Linux)
@@ -407,6 +408,53 @@ Only Linux is tried for real. The Windows executable was built with MinGW, with
 stand-ins for what it lacks and ICU 75 beside it, and passes the same suites
 under Wine; Microsoft's compiler and a real Windows were not tried. For macOS the Rust
 side was type-checked, no more: neither Hermes nor the app was built for it.
+
+## Packaging an app
+
+```sh
+pnpm package path/to/desktop.json        # in desktop/dist/
+pnpm package:notes                       # the notes demo
+```
+
+```json
+{
+	"name": "Orbit Notes",
+	"id": "com.c9up.orbit.notes",
+	"version": "0.1.0",
+	"publisher": "C9up",
+	"description": "Notes kept on this computer",
+	"category": "Office",
+	"entry": "../notes.ts",
+	"css": "../app.css",
+	"icon": "icon.png",
+	"width": 480,
+	"height": 640
+}
+```
+
+`assets`, a folder, `homepage` and `email` can be given too. The icon is a square
+PNG, 256 px at least and better 1024; each system's sizes are made from it. The
+`id` names the app's folders: changed, the app finds none of what it kept.
+
+| Built on | Gives | Needs |
+|---|---|---|
+| Linux | a `.deb`, and an AppImage: one file for the other Linuxes | `dpkg-deb`, `mksquashfs` (squashfs-tools), `curl` |
+| Windows | an installer, for the user alone, without an administrator | [NSIS](https://nsis.sourceforge.io) 3 |
+| a Mac | a `.dmg` | Xcode's tools |
+
+- Each system's is built on that system. A Linux one runs with the glibc it was
+  built with or a later one: build on the oldest to support. It carries its own
+  ICU.
+- Installing a newer version replaces the older one. What the app kept stays,
+  uninstalled too.
+- Nothing is signed: Windows warns before the installer runs. On a Mac,
+  `ORBIT_SIGN` names the certificate to sign with; the image must then be
+  notarized by hand, or macOS refuses it.
+- On Windows it has run under Wine only, and never on a Mac.
+- `target/release/orbit-desktop` is then the packaged app: `pnpm build:demo`
+  builds the demo again.
+- The first launch after installing prepares the GPU's programs, once: a moment
+  with a GPU, about ten seconds without any.
 
 ## What the benchmark prints
 
