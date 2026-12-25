@@ -23,8 +23,11 @@ mod gradient;
 mod images;
 mod js;
 mod keyboard;
+#[cfg(target_os = "macos")]
+mod macmenu;
 mod memory;
 mod menu;
+mod menubar;
 mod modules;
 mod paint;
 mod pasted;
@@ -39,6 +42,7 @@ mod text;
 mod vault;
 mod web;
 mod window;
+mod windows;
 mod worker;
 
 use std::path::PathBuf;

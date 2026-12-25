@@ -1,6 +1,7 @@
-//! The menu of a text field, under the mouse's right button or the keyboard's
-//! menu key. The window draws it: winit has none, and the systems' own would
-//! each need code of its own.
+//! The menus the window draws: that of a text field or of the page's texts,
+//! under the mouse's right button or the keyboard's menu key, and those of the
+//! menu bar (menubar.rs). winit has none, and the systems' own would each need
+//! code of its own.
 
 use parley::Layout;
 
@@ -15,12 +16,14 @@ const EDGE: f32 = 4.0;
 /// Beside the texts, and at least between a label and its shortcut.
 const SIDE: f32 = 12.0;
 const GAP: f32 = 32.0;
-const SIZE: f32 = 13.0;
+pub const SIZE: f32 = 13.0;
+/// Before the labels, when one of them has a check mark.
+const MARKS: f32 = 18.0;
 
 /// The texts' of the page.
 const READING: [Command; 2] = [Command::Copy, Command::SelectAll];
 
-const COMMANDS: [Command; 6] = [
+pub const COMMANDS: [Command; 6] = [
     Command::Undo,
     Command::Redo,
     Command::Cut,
@@ -29,9 +32,15 @@ const COMMANDS: [Command; 6] = [
     Command::SelectAll,
 ];
 
-fn is_light(ink: u32) -> bool {
+pub fn is_light(ink: u32) -> bool {
     let [_, r, g, b] = ink.to_be_bytes().map(u32::from);
     r * 299 + g * 587 + b * 114 > 128 * 1000
+}
+
+/// What the user's language calls it.
+pub fn label_of(command: Command, locale: &str) -> &'static str {
+    let at = COMMANDS.iter().position(|known| *known == command);
+    labels(locale)[at.unwrap_or(0)]
 }
 
 /// In `COMMANDS`' order.
@@ -82,7 +91,7 @@ fn labels(locale: &str) -> [&'static str; 6] {
     }
 }
 
-const fn shortcut(command: Command) -> &'static str {
+pub const fn shortcut(command: Command) -> &'static str {
     if cfg!(target_os = "macos") {
         match command {
             Command::Undo => "⌘Z",
@@ -104,10 +113,36 @@ const fn shortcut(command: Command) -> &'static str {
     }
 }
 
-pub struct Item {
-    pub command: Command,
-    pub label: &'static str,
+/// What an item does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Act {
+    /// To the focused field, or to the page's texts.
+    Do(Command),
+    /// The app's own, by the number it gave it.
+    App(i64),
+    Close,
+    Minimize,
+    Quit,
+    /// It opens the menu it holds.
+    More,
+}
+
+/// An item as it is asked for.
+#[derive(Clone, Debug)]
+pub struct Entry {
+    pub act: Act,
+    pub label: String,
+    /// The keys written beside it.
+    pub keys: String,
     pub enabled: bool,
+    pub checked: Option<bool>,
+    /// A line above it.
+    pub line: bool,
+    pub items: Vec<Entry>,
+}
+
+pub struct Item {
+    pub entry: Entry,
     /// From the menu's corner.
     pub top: f32,
     pub text: Option<Layout<Ink>>,
@@ -115,14 +150,46 @@ pub struct Item {
 }
 
 /// The menu's colours, ARGB.
+#[derive(Clone, Copy)]
 pub struct Colors {
+    pub ink: u32,
+    pub muted: u32,
+    pub faint: u32,
     pub background: u32,
     pub border: u32,
     pub chosen: u32,
 }
 
+impl Colors {
+    pub const fn of(dark: bool) -> Colors {
+        if dark {
+            Colors {
+                ink: 0xffe5_e7eb,
+                muted: 0xff9c_a3af,
+                faint: 0xff6b_7280,
+                background: 0xff1f_2937,
+                border: 0xff37_4151,
+                chosen: 0xff37_4151,
+            }
+        } else {
+            Colors {
+                ink: 0xff11_1827,
+                muted: 0xff6b_7280,
+                faint: 0xff9c_a3af,
+                background: 0xffff_ffff,
+                border: 0xffd1_d5db,
+                chosen: 0xffe5_e7eb,
+            }
+        }
+    }
+}
+
+pub fn write(text: &str, color: u32) -> Option<Layout<Ink>> {
+    text::layout(&text::encode(text, color, SIZE, 400, 0), f32::INFINITY)
+}
+
 pub struct Menu {
-    /// The field it is of; None for the page's texts.
+    /// The field it is of; None for the page's texts, and the menu bar's.
     pub tag: Option<i32>,
     /// x, y, width, height in the window.
     pub area: [f32; 4],
@@ -130,6 +197,12 @@ pub struct Menu {
     /// The item under the mouse, or the one the arrows are on.
     pub chosen: Option<usize>,
     pub colors: Colors,
+    /// Where the labels start.
+    pub indent: f32,
+    /// The menu open beside the chosen item.
+    pub child: Option<Box<Menu>>,
+    dark: bool,
+    window: (f32, f32),
 }
 
 impl Menu {
@@ -141,64 +214,65 @@ impl Menu {
     pub fn open(
         tag: i32,
         field: &Field,
-        (x, y): (f32, f32),
+        at: (f32, f32),
         below: f32,
         window: (f32, f32),
         locale: &str,
     ) -> Menu {
-        let can = COMMANDS.map(|command| Some(field.can(command)));
+        let entries = Menu::entries(&COMMANDS, |command| field.can(command), locale);
         let dark = is_light(field.ink());
-        Menu::place(Some(tag), can, dark, (x, y), below, window, locale)
+        Menu {
+            tag: Some(tag),
+            ..Menu::place(&entries, dark, at, below, window)
+        }
     }
 
     /// The menu of the texts outside the fields, written in `ink`.
     pub fn read(copies: bool, ink: u32, at: (f32, f32), window: (f32, f32), locale: &str) -> Menu {
-        let can = COMMANDS.map(|command| {
-            let able = command == Command::SelectAll || copies;
-            READING.contains(&command).then_some(able)
-        });
-        Menu::place(None, can, is_light(ink), at, 0.0, window, locale)
+        let can = |command| command == Command::SelectAll || copies;
+        let entries = Menu::entries(&READING, can, locale);
+        Menu::place(&entries, is_light(ink), at, 0.0, window)
     }
 
-    /// `can`: for each command, whether it can be used; None leaves it out.
+    fn entries(commands: &[Command], can: impl Fn(Command) -> bool, locale: &str) -> Vec<Entry> {
+        let entry = |command: &Command| Entry {
+            act: Act::Do(*command),
+            label: label_of(*command, locale).to_owned(),
+            keys: shortcut(*command).to_owned(),
+            enabled: can(*command),
+            checked: None,
+            line: matches!(command, Command::Cut | Command::SelectAll),
+            items: Vec::new(),
+        };
+        commands.iter().map(entry).collect()
+    }
+
     /// The window does not know the app's colour scheme: light text is written
     /// on `dark`.
-    fn place(
-        tag: Option<i32>,
-        can: [Option<bool>; 6],
+    pub fn place(
+        entries: &[Entry],
         dark: bool,
         (x, y): (f32, f32),
         below: f32,
         window: (f32, f32),
-        locale: &str,
     ) -> Menu {
-        let (ink, muted, faint) = if dark {
-            (0xffe5_e7eb, 0xff9c_a3af, 0xff6b_7280)
-        } else {
-            (0xff11_1827, 0xff6b_7280, 0xff9c_a3af)
-        };
-        let write = |text: &str, color| {
-            text::layout(&text::encode(text, color, SIZE, 400, 0), f32::INFINITY)
-        };
+        let colors = Colors::of(dark);
         let mut top = EDGE;
-        let items: Vec<Item> = COMMANDS
-            .into_iter()
-            .zip(labels(locale))
-            .zip(can)
-            .filter_map(|(named, can)| Some((named, can?)))
-            .map(|((command, label), enabled)| {
-                if matches!(command, Command::Cut | Command::SelectAll) {
+        let items: Vec<Item> = entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| {
+                if entry.line && index > 0 {
                     top += LINE;
                 }
                 let at = top;
                 top += ROW;
+                let ink = |color| if entry.enabled { color } else { colors.faint };
                 Item {
-                    command,
-                    label,
-                    enabled,
+                    entry: entry.clone(),
                     top: at,
-                    text: write(label, if enabled { ink } else { faint }),
-                    shortcut: write(shortcut(command), if enabled { muted } else { faint }),
+                    text: write(&entry.label, ink(colors.ink)),
+                    shortcut: write(&entry.keys, ink(colors.muted)),
                 }
             })
             .collect();
@@ -206,7 +280,9 @@ impl Menu {
             let widths = items.iter().filter_map(|item| of(item).as_ref());
             widths.map(Layout::width).fold(0.0, f32::max).ceil()
         };
-        let width = widest(|i| &i.text) + GAP + widest(|i| &i.shortcut) + SIDE * 2.0;
+        let marked = entries.iter().any(|entry| entry.checked.is_some());
+        let indent = SIDE + if marked { MARKS } else { 0.0 };
+        let width = indent + widest(|i| &i.text) + GAP + widest(|i| &i.shortcut) + SIDE;
         let height = top + EDGE;
         // To the left, or above, where it would leave the window.
         let left = if x + width > window.0 { x - width } else { x };
@@ -223,46 +299,116 @@ impl Menu {
             width,
             height,
         ];
-        let colors = if dark {
-            Colors {
-                background: 0xff1f_2937,
-                border: 0xff37_4151,
-                chosen: 0xff37_4151,
-            }
-        } else {
-            Colors {
-                background: 0xffff_ffff,
-                border: 0xffd1_d5db,
-                chosen: 0xffe5_e7eb,
-            }
-        };
         Menu {
-            tag,
+            tag: None,
             area,
             items,
             chosen: None,
             colors,
+            indent,
+            child: None,
+            dark,
+            window,
         }
     }
 
     pub fn holds(&self, x: f32, y: f32) -> bool {
         let [left, top, width, height] = self.area;
+        let within = (left..left + width).contains(&x) && (top..top + height).contains(&y);
+        within || self.child.as_ref().is_some_and(|child| child.holds(x, y))
+    }
+
+    /// The mouse is at (x, y): it chooses what is under it, and opens the menu
+    /// that holds. True when that changed.
+    pub fn point(&mut self, x: f32, y: f32) -> bool {
+        let out = !self.holds_itself(x, y);
+        if let Some(child) = &mut self.child {
+            // On its way there it leaves the item: the menu stays open.
+            if out || child.holds(x, y) {
+                return child.point(x, y);
+            }
+        }
+        let (inside, y) = (self.holds_itself(x, y), y - self.area[1]);
+        let on = self.items.iter().position(|item| {
+            inside && item.entry.enabled && (item.top..item.top + ROW).contains(&y)
+        });
+        let changed = self.chosen != on;
+        if changed {
+            self.chosen = on;
+            self.child = None;
+            self.open_child();
+        }
+        changed
+    }
+
+    fn holds_itself(&self, x: f32, y: f32) -> bool {
+        let [left, top, width, height] = self.area;
         (left..left + width).contains(&x) && (top..top + height).contains(&y)
     }
 
-    /// The mouse is at (x, y): it chooses what is under it.
-    pub fn point(&mut self, x: f32, y: f32) {
-        let y = y - self.area[1];
-        let inside = self.holds(x, y + self.area[1]);
-        self.chosen = self
-            .items
-            .iter()
-            .position(|item| inside && item.enabled && (item.top..item.top + ROW).contains(&y));
+    /// The last menu opened, which has the keyboard.
+    fn last(&mut self) -> &mut Menu {
+        match self.child {
+            Some(ref mut child) => child.last(),
+            None => self,
+        }
+    }
+
+    /// Open the menu of the chosen item, if it has one.
+    fn open_child(&mut self) -> bool {
+        let Some(item) = self.chosen.map(|at| &self.items[at]) else {
+            return false;
+        };
+        if item.entry.act != Act::More {
+            return false;
+        }
+        let [x, y, width, _] = self.area;
+        // Its first row beside the item.
+        let top = (y + item.top - EDGE).max(0.0);
+        let beside = |x| Menu::place(&item.entry.items, self.dark, (x, top), 0.0, self.window);
+        let mut child = beside(x + width - EDGE);
+        let wide = child.area[2];
+        if x + width - EDGE + wide > self.window.0 {
+            child.area[0] = (x - wide + EDGE).max(0.0);
+        }
+        self.child = Some(Box::new(child));
+        true
+    }
+
+    /// Into the menu of the chosen item, its first item chosen. False when it
+    /// has none.
+    pub fn enter(&mut self) -> bool {
+        let menu = self.last();
+        let opened = menu.open_child();
+        if let Some(child) = &mut menu.child {
+            child.end(false);
+        }
+        opened
+    }
+
+    /// Out of the last menu opened. False when there is but one.
+    pub fn leave(&mut self) -> bool {
+        match &mut self.child {
+            Some(child) => {
+                if !child.leave() {
+                    self.child = None;
+                }
+                true
+            }
+            None => false,
+        }
     }
 
     /// The next item that can be used, or the previous one; round the ends.
     pub fn step(&mut self, back: bool) {
+        self.last().step_here(back);
+    }
+
+    fn step_here(&mut self, back: bool) {
         let count = self.items.len();
+        if count == 0 {
+            return;
+        }
         let from = match (self.chosen, back) {
             (Some(at), _) => at,
             (None, false) => count - 1,
@@ -271,17 +417,57 @@ impl Menu {
         let by = if back { count - 1 } else { 1 };
         self.chosen = (1..=count)
             .map(|n| (from + n * by) % count)
-            .find(|at| self.items[*at].enabled);
+            .find(|at| self.items[*at].entry.enabled);
     }
 
     /// The first item that can be used, or the last.
     pub fn end(&mut self, last: bool) {
-        self.chosen = None;
-        self.step(last);
+        let menu = self.last();
+        menu.chosen = None;
+        menu.step_here(last);
     }
 
-    pub fn command(&self) -> Option<Command> {
-        self.chosen.map(|at| self.items[at].command)
+    /// What the chosen item does; None too when it is in a menu above the last.
+    pub fn act(&self) -> Option<Act> {
+        match &self.child {
+            Some(child) => child.act(),
+            None => self.chosen.map(|at| self.items[at].entry.act.clone()),
+        }
+    }
+
+    /// The menus open, this one first.
+    pub fn open_ones(&self) -> Vec<&Menu> {
+        let mut all = vec![self];
+        while let Some(child) = all.last().and_then(|menu| menu.child.as_deref()) {
+            all.push(child);
+        }
+        all
+    }
+
+    /// The item chosen in the last menu that has one, among those of all the
+    /// open ones.
+    pub fn chosen_of_all(&self) -> Option<usize> {
+        let (mut before, mut chosen) = (0, None);
+        for menu in self.open_ones() {
+            chosen = menu.chosen.map(|at| before + at).or(chosen);
+            before += menu.items.len();
+        }
+        chosen
+    }
+
+    /// Choose it by that number, if it can be used.
+    pub fn choose_of_all(&mut self, index: usize) -> bool {
+        let count = self.items.len();
+        if index >= count {
+            let child = self.child.as_mut();
+            return child.is_some_and(|child| child.choose_of_all(index - count));
+        }
+        let enabled = self.items[index].entry.enabled;
+        if enabled && self.chosen != Some(index) {
+            self.chosen = Some(index);
+            self.child = None;
+        }
+        enabled
     }
 }
 
@@ -299,9 +485,20 @@ mod tests {
         field
     }
 
+    fn command_of(act: &Act) -> Command {
+        match act {
+            Act::Do(command) => *command,
+            other => panic!("{other:?} is no command"),
+        }
+    }
+
+    fn chosen(menu: &Menu) -> Option<Command> {
+        menu.act().as_ref().map(command_of)
+    }
+
     fn enabled(menu: &Menu) -> Vec<Command> {
-        let items = menu.items.iter().filter(|item| item.enabled);
-        items.map(|item| item.command).collect()
+        let items = menu.items.iter().filter(|item| item.entry.enabled);
+        items.map(|item| command_of(&item.entry.act)).collect()
     }
 
     #[test]
@@ -336,7 +533,11 @@ mod tests {
         let open = |copies| Menu::read(copies, 0xff00_0000, (10.0, 10.0), WINDOW, "fr");
         assert_eq!(enabled(&open(true)), [Command::Copy, Command::SelectAll]);
         assert_eq!(enabled(&open(false)), [Command::SelectAll]);
-        let labels: Vec<_> = open(true).items.iter().map(|item| item.label).collect();
+        let labels: Vec<_> = open(true)
+            .items
+            .iter()
+            .map(|item| item.entry.label.clone())
+            .collect();
         assert_eq!(labels, ["Copier", "Tout sélectionner"]);
         assert_eq!(open(true).tag, None);
     }
@@ -363,7 +564,7 @@ mod tests {
         let mut menu = Menu::open(2, &f, (10.0, 10.0), 0.0, WINDOW, "en");
         let mut walk = |back| {
             menu.step(back);
-            menu.command().unwrap()
+            chosen(&menu).unwrap()
         };
         assert_eq!(
             [walk(false), walk(false), walk(false), walk(false)],
@@ -376,9 +577,9 @@ mod tests {
         );
         assert_eq!(walk(true), Command::SelectAll);
         menu.end(false);
-        assert_eq!(menu.command(), Some(Command::Undo));
+        assert_eq!(chosen(&menu), Some(Command::Undo));
         menu.end(true);
-        assert_eq!(menu.command(), Some(Command::SelectAll));
+        assert_eq!(chosen(&menu), Some(Command::SelectAll));
     }
 
     #[test]
@@ -387,21 +588,82 @@ mod tests {
         let mut menu = Menu::open(2, &f, (10.0, 10.0), 0.0, WINDOW, "en");
         let row = |menu: &Menu, at: usize| 10.0 + menu.items[at].top + 5.0;
         menu.point(20.0, row(&menu, 4));
-        assert_eq!(menu.command(), Some(Command::Paste));
+        assert_eq!(chosen(&menu), Some(Command::Paste));
         // Copy is there, and has nothing to copy.
         menu.point(20.0, row(&menu, 3));
-        assert_eq!(menu.command(), None);
+        assert_eq!(chosen(&menu), None);
         menu.point(5.0, row(&menu, 4));
-        assert_eq!(menu.command(), None);
+        assert_eq!(chosen(&menu), None);
     }
 
     #[test]
     fn speaks_the_system_s_language() {
         let f = field(json!({}));
-        let cut = |locale| Menu::open(2, &f, (0.0, 0.0), 0.0, WINDOW, locale).items[2].label;
+        let cut = |locale| {
+            Menu::open(2, &f, (0.0, 0.0), 0.0, WINDOW, locale).items[2]
+                .entry
+                .label
+                .clone()
+        };
         assert_eq!(
             ["fr-CH", "fr", "de_DE.UTF-8", "C", "ja-JP"].map(cut),
             ["Couper", "Couper", "Ausschneiden", "Cut", "Cut"]
         );
+    }
+
+    fn entry(act: Act, items: Vec<Entry>) -> Entry {
+        Entry {
+            label: format!("{act:?}"),
+            act,
+            keys: String::new(),
+            enabled: true,
+            checked: None,
+            line: false,
+            items,
+        }
+    }
+
+    fn nested() -> Menu {
+        let inner = vec![entry(Act::App(2), vec![]), entry(Act::App(3), vec![])];
+        let entries = [entry(Act::App(1), vec![]), entry(Act::More, inner)];
+        Menu::place(&entries, false, (10.0, 10.0), 0.0, WINDOW)
+    }
+
+    #[test]
+    fn a_menu_opens_from_an_item_with_the_keyboard() {
+        let mut menu = nested();
+        menu.end(false);
+        assert!(!menu.enter());
+        menu.step(false);
+        assert_eq!(menu.act(), Some(Act::More));
+        assert!(menu.enter());
+        assert_eq!(menu.act(), Some(Act::App(2)));
+        menu.step(false);
+        assert_eq!(menu.act(), Some(Act::App(3)));
+        // The last of the four items shown.
+        assert_eq!(menu.chosen_of_all(), Some(3));
+        assert!(menu.leave());
+        assert_eq!(menu.act(), Some(Act::More));
+        assert!(!menu.leave());
+    }
+
+    #[test]
+    fn a_menu_opens_from_an_item_under_the_mouse() {
+        let mut menu = nested();
+        let y = |menu: &Menu, at: usize| menu.area[1] + menu.items[at].top + 5.0;
+        assert!(menu.point(20.0, y(&menu, 1)));
+        let child = menu.child.as_deref().unwrap();
+        let (x, inside) = (child.area[0] + 20.0, y(child, 1));
+        assert!(child.area[0] > 20.0);
+        // Out of both on the way: it stays open.
+        menu.point(1.0, 590.0);
+        assert!(menu.child.is_some());
+        assert!(menu.point(x, inside));
+        assert_eq!(menu.act(), Some(Act::App(3)));
+        assert!(menu.holds(x, inside));
+        assert!(menu.point(20.0, y(&menu, 0)));
+        assert!(menu.child.is_none());
+        assert_eq!(menu.act(), Some(Act::App(1)));
+        assert!(menu.choose_of_all(1) && !menu.choose_of_all(2));
     }
 }

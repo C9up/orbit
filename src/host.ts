@@ -48,7 +48,8 @@ export interface OrbitHost {
 	 * text fields (`topChange`, `topFocus`, `topBlur`, `topSubmit`, with the
 	 * text in `data`), `topScroll` from a scroll view with its offset in `y`
 	 * (dp; a host with `states` says `user` in `data` when it is their doing), and `topViewport` on tag 0 when the window resized (the keyboard),
-	 * with `x`/`y` the new size in dp. A host with `states` sends `topHover` with
+	 * with `x`/`y` the new size in dp. A host with several windows sends it on
+	 * the root of another one too, and `topWindow` there when the user is in it. A host with `states` sends `topHover` with
 	 * the deepest view under the mouse each time it is another one, 0 for none;
 	 * so it does `topActive` with the one held down, and `topFocused` with the
 	 * one that has the keyboard, `data` being `visible` when it shows it,

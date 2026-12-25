@@ -1,0 +1,84 @@
+//! The app's other windows and its menu bar, as it asks for them
+//! (js/window.ts, js/menubar.ts).
+
+use std::sync::OnceLock;
+
+use serde_json::{json, Value};
+
+use crate::menubar::Bar;
+use crate::modules::{Emit, Module};
+use crate::window::{post, Post};
+
+static EMIT: OnceLock<Emit> = OnceLock::new();
+
+pub struct Windows;
+
+/// A window to open: `Post::Open`.
+pub struct Asked {
+    /// The app's number for it, above 0.
+    pub id: i32,
+    pub title: String,
+    pub width: f64,
+    pub height: f64,
+    pub resizable: bool,
+}
+
+impl Windows {
+    pub fn new(emit: Emit) -> Windows {
+        let _ = EMIT.set(emit);
+        Windows
+    }
+}
+
+fn emit(event: &str, payload: Value) {
+    if let Some(emit) = EMIT.get() {
+        emit(event, payload);
+    }
+}
+
+/// The user closes a window: the app has the last word.
+pub fn asked_to_close(id: i32) {
+    emit("close", json!(id));
+}
+
+pub fn failed(id: i32, why: &str) {
+    emit("failed", json!({ "id": id, "message": why }));
+}
+
+/// An item of the menu bar's was chosen.
+pub fn chosen(id: i64) {
+    emit("menu", json!(id));
+}
+
+impl Module for Windows {
+    fn methods(&self) -> &'static [&'static str] {
+        &["open", "close", "focus", "title", "menuBar"]
+    }
+
+    fn call(&self, method: usize, args: &[Value]) -> Result<Value, String> {
+        let first = args.first().unwrap_or(&Value::Null);
+        if method == 4 {
+            let locale = sys_locale::get_locale().unwrap_or_default();
+            // Read twice: here for what is wrong with it, and by the window.
+            Bar::read(first, &locale)?;
+            post(Post::MenuBar(first.clone()));
+            return Ok(Value::Null);
+        }
+        let id = first.as_i64().and_then(|id| i32::try_from(id).ok());
+        let id = id.ok_or("no such window")?;
+        let more = args.get(1).unwrap_or(&Value::Null);
+        post(match method {
+            0 => Post::Open(Asked {
+                id,
+                title: more["title"].as_str().unwrap_or("").to_owned(),
+                width: more["width"].as_f64().unwrap_or(420.0),
+                height: more["height"].as_f64().unwrap_or(420.0),
+                resizable: more["resizable"].as_bool().unwrap_or(true),
+            }),
+            1 => Post::Close(id),
+            2 => Post::Raise(id),
+            _ => Post::Title(id, more.as_str().unwrap_or("").to_owned()),
+        });
+        Ok(Value::Null)
+    }
+}

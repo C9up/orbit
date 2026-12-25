@@ -30,15 +30,17 @@ use crate::images::{Decoded, Key as ImageKey};
 use crate::js;
 use crate::keyboard;
 use crate::memory;
-use crate::menu::Menu;
+use crate::menu::{Act, Menu};
+use crate::menubar::{self, Bar};
 use crate::modules::{Answer, Failure, Settle};
 use crate::paint;
 use crate::pasted;
 use crate::picker::{self, Dialog};
 use crate::pointer;
 use crate::room::{Outcome, Room};
-use crate::scene::{Kind, Reader, Scene};
+use crate::scene::{Kind, Reader, Scene, Sight};
 use crate::selection::Unit;
+use crate::windows::{self, Asked};
 
 /// How far one wheel notch scrolls, in dp (what Chromium does on Linux).
 const NOTCH: f32 = 53.0;
@@ -68,9 +70,10 @@ pub enum Post {
         key: ImageKey,
         image: Result<Decoded, String>,
     },
-    /// A screen reader listens from now on, or what its user asks for.
+    /// A screen reader listens from now on, or what its user asks for in a
+    /// window.
     Listened,
-    Asked(ActionRequest),
+    Asked(i32, ActionRequest),
     /// The app heard a key: whether it leaves it to do what it does.
     KeyAnswer {
         id: i32,
@@ -86,6 +89,16 @@ pub enum Post {
     Cursor(Option<CursorIcon>),
     /// Open or Save As (picker.rs).
     Dialog(Dialog),
+    /// Another window (windows.rs), and what becomes of it.
+    Open(Asked),
+    Close(i32),
+    Raise(i32),
+    Title(i32, String),
+    /// The app's menu bar, as menubar.rs reads it.
+    MenuBar(Value),
+    /// An item of the Mac's own menu bar.
+    #[cfg(target_os = "macos")]
+    Chosen(Act),
     /// The app reads the clipboard, or writes this in it (clipboard.rs).
     Clipboard {
         write: Option<String>,
@@ -225,12 +238,20 @@ pub struct Report {
     pub busy: Vec<f64>,
 }
 
+/// What draws, for all the windows.
 struct Gpu {
-    window: Arc<Window>,
     context: RenderContext,
-    surface: RenderSurface<'static>,
+    /// On the device of the first window: a computer with two GPUs gives the
+    /// others the same.
     renderer: Renderer,
+    device: usize,
     room: Room,
+}
+
+/// A window on screen.
+struct Screen {
+    surface: RenderSurface<'static>,
+    window: Arc<Window>,
     access: accesskit_winit::Adapter,
     /// The target's texture has never been drawn on: it is new, or resized.
     blank: bool,
@@ -324,8 +345,9 @@ const fn below_the_point(_: &ActiveEventLoop) -> bool {
 /// How long a screen reader waits for what changes while the window moves.
 const ACCESS_EVERY: Duration = Duration::from_millis(100);
 
-/// accesskit calls these from the threads of its own.
-struct Access;
+/// accesskit calls these from the threads of its own, for a window.
+#[derive(Clone, Copy)]
+struct Access(i32);
 
 impl accesskit::ActivationHandler for Access {
     fn request_initial_tree(&mut self) -> Option<TreeUpdate> {
@@ -336,7 +358,7 @@ impl accesskit::ActivationHandler for Access {
 
 impl accesskit::ActionHandler for Access {
     fn do_action(&mut self, request: ActionRequest) {
-        post(Post::Asked(request));
+        post(Post::Asked(self.0, request));
     }
 }
 
@@ -344,13 +366,15 @@ impl accesskit::DeactivationHandler for Access {
     fn deactivate_accessibility(&mut self) {}
 }
 
-struct App {
-    options: Options,
-    gpu: Option<Gpu>,
-    scene: Scene,
-    canvas: vello::Scene,
-    started: Instant,
-    last_frame: Option<Instant>,
+/// A window, and what the user is doing in it.
+struct Win {
+    /// The app's number for it; 0 for its own.
+    id: i32,
+    title: String,
+    /// None until it is open.
+    screen: Option<Screen>,
+    /// What the scene keeps of it while it looks at another.
+    sight: Sight,
     cursor: (f32, f32),
     mouse_down: bool,
     pressed: Option<i32>,
@@ -358,45 +382,109 @@ struct App {
     selecting: Option<i32>,
     /// The mouse went down where dragging it selects the page's texts.
     sweep: Option<Sweep>,
-    /// The deepest view under the mouse, as JS knows it; 0 for none.
-    over: i32,
-    /// The shape the app gives the mouse there.
-    shape: Option<CursorIcon>,
-    /// The deepest view the left button holds down.
+    /// The deepest view the left button holds down, and as JS knows it.
     down: Option<i32>,
-    /// The view held down and the one with the keyboard, and whether it shows,
-    /// as JS knows them.
     told_down: i32,
-    told_focus: (i32, bool),
     /// Files are dragged over the window: over what, as last told.
     dragging: Option<i32>,
     dropped: Vec<PathBuf>,
-    /// The menu of the focused field, while it is open.
+    /// The menu open: the focused field's, the page's, or the menu bar's.
     menu: Option<Menu>,
     /// The last click, and how many there were in a row.
     clicked: Option<(Instant, (f32, f32), u32)>,
-    modifiers: ModifiersState,
     heard: Option<Heard>,
-    last_heard: i32,
     /// Typed while the app hears of a key: taken after it, in order.
     queue: VecDeque<Typed>,
-    /// The keyboard was used last, not the mouse.
-    keyed: bool,
-    /// What the app gives the keyboard to once it shows, and since when.
-    wanted: Option<(String, bool, Instant)>,
     /// What Space holds down, pressed when it is released.
     held: Option<i32>,
     /// Something a screen reader has not been told, and when it last was.
     untold: bool,
     told: Instant,
-    clipboard: SystemClipboard,
     /// The window has the keyboard.
     active: bool,
-    /// The caret's blinking starts over when the text or the focus changes.
-    blink: Instant,
     icon: CursorIcon,
     ime: bool,
     ime_area: [f32; 4],
+}
+
+impl Win {
+    fn new(id: i32, title: String) -> Win {
+        Win {
+            id,
+            title,
+            screen: None,
+            sight: Sight::of(id),
+            cursor: AWAY,
+            mouse_down: false,
+            pressed: None,
+            selecting: None,
+            sweep: None,
+            down: None,
+            told_down: 0,
+            dragging: None,
+            dropped: Vec::new(),
+            menu: None,
+            clicked: None,
+            heard: None,
+            queue: VecDeque::new(),
+            held: None,
+            untold: true,
+            told: Instant::now(),
+            // The system says so of the app's own when it is not.
+            active: id == 0,
+            icon: CursorIcon::Default,
+            ime: false,
+            ime_area: [0.0; 4],
+        }
+    }
+
+    fn redraw(&self) {
+        if let Some(screen) = &self.screen {
+            screen.window.request_redraw();
+        }
+    }
+}
+
+/// Where the mouse is when it is not in the window.
+const AWAY: (f32, f32) = (-1.0, -100.0);
+
+struct App {
+    options: Options,
+    gpu: Option<Gpu>,
+    /// The window all below is about, and the scene looks at (`enter`).
+    win: Win,
+    /// The others, in no order.
+    others: Vec<Win>,
+    /// Those to close once their event is over.
+    closing: Vec<i32>,
+    /// The windows the mouse and the keyboard were last in.
+    mouse: i32,
+    keyboard: i32,
+    /// The app's menu bar, shown in its own window.
+    bar: Option<Bar>,
+    /// Alt went down, and nothing else was typed since.
+    alt: bool,
+    #[cfg(target_os = "macos")]
+    system_bar: Option<muda::Menu>,
+    scene: Scene,
+    canvas: vello::Scene,
+    started: Instant,
+    last_frame: Option<Instant>,
+    /// The deepest view under the mouse, as JS knows it; 0 for none.
+    over: i32,
+    /// The shape the app gives the mouse there.
+    shape: Option<CursorIcon>,
+    /// The view with the keyboard, and whether it shows, as JS knows them.
+    told_focus: (i32, bool),
+    modifiers: ModifiersState,
+    last_heard: i32,
+    /// The keyboard was used last, not the mouse.
+    keyed: bool,
+    /// What the app gives the keyboard to once it shows, and since when.
+    wanted: Option<(String, bool, Instant)>,
+    clipboard: SystemClipboard,
+    /// The caret's blinking starts over when the text or the focus changes.
+    blink: Instant,
     offsets: Vec<(i32, f32)>,
     bench_left: Option<usize>,
     bench_down: bool,
@@ -438,41 +526,30 @@ pub fn run(options: Options) -> Result<Report, String> {
         .set(event_loop.create_proxy())
         .map_err(|_| "a window is already open".to_owned())?;
     let mut app = App {
-        options,
         gpu: None,
+        win: Win::new(0, options.title.clone()),
+        options,
+        others: Vec::new(),
+        closing: Vec::new(),
+        mouse: 0,
+        keyboard: 0,
+        bar: None,
+        alt: false,
+        #[cfg(target_os = "macos")]
+        system_bar: None,
         scene: Scene::default(),
         canvas: vello::Scene::new(),
         started: Instant::now(),
         last_frame: None,
-        cursor: (-1.0, -1.0),
-        mouse_down: false,
-        pressed: None,
-        selecting: None,
-        sweep: None,
         over: 0,
         shape: None,
-        down: None,
-        told_down: 0,
         told_focus: (0, false),
-        dragging: None,
-        dropped: Vec::new(),
-        menu: None,
-        clicked: None,
         modifiers: ModifiersState::empty(),
-        heard: None,
         last_heard: 0,
-        queue: VecDeque::new(),
         keyed: false,
         wanted: None,
-        held: None,
-        untold: true,
-        told: Instant::now(),
         clipboard: SystemClipboard::default(),
-        active: true,
         blink: Instant::now(),
-        icon: CursorIcon::Default,
-        ime: false,
-        ime_area: [0.0; 4],
         offsets: Vec::new(),
         bench_left: None,
         bench_down: true,
@@ -486,82 +563,104 @@ pub fn run(options: Options) -> Result<Report, String> {
     }
 }
 
-impl Gpu {
-    fn open(event_loop: &ActiveEventLoop, options: &Options) -> Result<(Gpu, String), String> {
-        let attributes = Window::default_attributes()
-            .with_title(&options.title)
-            // Shown once a screen reader can see it.
-            .with_visible(false)
-            .with_inner_size(LogicalSize::new(options.width, options.height));
-        let window = Arc::new(
-            event_loop
-                .create_window(attributes)
-                .map_err(|e| e.to_string())?,
-        );
-        let access = accesskit_winit::Adapter::with_direct_handlers(
-            event_loop, &window, Access, Access, Access,
-        );
-        window.set_visible(true);
-        let size = window.inner_size();
-        let mode = if options.uncapped {
-            PresentMode::AutoNoVsync
-        } else {
-            PresentMode::AutoVsync
-        };
-        let mut context = RenderContext::new();
-        let mut surface = pollster::block_on(context.create_surface(
-            window.clone(),
-            size.width.max(1),
-            size.height.max(1),
-            mode,
-        ))
-        .map_err(|e| e.to_string())?;
-        // One frame in flight: a wheel notch shows a frame sooner.
-        surface.config.desired_maximum_frame_latency = 1;
-        context.configure_surface(&surface);
-        let device = &context.devices[surface.dev_id];
-        let info = device.adapter().get_info();
-        let limits = device.device.limits();
-        let room = Room::new(limits.max_storage_buffer_binding_size);
-        let renderer = Renderer::new(
-            &device.device,
-            RendererOptions {
-                antialiasing_support: AaSupport::area_only(),
-                ..RendererOptions::default()
-            },
-        )
-        .map_err(|e| e.to_string())?;
-        let gpu = Gpu {
-            window,
-            context,
-            surface,
-            renderer,
-            room,
-            access,
-            blank: true,
-        };
-        Ok((gpu, format!("{} ({:?})", info.name, info.backend)))
-    }
+/// What a window is opened with.
+struct Look<'a> {
+    id: i32,
+    title: &'a str,
+    size: (f64, f64),
+    resizable: bool,
+}
 
+/// Open a window. `gpu`: what draws the others, or gets what draws this one.
+/// Returns the GPU's name too.
+fn open(
+    event_loop: &ActiveEventLoop,
+    gpu: &mut Option<Gpu>,
+    look: &Look,
+    uncapped: bool,
+) -> Result<(Screen, String), String> {
+    let attributes = Window::default_attributes()
+        .with_title(look.title)
+        .with_resizable(look.resizable)
+        // Shown once a screen reader can see it.
+        .with_visible(false)
+        .with_inner_size(LogicalSize::new(look.size.0, look.size.1));
+    let window = event_loop.create_window(attributes);
+    let window = Arc::new(window.map_err(|e| e.to_string())?);
+    let access = Access(look.id);
+    let access =
+        accesskit_winit::Adapter::with_direct_handlers(event_loop, &window, access, access, access);
+    window.set_visible(true);
+    let size = window.inner_size();
+    let mode = if uncapped {
+        PresentMode::AutoNoVsync
+    } else {
+        PresentMode::AutoVsync
+    };
+    let (width, height) = (size.width.max(1), size.height.max(1));
+    let mut first = None;
+    let context = match gpu {
+        Some(gpu) => &mut gpu.context,
+        None => first.insert(RenderContext::new()),
+    };
+    let surface = context.create_surface(window.clone(), width, height, mode);
+    let mut surface = pollster::block_on(surface).map_err(|e| e.to_string())?;
+    // One frame in flight: a wheel notch shows a frame sooner.
+    surface.config.desired_maximum_frame_latency = 1;
+    context.configure_surface(&surface);
+    let device = &context.devices[surface.dev_id];
+    let info = device.adapter().get_info();
+    let limits = device.device.limits();
+    if gpu.as_ref().is_some_and(|gpu| gpu.device != surface.dev_id) {
+        return Err("the window is on another GPU than the first".to_owned());
+    }
+    if let Some(context) = first {
+        let options = RendererOptions {
+            antialiasing_support: AaSupport::area_only(),
+            ..RendererOptions::default()
+        };
+        let device = &context.devices[surface.dev_id].device;
+        let renderer = Renderer::new(device, options).map_err(|e| e.to_string())?;
+        *gpu = Some(Gpu {
+            context,
+            renderer,
+            device: surface.dev_id,
+            room: Room::new(limits.max_storage_buffer_binding_size),
+        });
+    }
+    let screen = Screen {
+        surface,
+        window,
+        access,
+        blank: true,
+    };
+    Ok((screen, format!("{} ({:?})", info.name, info.backend)))
+}
+
+impl Gpu {
     /// Draw `canvas` and show it. Returns the ms spent waiting for the
     /// screen, or None when there was no surface to draw on this time.
-    fn present(&mut self, canvas: &vello::Scene) -> Result<Option<f64>, String> {
-        let config = &self.surface.config;
+    fn present(
+        &mut self,
+        screen: &mut Screen,
+        canvas: &vello::Scene,
+    ) -> Result<Option<f64>, String> {
+        let config = &screen.surface.config;
         let (width, height) = (config.width, config.height);
         let asked = Instant::now();
-        let frame = match self.surface.surface.get_current_texture() {
+        let frame = match screen.surface.surface.get_current_texture() {
             CurrentSurfaceTexture::Success(frame) | CurrentSurfaceTexture::Suboptimal(frame) => {
                 frame
             }
             CurrentSurfaceTexture::Outdated | CurrentSurfaceTexture::Lost => {
-                self.context.configure_surface(&self.surface);
-                self.window.request_redraw();
+                self.context.configure_surface(&screen.surface);
+                screen.window.request_redraw();
                 return Ok(None);
             }
             _ => return Ok(None),
         };
         let waited = ms_since(asked);
-        let device = &self.context.devices[self.surface.dev_id];
+        let device = &self.context.devices[screen.surface.dev_id];
         // What earlier frames needed: known by now, and never waited for.
         self.room.collect();
         loop {
@@ -574,7 +673,7 @@ impl Gpu {
                     &device.device,
                     &device.queue,
                     canvas,
-                    &self.surface.target_view,
+                    &screen.surface.target_view,
                     &RenderParams {
                         base_color: WHITE,
                         width,
@@ -586,7 +685,7 @@ impl Gpu {
                 .map_err(|e| e.to_string())?;
             self.room.sent(usage);
             // A frame that lacked room shows the one before; there must be one.
-            if !self.blank {
+            if !screen.blank {
                 break;
             }
             device
@@ -594,7 +693,7 @@ impl Gpu {
                 .poll(wgpu::PollType::wait_indefinitely())
                 .map_err(|e| e.to_string())?;
             if self.room.collect() != Some(Outcome::Again) {
-                self.blank = false;
+                screen.blank = false;
                 break;
             }
         }
@@ -602,14 +701,14 @@ impl Gpu {
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = device.device.create_command_encoder(&Default::default());
-        self.surface.blitter.copy(
+        screen.surface.blitter.copy(
             &device.device,
             &mut encoder,
-            &self.surface.target_view,
+            &screen.surface.target_view,
             &target,
         );
         device.queue.submit([encoder.finish()]);
-        self.window.pre_present_notify();
+        screen.window.pre_present_notify();
         device.queue.present(frame);
         Ok(Some(waited))
     }
@@ -617,7 +716,7 @@ impl Gpu {
     /// After the last frame for a while: true if it has to be drawn again,
     /// with the room it lacked.
     fn settle(&mut self) -> Result<bool, String> {
-        self.context.devices[self.surface.dev_id]
+        self.context.devices[self.device]
             .device
             .poll(wgpu::PollType::wait_indefinitely())
             .map_err(|e| e.to_string())?;
@@ -635,12 +734,267 @@ impl App {
     }
 
     fn scale(&self) -> f64 {
-        self.gpu.as_ref().map_or(1.0, |g| g.window.scale_factor())
+        self.win
+            .screen
+            .as_ref()
+            .map_or(1.0, |s| s.window.scale_factor())
     }
 
     fn redraw(&self) {
-        if let Some(gpu) = &self.gpu {
-            gpu.window.request_redraw();
+        self.win.redraw();
+    }
+
+    fn redraw_all(&self) {
+        self.win.redraw();
+        for other in &self.others {
+            other.redraw();
+        }
+    }
+
+    /// Be about the window at `index` of the others, which gets its place.
+    fn enter_other(&mut self, index: usize) {
+        self.scene.swap(&mut self.win.sight);
+        std::mem::swap(&mut self.win, &mut self.others[index]);
+        self.scene.swap(&mut self.win.sight);
+    }
+
+    /// Be about this window. False when there is none.
+    fn enter(&mut self, id: i32) -> bool {
+        if self.win.id != id {
+            let index = self.others.iter().position(|win| win.id == id);
+            let Some(index) = index else { return false };
+            self.enter_other(index);
+        }
+        true
+    }
+
+    /// `act` in each window, then back in this one.
+    fn in_each(&mut self, mut act: impl FnMut(&mut App)) {
+        let here = self.win.id;
+        act(self);
+        for index in 0..self.others.len() {
+            self.enter_other(index);
+            act(self);
+        }
+        self.enter(here);
+    }
+
+    /// How much of the window the menu bar takes, in dp: the app is under it.
+    fn top(&self) -> f32 {
+        if self.win.id == 0 && self.bar.is_some() {
+            menubar::HEIGHT
+        } else {
+            0.0
+        }
+    }
+
+    /// The size of what is under the menu bar.
+    fn room(&self) -> Option<(f32, f32)> {
+        let window = &self.win.screen.as_ref()?.window;
+        let size = window.inner_size().to_logical::<f32>(window.scale_factor());
+        Some((size.width, (size.height - self.top()).max(1.0)))
+    }
+
+    /// Tell JS of the window's size.
+    fn tell_size(&self) {
+        let Some((width, height)) = self.room() else {
+            return;
+        };
+        match (self.win.id, self.scene.root) {
+            (0, _) => viewport_changed(width, height),
+            (_, Some(root)) => dispatch(Event {
+                tag: root,
+                ..viewport_event(width, height)
+            }),
+            _ => {}
+        }
+    }
+
+    /// The user closes the window: the app's own ends it, and it has the last
+    /// word on the others.
+    fn asked_to_close(&mut self, event_loop: &ActiveEventLoop) {
+        match self.win.id {
+            0 => event_loop.exit(),
+            id => windows::asked_to_close(id),
+        }
+    }
+
+    fn open_other(&mut self, event_loop: &ActiveEventLoop, asked: Asked) {
+        let look = Look {
+            id: asked.id,
+            title: &asked.title,
+            size: (asked.width, asked.height),
+            resizable: asked.resizable,
+        };
+        match open(event_loop, &mut self.gpu, &look, self.options.uncapped) {
+            Ok((screen, _)) => {
+                let mut win = Win::new(asked.id, asked.title);
+                win.screen = Some(screen);
+                self.others.push(win);
+                // The window manager had the last word on the size.
+                let here = self.win.id;
+                self.enter_other(self.others.len() - 1);
+                self.tell_size();
+                self.redraw();
+                self.enter(here);
+            }
+            Err(why) => windows::failed(asked.id, &why),
+        }
+    }
+
+    /// Drop the windows the app closed.
+    fn close_others(&mut self) {
+        for id in std::mem::take(&mut self.closing) {
+            self.enter(0);
+            self.others.retain(|win| win.id != id);
+            if self.mouse == id {
+                self.mouse = 0;
+            }
+            if self.keyboard == id {
+                self.keyboard = 0;
+            }
+        }
+    }
+
+    /// The app's menu bar, or none.
+    fn set_bar(&mut self, said: &Value) {
+        let locale = sys_locale::get_locale().unwrap_or_default();
+        // It was read once already, by what posted it.
+        let bar = Bar::read(said, &locale).unwrap_or(None);
+        #[cfg(target_os = "macos")]
+        {
+            match crate::macmenu::show(bar.as_ref(), &self.options.title) {
+                Ok(menu) => self.system_bar = Some(menu),
+                Err(error) => eprintln!("the menu bar failed: {error}"),
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let here = self.win.id;
+            self.enter(0);
+            let (before, open) = (self.top(), self.bar.as_ref().and_then(|bar| bar.open));
+            let chosen = self.win.menu.as_ref().and_then(Menu::chosen_of_all);
+            self.bar = bar;
+            if self.top() != before {
+                self.tell_size();
+            }
+            // What is open stays so, as it is now.
+            if let Some(open) = open {
+                self.drop_menu();
+                self.open_title(open);
+                if let (Some(menu), Some(chosen)) = (&mut self.win.menu, chosen) {
+                    menu.choose_of_all(chosen);
+                }
+            }
+            self.win.untold = true;
+            self.redraw();
+            self.enter(here);
+        }
+    }
+
+    /// Open the menu of a title of the bar.
+    fn open_title(&mut self, at: usize) {
+        let Some(window) = self.room() else { return };
+        let picked = self.scene.has_picked();
+        let focus = self.scene.focus;
+        let field = focus.and_then(|tag| self.scene.field(tag));
+        let can = |command: Command| match &field {
+            Some(field) => field.can(command),
+            None => command == Command::SelectAll || (command == Command::Copy && picked),
+        };
+        let Some(bar) = self.bar.as_mut().filter(|bar| at < bar.titles.len()) else {
+            return;
+        };
+        bar.open = Some(at);
+        self.win.menu = Some(bar.menu(at, &can, window));
+        self.win.untold = true;
+        self.shape_cursor();
+        self.redraw();
+    }
+
+    fn drop_menu(&mut self) {
+        self.win.menu = None;
+        if let Some(bar) = self.bar.as_mut().filter(|_| self.win.id == 0) {
+            bar.open = None;
+        }
+    }
+
+    /// The menu open is the bar's.
+    fn on_bar(&self) -> Option<usize> {
+        let bar = self.bar.as_ref().filter(|_| self.win.id == 0)?;
+        bar.open.filter(|_| self.win.menu.is_some())
+    }
+
+    /// The title of the bar's under the mouse.
+    fn title_under(&self) -> Option<usize> {
+        let (x, y) = self.win.cursor;
+        let bar = self.bar.as_ref().filter(|_| self.win.id == 0)?;
+        bar.at(x, y)
+    }
+
+    /// The menu beside the one open.
+    fn next_title(&mut self, back: bool) {
+        let (Some(at), Some(bar)) = (self.on_bar(), &self.bar) else {
+            return;
+        };
+        let count = bar.titles.len();
+        self.open_title((at + if back { count - 1 } else { 1 }) % count);
+        if let Some(menu) = &mut self.win.menu {
+            menu.end(false);
+        }
+    }
+
+    /// Alt alone, F10, or Alt with a title's first letter.
+    fn bar_takes(&mut self, event: &KeyEvent, modifiers: ModifiersState) -> bool {
+        let pressed = event.state == ElementState::Pressed;
+        let alt = event.logical_key == Key::Named(NamedKey::Alt);
+        let was = std::mem::replace(&mut self.alt, alt && pressed);
+        if self.top() == 0.0 || self.win.menu.is_some() {
+            // The Alt that closes a menu opens none.
+            self.alt = false;
+            return false;
+        }
+        let at = match &event.logical_key {
+            Key::Named(NamedKey::Alt) if !pressed && was => Some(0),
+            Key::Named(NamedKey::F10) if pressed && modifiers.is_empty() => Some(0),
+            Key::Character(typed) if pressed && modifiers == ModifiersState::ALT => {
+                self.bar.as_ref().and_then(|bar| bar.lettered(typed))
+            }
+            _ => None,
+        };
+        let Some(at) = at else { return false };
+        self.open_title(at);
+        if let Some(menu) = &mut self.win.menu {
+            menu.end(false);
+        }
+        true
+    }
+
+    /// Do what an item of a menu says.
+    fn act(&mut self, act: Act, tag: Option<i32>) {
+        match act {
+            Act::Do(command) => {
+                let tag = tag.or(self.scene.focus);
+                if let Some((tag, field)) = tag.and_then(|tag| Some((tag, self.scene.field(tag)?)))
+                {
+                    field.run(command, &mut self.clipboard);
+                    self.hand_pasted(tag);
+                } else if command == Command::Copy {
+                    self.copy_picked();
+                } else if command == Command::SelectAll {
+                    self.scene.pick_all();
+                }
+            }
+            Act::App(id) => windows::chosen(id),
+            Act::Close if self.win.id == 0 => post(Post::Quit(0)),
+            Act::Close => windows::asked_to_close(self.win.id),
+            Act::Quit => post(Post::Quit(0)),
+            Act::Minimize => {
+                if let Some(screen) = &self.win.screen {
+                    screen.window.set_minimized(true);
+                }
+            }
+            Act::More => {}
         }
     }
 
@@ -653,18 +1007,19 @@ impl App {
         if size.width == 0 || size.height == 0 {
             return;
         }
-        let Some(gpu) = &mut self.gpu else { return };
+        let (Some(gpu), Some(screen)) = (&mut self.gpu, &mut self.win.screen) else {
+            return;
+        };
         gpu.context
-            .resize_surface(&mut gpu.surface, size.width, size.height);
-        gpu.blank = true;
-        self.menu = None;
-        let size = size.to_logical::<f32>(gpu.window.scale_factor());
-        viewport_changed(size.width, size.height);
+            .resize_surface(&mut screen.surface, size.width, size.height);
+        screen.blank = true;
+        self.drop_menu();
+        self.tell_size();
         self.redraw();
     }
 
     fn touch(&mut self, action: u8) {
-        let (x, y) = self.cursor;
+        let (x, y) = self.win.cursor;
         let hit = if action == gesture::DOWN && !self.scene.disabled_at(x, y) {
             self.scene.path_at(x, y).last().copied().unwrap_or(0)
         } else {
@@ -686,11 +1041,11 @@ impl App {
                 gesture::CMD_PRESSED => {
                     let on = r.u8() == Some(1);
                     let _ = (r.f32(), r.f32());
-                    if let Some(old) = self.pressed.take() {
+                    if let Some(old) = self.win.pressed.take() {
                         self.set_pressed(old, false);
                     }
                     self.set_pressed(tag, on);
-                    self.pressed = on.then_some(tag);
+                    self.win.pressed = on.then_some(tag);
                 }
                 gesture::CMD_EVENT => {
                     let (Some(kind), Some(data)) = (r.str(), r.str()) else {
@@ -731,7 +1086,7 @@ impl App {
     /// Give the keyboard to a view, or to none.
     fn focus(&mut self, tag: Option<i32>, ring: bool) {
         self.scene.ring = ring;
-        self.menu = None;
+        self.drop_menu();
         self.let_go();
         if self.scene.focus == tag {
             return;
@@ -763,7 +1118,7 @@ impl App {
     /// hears of its new text.
     fn changed(&mut self) {
         self.blink = Instant::now();
-        self.untold = true;
+        self.win.untold = true;
         if let Some(tag) = self.scene.focus {
             if let Some(text) = self.scene.field(tag).and_then(|field| field.take_change()) {
                 Self::tell(tag, "topChange", text);
@@ -786,7 +1141,7 @@ impl App {
 
     /// Tell JS what a button goes down on: what is open elsewhere may close.
     fn tell_down(&self) {
-        let (x, y) = self.cursor;
+        let (x, y) = self.win.cursor;
         let on = self.scene.path_at(x, y).last().copied().unwrap_or(0);
         Self::tell(on, "topDown", String::new());
     }
@@ -794,20 +1149,23 @@ impl App {
     /// Tell JS where the mouse and the keyboard are, when that changed.
     /// `moved`: the mouse did, rather than what is under it.
     fn tell_states(&mut self, moved: bool) {
-        let (x, y) = self.cursor;
-        let over = match self.menu {
+        let (x, y) = self.win.cursor;
+        let over = match self.win.menu {
             Some(_) => 0,
             None => self.scene.path_at(x, y).last().copied().unwrap_or(0),
         };
-        if self.over != over {
+        if self.over != over && self.mouse == self.win.id {
             self.over = over;
             let how = if moved { "moved" } else { "" };
             Self::tell(over, "topHover", how.to_owned());
         }
-        let down = self.held.or(self.down).unwrap_or(0);
-        if self.told_down != down {
-            self.told_down = down;
+        let down = self.win.held.or(self.win.down).unwrap_or(0);
+        if self.win.told_down != down {
+            self.win.told_down = down;
             Self::tell(down, "topActive", String::new());
+        }
+        if self.keyboard != self.win.id {
+            return;
         }
         let focus = self
             .scene
@@ -825,7 +1183,7 @@ impl App {
 
     /// The mouse's shape for what is under it.
     fn shape_cursor(&mut self) {
-        let icon = if self.menu.is_some() {
+        let icon = if self.win.menu.is_some() || self.win.cursor.1 < 0.0 {
             CursorIcon::Default
         } else if let Some(shape) = self.shape {
             shape
@@ -834,9 +1192,10 @@ impl App {
         } else {
             CursorIcon::Default
         };
-        if let Some(gpu) = self.gpu.as_ref().filter(|_| icon != self.icon) {
-            gpu.window.set_cursor(icon);
-            self.icon = icon;
+        let screen = self.win.screen.as_ref();
+        if let Some(screen) = screen.filter(|_| icon != self.win.icon) {
+            screen.window.set_cursor(icon);
+            self.win.icon = icon;
         }
     }
 
@@ -857,7 +1216,7 @@ impl App {
 
     /// Tell JS of a wheel no view took.
     fn tell_wheel(&self, by: (f32, f32), keys: ModifiersState) {
-        let (x, y) = self.cursor;
+        let (x, y) = self.win.cursor;
         let on = self.scene.path_at(x, y).last().copied().unwrap_or(0);
         let data = serde_json::json!({
             "pageX": x, "pageY": y, "ctrlKey": keys.control_key(),
@@ -868,24 +1227,25 @@ impl App {
 
     /// Tell JS what files are dragged over, and of those dropped.
     fn attend_drag(&mut self, event_loop: &ActiveEventLoop) {
-        if self.dragging.is_none() && self.dropped.is_empty() {
+        if self.win.dragging.is_none() && self.win.dropped.is_empty() {
             return;
         }
-        let at = self.gpu.as_ref().and_then(|gpu| pointer::over(&gpu.window));
-        let (x, y) = at.map_or(self.cursor, |(x, y)| {
+        let screen = self.win.screen.as_ref();
+        let at = screen.and_then(|screen| pointer::over(&screen.window));
+        let (x, y) = at.map_or(self.win.cursor, |(x, y)| {
             let at = PhysicalPosition::new(x, y).to_logical::<f32>(self.scale());
-            (at.x, at.y)
+            (at.x, at.y - self.top())
         });
         let over = self.scene.path_at(x, y).last().copied().unwrap_or(0);
-        if !self.dropped.is_empty() {
-            self.dragging = None;
-            let files = picker::dropped(std::mem::take(&mut self.dropped));
+        if !self.win.dropped.is_empty() {
+            self.win.dragging = None;
+            let files = picker::dropped(std::mem::take(&mut self.win.dropped));
             Self::tell_at(over, "topDrop", (x, y), files.to_string());
             // Back to waiting as it did.
             return self.redraw();
         }
-        if self.dragging != Some(over) {
-            self.dragging = Some(over);
+        if self.win.dragging != Some(over) {
+            self.win.dragging = Some(over);
             Self::tell_at(over, "topDrag", (x, y), String::new());
         }
         event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + DRAG_LOOK));
@@ -895,10 +1255,10 @@ impl App {
     /// the app's.
     fn right_click(&mut self) {
         self.keyed = false;
-        self.menu = None;
-        self.untold = true;
+        self.drop_menu();
+        self.win.untold = true;
         self.redraw();
-        let (x, y) = self.cursor;
+        let (x, y) = self.win.cursor;
         let Some(tag) = self.field_under() else {
             let on = self.scene.path_at(x, y).last().copied();
             if !self.scene.menu_at(x, y) && self.open_page_menu((x, y)) {
@@ -933,7 +1293,7 @@ impl App {
         let [x, y, _, height] = shown_at(place, field.ime_area());
         self.changed();
         self.open_menu((x, y), height);
-        if let Some(menu) = &mut self.menu {
+        if let Some(menu) = &mut self.win.menu {
             menu.end(false);
         }
     }
@@ -943,15 +1303,12 @@ impl App {
     fn open_page_menu(&mut self, at: (f32, f32)) -> bool {
         let copies = self.scene.has_picked();
         let on = self.text_under();
-        let Some(gpu) = self.gpu.as_ref().filter(|_| copies || on) else {
+        let Some(window) = self.room().filter(|_| copies || on) else {
             return false;
         };
-        let size = gpu.window.inner_size();
-        let size = size.to_logical::<f32>(gpu.window.scale_factor());
-        let window = (size.width, size.height);
         let locale = sys_locale::get_locale().unwrap_or_default();
         let ink = self.scene.ink_near(at.0, at.1).unwrap_or(0xff00_0000);
-        self.menu = Some(Menu::read(copies, ink, at, window, &locale));
+        self.win.menu = Some(Menu::read(copies, ink, at, window, &locale));
         self.shape_cursor();
         true
     }
@@ -965,7 +1322,7 @@ impl App {
 
     /// The mouse is on a text a drag selects.
     fn text_under(&self) -> bool {
-        let (x, y) = self.cursor;
+        let (x, y) = self.win.cursor;
         self.scene.on_text(x, y)
             && self.asked_under() & gesture::PRESS == 0
             && self.sweeps_from(x, y)
@@ -973,7 +1330,7 @@ impl App {
 
     /// The gestures the app listens to under the mouse.
     fn asked_under(&self) -> u8 {
-        let (x, y) = self.cursor;
+        let (x, y) = self.win.cursor;
         let on = self.scene.path_at(x, y).last().copied().unwrap_or(0);
         gesture::with(|g| g.asked_at(on))
     }
@@ -986,9 +1343,9 @@ impl App {
     /// The mouse went down, not in a field: once to select from there, twice a
     /// word, three times a paragraph; with Shift, up to there.
     fn start_sweep(&mut self, clicks: u32) {
-        let (x, y) = self.cursor;
+        let (x, y) = self.win.cursor;
         let pressed = self.asked_under() & (gesture::PRESS | gesture::LONG_PRESS) != 0;
-        self.sweep = None;
+        self.win.sweep = None;
         self.redraw();
         if !self.sweeps_from(x, y) {
             // A press on a control leaves the selection: it may be to copy it.
@@ -1017,13 +1374,13 @@ impl App {
             }
             self.scene.pick(x, y, sweep.unit);
         }
-        self.sweep = Some(sweep);
+        self.win.sweep = Some(sweep);
     }
 
     /// The mouse moved while it may select. True when it does.
     fn move_sweep(&mut self) -> bool {
-        let (x, y) = self.cursor;
-        let Some(sweep) = &mut self.sweep else {
+        let (x, y) = self.win.cursor;
+        let Some(sweep) = &mut self.win.sweep else {
             return false;
         };
         sweep.at = (x, y);
@@ -1034,9 +1391,9 @@ impl App {
             }
             sweep.begun = true;
             // It is no press any more.
-            self.mouse_down = false;
-            self.down = None;
-            self.clicked = None;
+            self.win.mouse_down = false;
+            self.win.down = None;
+            self.win.clicked = None;
             self.touch(gesture::CANCEL);
             self.tell_states(false);
         }
@@ -1048,7 +1405,7 @@ impl App {
     /// Take the selection to the mouse, `dt` seconds after the last time: what
     /// is under it may have moved. True while it scrolls.
     fn attend_sweep(&mut self, dt: f32) -> bool {
-        let Some(sweep) = self.sweep.as_ref().filter(|sweep| sweep.begun) else {
+        let Some(sweep) = self.win.sweep.as_ref().filter(|sweep| sweep.begun) else {
             return false;
         };
         let ((x, y), unit) = (sweep.at, sweep.unit);
@@ -1065,32 +1422,23 @@ impl App {
     }
 
     fn open_menu(&mut self, at: (f32, f32), below: f32) {
-        let Some(gpu) = &self.gpu else { return };
-        let size = gpu.window.inner_size();
-        let size = size.to_logical::<f32>(gpu.window.scale_factor());
+        let Some(window) = self.room() else { return };
         let Some(tag) = self.scene.focus else { return };
         if let Some(field) = self.scene.field(tag) {
             let locale = sys_locale::get_locale().unwrap_or_default();
-            let window = (size.width, size.height);
-            self.menu = Some(Menu::open(tag, field, at, below, window, &locale));
+            self.win.menu = Some(Menu::open(tag, field, at, below, window, &locale));
         }
         self.shape_cursor();
     }
 
     /// Close the menu, and do what it is on if `choose`.
     fn close_menu(&mut self, choose: bool) {
-        let Some(menu) = self.menu.take() else { return };
-        let command = menu.command().filter(|_| choose);
-        match (command, menu.tag) {
-            (Some(command), Some(tag)) => {
-                if let Some(field) = self.scene.field(tag) {
-                    field.run(command, &mut self.clipboard);
-                    self.hand_pasted(tag);
-                }
-            }
-            (Some(Command::Copy), None) => self.copy_picked(),
-            (Some(Command::SelectAll), None) => self.scene.pick_all(),
-            _ => {}
+        let Some(menu) = self.win.menu.take() else {
+            return;
+        };
+        self.drop_menu();
+        if let Some(act) = menu.act().filter(|_| choose) {
+            self.act(act, menu.tag);
         }
         self.shape_cursor();
         self.changed();
@@ -1098,26 +1446,48 @@ impl App {
 
     /// A key while the menu is open: it has the keyboard.
     fn menu_takes(&mut self, key: &Key) {
-        let Some(menu) = &mut self.menu else { return };
+        let on_bar = self.on_bar().is_some();
+        let Some(menu) = &mut self.win.menu else {
+            return;
+        };
         let Key::Named(key) = key else { return };
         match key {
             NamedKey::ArrowDown => menu.step(false),
             NamedKey::ArrowUp => menu.step(true),
             NamedKey::Home => menu.end(false),
             NamedKey::End => menu.end(true),
-            NamedKey::Enter | NamedKey::Space if menu.chosen.is_some() => self.close_menu(true),
-            NamedKey::Escape | NamedKey::Tab | NamedKey::ContextMenu | NamedKey::F10 => {
-                self.close_menu(false);
+            NamedKey::ArrowRight => {
+                if !menu.enter() && on_bar {
+                    self.next_title(false);
+                }
             }
+            NamedKey::ArrowLeft => {
+                if !menu.leave() && on_bar {
+                    self.next_title(true);
+                }
+            }
+            NamedKey::Enter | NamedKey::Space => match menu.act() {
+                None => return,
+                Some(Act::More) => {
+                    menu.enter();
+                }
+                Some(_) => self.close_menu(true),
+            },
+            NamedKey::Escape if menu.leave() => {}
+            NamedKey::Escape
+            | NamedKey::Tab
+            | NamedKey::ContextMenu
+            | NamedKey::F10
+            | NamedKey::Alt => self.close_menu(false),
             _ => return,
         }
-        self.untold = true;
+        self.win.untold = true;
         self.redraw();
     }
 
     /// Space no longer holds anything down. Returns what it did.
     fn let_go(&mut self) -> Option<i32> {
-        let held = self.held.take()?;
+        let held = self.win.held.take()?;
         self.set_pressed(held, false);
         self.redraw();
         Some(held)
@@ -1126,7 +1496,7 @@ impl App {
     /// Something was typed.
     fn typed(&mut self, input: Input) {
         self.keyed = true;
-        self.queue.push_back(Typed {
+        self.win.queue.push_back(Typed {
             input,
             modifiers: self.modifiers,
         });
@@ -1135,8 +1505,8 @@ impl App {
 
     /// What was typed, up to a key the app has to answer for.
     fn take_typed(&mut self) {
-        while self.heard.is_none() {
-            let Some(Typed { input, modifiers }) = self.queue.pop_front() else {
+        while self.win.heard.is_none() {
+            let Some(Typed { input, modifiers }) = self.win.queue.pop_front() else {
                 return;
             };
             match input {
@@ -1148,6 +1518,9 @@ impl App {
 
     /// A key: a shortcut's, or first the app's, then what it does.
     fn hear(&mut self, event: KeyEvent, modifiers: ModifiersState) {
+        if self.bar_takes(&event, modifiers) {
+            return;
+        }
         let pressed = event.state == ElementState::Pressed;
         let focus = self.scene.focus;
         let field = focus.and_then(|tag| self.scene.field(tag));
@@ -1155,8 +1528,17 @@ impl App {
             .as_ref()
             .map_or((false, false), |f| (true, f.multiline));
         let value = field.map(|field| field.value());
-        if self.menu.is_none() {
+        if self.win.menu.is_none() {
             if pressed && keyboard::take(&event, modifiers, in_field) {
+                return;
+            }
+            let bar = self.bar.as_ref().filter(|_| pressed);
+            if let Some(act) = bar.and_then(|bar| bar.typed(&event, modifiers, in_field)) {
+                // Held down, it is asked for once.
+                if !event.repeat {
+                    self.act(act, None);
+                    self.changed();
+                }
                 return;
             }
             // Enter held down sends a form, or presses a button, once.
@@ -1175,7 +1557,7 @@ impl App {
                 let to = focus.or_else(|| self.scene.page()).unwrap_or(0);
                 Self::tell(to, kind, data);
                 if waits {
-                    self.heard = Some(Heard {
+                    self.win.heard = Some(Heard {
                         id,
                         event,
                         modifiers,
@@ -1189,7 +1571,7 @@ impl App {
     }
 
     fn answered(&mut self, id: i32, prevented: bool) {
-        let Some(heard) = self.heard.take_if(|heard| heard.id == id) else {
+        let Some(heard) = self.win.heard.take_if(|heard| heard.id == id) else {
             return;
         };
         // Not in what the app, or the mouse, gave the keyboard to since.
@@ -1207,13 +1589,23 @@ impl App {
         };
         if since.elapsed() > FOCUS_WAIT {
             self.wanted = None;
-        } else if let Some(tag) = self.scene.focusable_named(id, *inside) {
-            self.wanted = None;
-            self.focus(Some(tag), self.keyed);
-            self.scene.reveal(tag);
-            self.untold = true;
-            self.redraw();
+            return;
         }
+        let (id, inside, here) = (id.clone(), *inside, self.win.id);
+        let ids: Vec<i32> = self.others.iter().map(|win| win.id).collect();
+        // This window first.
+        for window in std::iter::once(here).chain(ids) {
+            self.enter(window);
+            if let Some(tag) = self.scene.focusable_named(&id, inside) {
+                self.wanted = None;
+                self.focus(Some(tag), self.keyed);
+                self.scene.reveal(tag);
+                self.win.untold = true;
+                self.redraw();
+                break;
+            }
+        }
+        self.enter(here);
     }
 
     /// Give the app the files pasted in a field.
@@ -1239,13 +1631,13 @@ impl App {
     fn key(&mut self, event: &KeyEvent, modifiers: ModifiersState) {
         let space = event.logical_key == Key::Named(NamedKey::Space);
         if event.state != ElementState::Pressed {
-            if let Some(held) = self.held.filter(|_| space) {
+            if let Some(held) = self.win.held.filter(|_| space) {
                 self.let_go();
                 self.press(held);
             }
             return;
         }
-        if self.menu.is_some() {
+        if self.win.menu.is_some() {
             return self.menu_takes(&event.logical_key);
         }
         let shift_f10 = event.logical_key == Key::Named(NamedKey::F10) && modifiers.shift_key();
@@ -1320,7 +1712,7 @@ impl App {
             (NamedKey::Space, Some(tag)) => {
                 if !repeat {
                     self.scene.ring = true;
-                    self.held = Some(tag);
+                    self.win.held = Some(tag);
                     self.set_pressed(tag, true);
                     self.redraw();
                 }
@@ -1355,28 +1747,31 @@ impl App {
             field.select_all();
         }
         self.scene.reveal(tag);
-        self.untold = true;
+        self.win.untold = true;
         self.redraw();
     }
 
     /// What a screen reader's user asks for.
     fn asked(&mut self, request: ActionRequest) {
-        if let Some(menu) = &mut self.menu {
+        if let Some(menu) = &mut self.win.menu {
             if let Some(index) = access::menu_item_of(request.target_node, menu) {
-                if menu.items[index].enabled {
-                    menu.chosen = Some(index);
-                    if request.action == Action::Click {
-                        self.close_menu(true);
-                    }
+                if menu.choose_of_all(index) && request.action == Action::Click && !menu.enter() {
+                    self.close_menu(true);
                 }
-                self.untold = true;
+                self.win.untold = true;
                 return self.redraw();
             }
+        }
+        if let Some(at) = access::title_of(request.target_node) {
+            if request.action == Action::Click {
+                self.open_title(at);
+            }
+            return;
         }
         let Some((tag, line)) = access::view_of(request.target_node) else {
             return;
         };
-        self.untold = true;
+        self.win.untold = true;
         match (request.action, request.data) {
             (Action::ScrollIntoView, _) => self.scene.reveal(tag),
             (Action::ScrollDown, _) => self.scene.glide_by(tag, PAGE, 0.0),
@@ -1424,7 +1819,7 @@ impl App {
 
     fn compose(&mut self, event: Ime) {
         // The menu has the keyboard.
-        if self.menu.is_some() {
+        if self.win.menu.is_some() {
             return;
         }
         let Some(field) = self.scene.focus.and_then(|tag| self.scene.field(tag)) else {
@@ -1444,7 +1839,7 @@ impl App {
 
     /// The field under the mouse.
     fn field_under(&mut self) -> Option<i32> {
-        let (x, y) = self.cursor;
+        let (x, y) = self.win.cursor;
         let tag = *self.scene.path_at(x, y).last()?;
         self.scene.field(tag)?.editable.then_some(tag)
     }
@@ -1454,11 +1849,11 @@ impl App {
         self.keyed = false;
         self.wanted = None;
         let field = self.field_under();
-        let (x, y) = self.cursor;
+        let (x, y) = self.win.cursor;
         self.focus(field.or_else(|| self.scene.focusable_at(x, y)), false);
-        self.selecting = field;
+        self.win.selecting = field;
         let (within, apart) = DOUBLE_CLICK;
-        let clicks = match self.clicked {
+        let clicks = match self.win.clicked {
             Some((when, at, clicks))
                 if when.elapsed() < within && (at.0 - x).hypot(at.1 - y) < apart =>
             {
@@ -1466,7 +1861,7 @@ impl App {
             }
             _ => 1,
         };
-        self.clicked = Some((Instant::now(), (x, y), clicks));
+        self.win.clicked = Some((Instant::now(), (x, y), clicks));
         let Some((tag, at)) = field.and_then(|tag| Some((tag, self.scene.within(tag, x, y)?)))
         else {
             self.start_sweep(clicks);
@@ -1481,7 +1876,7 @@ impl App {
     }
 
     fn drag(&mut self, tag: i32) {
-        let (x, y) = self.cursor;
+        let (x, y) = self.win.cursor;
         if let Some((x, y)) = self.scene.within(tag, x, y) {
             if let Some(field) = self.scene.field(tag) {
                 field.drag(x, y);
@@ -1499,13 +1894,21 @@ impl App {
             self.focus(None, false);
         }
         // Its field went, or was disabled.
-        let of_field = self.menu.as_ref().is_some_and(|menu| menu.tag.is_some());
+        let of_field = self
+            .win
+            .menu
+            .as_ref()
+            .is_some_and(|menu| menu.tag.is_some());
         if of_field && editable != Some(true) {
-            self.menu = None;
+            self.drop_menu();
         }
         let blinks = self.blink.elapsed().as_millis() / BLINK.as_millis();
-        self.scene.caret = self.active && blinks.is_multiple_of(2);
-        event_loop.set_control_flow(if editable == Some(true) && self.active {
+        self.scene.caret = self.win.active && blinks.is_multiple_of(2);
+        // The window with the keyboard says when to wake.
+        if !self.win.active && self.others.iter().any(|win| win.active) {
+            return;
+        }
+        event_loop.set_control_flow(if editable == Some(true) && self.win.active {
             ControlFlow::WaitUntil(self.blink + BLINK * (blinks as u32 + 1))
         } else {
             ControlFlow::Wait
@@ -1524,18 +1927,23 @@ impl App {
                 }
             }
         }
-        let Some(gpu) = &self.gpu else { return };
-        if self.ime != area.is_some() {
-            self.ime = area.is_some();
-            gpu.window.set_ime_allowed(self.ime);
+        let top = self.top();
+        let Some(screen) = &self.win.screen else {
+            return;
+        };
+        if self.win.ime != area.is_some() {
+            self.win.ime = area.is_some();
+            screen.window.set_ime_allowed(self.win.ime);
         }
-        if let Some(area) = area.filter(|area| *area != self.ime_area) {
-            self.ime_area = area;
+        if let Some(area) = area.filter(|area| *area != self.win.ime_area) {
+            self.win.ime_area = area;
             let [x, mut y, w, h] = area;
+            y += top;
             if below_the_point(event_loop) {
                 y += h;
             }
-            gpu.window
+            screen
+                .window
                 .set_ime_cursor_area(LogicalPosition::new(x, y), LogicalSize::new(w, h));
         }
     }
@@ -1548,36 +1956,97 @@ impl App {
         for post in posts {
             match post {
                 Post::Ops(ops) => {
-                    self.untold = true;
-                    if self.scene.apply(&ops).is_err() {
+                    self.win.untold = true;
+                    let mut kept = Vec::new();
+                    for other in &mut self.others {
+                        other.untold = true;
+                        kept.push(&mut other.sight);
+                    }
+                    if self.scene.apply_for(&ops, &mut kept).is_err() {
                         self.fail(event_loop, "unreadable mount operations".to_owned());
                         return false;
                     }
-                    if let Some(tag) = self.scene.back.take() {
-                        self.focus(Some(tag), self.keyed);
-                    }
+                    self.in_each(|app| {
+                        if let Some(tag) = app.scene.back.take() {
+                            app.focus(Some(tag), app.keyed);
+                        }
+                    });
                 }
                 Post::Scroll { tag, by, to_end } => self.scene.scroll_by(tag, by, to_end),
                 Post::ScrollTo { tag, y, smooth } => self.scene.scroll_to(tag, y, smooth),
                 Post::Image { key, image } => self.scene.images.loaded(&key, image),
-                Post::Listened => self.untold = true,
-                Post::Asked(request) => self.asked(request),
+                Post::Listened => self.in_each(|app| app.win.untold = true),
+                Post::Asked(window, request) => {
+                    let here = self.win.id;
+                    if self.enter(window) {
+                        self.asked(request);
+                    }
+                    self.enter(here);
+                }
                 Post::Cursor(shape) => {
                     self.shape = shape;
+                    let here = self.win.id;
+                    self.enter(self.mouse);
                     self.shape_cursor();
+                    self.enter(here);
                 }
-                Post::KeyAnswer { id, prevented } => self.answered(id, prevented),
+                Post::KeyAnswer { id, prevented } => {
+                    self.in_each(|app| app.answered(id, prevented));
+                }
                 Post::Focus {
                     id: Some(id),
                     inside,
                 } => self.wanted = Some((id, inside, Instant::now())),
                 Post::Focus { id: None, .. } => {
                     self.wanted = None;
+                    let here = self.win.id;
+                    self.enter(self.keyboard);
                     self.focus(None, false);
+                    self.enter(here);
                 }
                 Post::Dialog(dialog) => {
-                    let window = self.gpu.as_ref().map(|gpu| &*gpu.window);
+                    let here = self.win.id;
+                    self.enter(self.keyboard);
+                    let window = self.win.screen.as_ref().map(|screen| &*screen.window);
                     dialog.show(window, &self.options.title);
+                    self.enter(here);
+                }
+                Post::Open(asked) => self.open_other(event_loop, asked),
+                Post::Close(id) => {
+                    let mut all = self.others.iter().chain([&self.win]);
+                    let win = all.find(|win| win.id == id && id != 0);
+                    if let Some(screen) = win.and_then(|win| win.screen.as_ref()) {
+                        screen.window.set_visible(false);
+                        self.closing.push(id);
+                    }
+                }
+                Post::Raise(id) => {
+                    let mut all = self.others.iter().chain([&self.win]);
+                    let win = all.find(|win| win.id == id);
+                    if let Some(screen) = win.and_then(|win| win.screen.as_ref()) {
+                        screen.window.set_minimized(false);
+                        screen.window.focus_window();
+                    }
+                }
+                Post::Title(id, title) => {
+                    let here = self.win.id;
+                    if self.enter(id) {
+                        if let Some(screen) = &self.win.screen {
+                            screen.window.set_title(&title);
+                        }
+                        self.win.title = title;
+                        self.win.untold = true;
+                    }
+                    self.enter(here);
+                }
+                Post::MenuBar(said) => self.set_bar(&said),
+                #[cfg(target_os = "macos")]
+                Post::Chosen(act) => {
+                    let here = self.win.id;
+                    self.enter(self.keyboard);
+                    self.act(act, None);
+                    self.changed();
+                    self.enter(here);
                 }
                 Post::Clipboard { write, settle } => settle(self.clipboard.answer(write)),
                 Post::Quit(code) => {
@@ -1609,7 +2078,7 @@ impl App {
         let offsets = self.scene.offsets();
         for (tag, y) in &offsets {
             if !self.offsets.contains(&(*tag, *y)) {
-                self.untold = true;
+                self.win.untold = true;
                 dispatch(Event {
                     tag: *tag,
                     kind: "topScroll".to_owned(),
@@ -1635,20 +2104,32 @@ impl App {
             self.scene.animate(tag, prop, value);
         }
 
-        self.untold |= self.scene.play(self.started.elapsed().as_secs_f64());
+        self.win.untold |= self.scene.play(self.started.elapsed().as_secs_f64());
 
-        let scale = self.scale();
-        let Some(gpu) = &mut self.gpu else { return };
-        let config = &gpu.surface.config;
+        let (scale, top) = (self.scale(), self.top());
+        let (Some(gpu), Some(screen)) = (&mut self.gpu, &mut self.win.screen) else {
+            return;
+        };
+        let config = &screen.surface.config;
         let (width, height) = (f64::from(config.width), f64::from(config.height));
-        paint::paint(&mut self.scene, &mut self.canvas, scale, width, height);
-        if let Some(menu) = &self.menu {
-            paint::paint_menu(menu, &mut self.canvas, scale);
+        let from = paint::from_top(scale, top);
+        paint::paint(&mut self.scene, &mut self.canvas, from, width, height);
+        if let Some(bar) = self.bar.as_ref().filter(|_| top > 0.0) {
+            paint::paint_bar(bar, &mut self.canvas, from, width / scale);
         }
-        let waited = match gpu.present(&self.canvas) {
+        for menu in self.win.menu.iter().flat_map(Menu::open_ones) {
+            paint::paint_menu(menu, &mut self.canvas, from);
+        }
+        let waited = match gpu.present(screen, &self.canvas) {
             Ok(waited) => waited,
             Err(failure) => return self.fail(event_loop, failure),
         };
+        // Another window's last frame may be the one that lacked room.
+        if self.gpu.as_mut().is_some_and(|gpu| gpu.room.lacked()) {
+            for other in &self.others {
+                other.redraw();
+            }
+        }
         if self.report.first_frame.is_none() && self.scene.root.is_some() && waited.is_some() {
             self.report.first_frame = Some(Instant::now());
         }
@@ -1660,7 +2141,7 @@ impl App {
         let moving = gliding
             || animating
             || self.scene.plays()
-            || self.mouse_down
+            || self.win.mouse_down
             || self.options.bench_frames > 0;
         self.last_frame = moving.then_some(began);
         let again = match &mut self.gpu {
@@ -1681,16 +2162,20 @@ impl App {
 
     /// After a frame: what changed, to the screen reader if there is one.
     fn tell_reader(&mut self, moving: bool) {
-        if !self.untold || (moving && self.told.elapsed() < ACCESS_EVERY) {
+        if !self.win.untold || (moving && self.win.told.elapsed() < ACCESS_EVERY) {
             return;
         }
-        self.untold = false;
-        self.told = Instant::now();
-        let (scale, title) = (self.scale(), &self.options.title);
-        if let Some(gpu) = &mut self.gpu {
-            let (scene, menu) = (&mut self.scene, self.menu.as_ref());
-            gpu.access
-                .update_if_active(|| access::tree(scene, menu, title, scale));
+        self.win.untold = false;
+        self.win.told = Instant::now();
+        let (scale, top) = (self.scale(), self.top());
+        let bar = self.bar.as_ref().filter(|_| top > 0.0);
+        let title = &self.win.title;
+        if let Some(screen) = &mut self.win.screen {
+            let (scene, menu) = (&mut self.scene, self.win.menu.as_ref());
+            let place = paint::from_top(scale, top);
+            screen
+                .access
+                .update_if_active(|| access::tree(scene, menu, bar, title, place));
         }
     }
 
@@ -1701,7 +2186,7 @@ impl App {
             .report
             .first_frame
             .is_some_and(|at| at.elapsed().as_secs() >= 1);
-        if self.options.bench_frames == 0 || !ready {
+        if self.options.bench_frames == 0 || !ready || self.win.id != 0 {
             return false;
         }
         let left = self.bench_left.unwrap_or(self.options.bench_frames);
@@ -1730,10 +2215,16 @@ impl ApplicationHandler<()> for App {
         if self.gpu.is_some() {
             return;
         }
-        match Gpu::open(event_loop, &self.options) {
-            Ok((gpu, adapter)) => {
-                let size = gpu.window.inner_size();
-                self.gpu = Some(gpu);
+        let look = Look {
+            id: 0,
+            title: &self.options.title,
+            size: (self.options.width, self.options.height),
+            resizable: true,
+        };
+        match open(event_loop, &mut self.gpu, &look, self.options.uncapped) {
+            Ok((screen, adapter)) => {
+                let size = screen.window.inner_size();
+                self.win.screen = Some(screen);
                 self.report.adapter = adapter;
                 // The window manager had the last word on the size.
                 self.resized(size);
@@ -1745,42 +2236,61 @@ impl ApplicationHandler<()> for App {
     fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
         // The caret blinks.
         if let StartCause::ResumeTimeReached { .. } = cause {
-            self.redraw();
+            let mut others = self.others.iter();
+            others.find(|win| win.active).unwrap_or(&self.win).redraw();
         }
     }
 
     fn user_event(&mut self, _: &ActiveEventLoop, (): ()) {
-        self.redraw();
+        self.redraw_all();
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        self.attend_drag(event_loop);
+        self.close_others();
+        self.in_each(|app| app.attend_drag(event_loop));
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
-        if let Some(gpu) = &mut self.gpu {
-            gpu.access.process_event(&gpu.window, &event);
+    fn window_event(&mut self, event_loop: &ActiveEventLoop, id: WindowId, event: WindowEvent) {
+        let is = |win: &Win| win.screen.as_ref().is_some_and(|s| s.window.id() == id);
+        if !is(&self.win) {
+            let Some(index) = self.others.iter().position(is) else {
+                return;
+            };
+            self.enter_other(index);
+        }
+        if let Some(screen) = &mut self.win.screen {
+            screen.access.process_event(&screen.window, &event);
         }
         match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::CloseRequested => self.asked_to_close(event_loop),
             WindowEvent::RedrawRequested => self.frame(event_loop),
             WindowEvent::Resized(size) => self.resized(size),
             WindowEvent::ScaleFactorChanged { .. } => {
-                if let Some(size) = self.gpu.as_ref().map(|g| g.window.inner_size()) {
+                if let Some(size) = self.win.screen.as_ref().map(|s| s.window.inner_size()) {
                     self.resized(size);
                 }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let at = position.to_logical::<f32>(self.scale());
-                self.cursor = (at.x, at.y);
-                if let Some(tag) = self.selecting {
+                self.win.cursor = (at.x, at.y - self.top());
+                self.mouse = self.win.id;
+                if let Some(tag) = self.win.selecting {
                     return self.drag(tag);
                 }
-                if let Some(menu) = &mut self.menu {
-                    let before = menu.chosen;
-                    menu.point(at.x, at.y);
-                    if menu.chosen != before {
-                        self.untold = true;
+                let title = self.title_under();
+                if let Some(bar) = self.bar.as_mut().filter(|bar| bar.over != title) {
+                    bar.over = title;
+                    self.redraw();
+                }
+                if let (Some(to), Some(open)) = (title, self.on_bar()) {
+                    if to != open {
+                        self.open_title(to);
+                    }
+                }
+                let (x, y) = self.win.cursor;
+                if let Some(menu) = &mut self.win.menu {
+                    if menu.point(x, y) {
+                        self.win.untold = true;
                         self.redraw();
                     }
                     return;
@@ -1790,12 +2300,17 @@ impl ApplicationHandler<()> for App {
                 }
                 self.shape_cursor();
                 self.tell_states(true);
-                if self.mouse_down {
+                if self.win.mouse_down {
                     self.touch(gesture::MOVE);
                 }
             }
             WindowEvent::CursorLeft { .. } => {
-                self.cursor = (-1.0, -1.0);
+                self.win.cursor = AWAY;
+                if let Some(bar) = &mut self.bar {
+                    if bar.over.take().is_some() {
+                        self.win.redraw();
+                    }
+                }
                 self.tell_states(true);
             }
             WindowEvent::MouseInput {
@@ -1804,7 +2319,9 @@ impl ApplicationHandler<()> for App {
                 ..
             } => {
                 // Not in the middle of what the left one does.
-                if self.selecting.is_none() && self.sweep.is_none() && !self.mouse_down {
+                let above = self.win.cursor.1 < 0.0;
+                let busy = self.win.selecting.is_some() || self.win.sweep.is_some();
+                if !busy && !above && !self.win.mouse_down {
                     self.tell_down();
                     self.right_click();
                 }
@@ -1815,15 +2332,33 @@ impl ApplicationHandler<()> for App {
                 ..
             } => {
                 let down = state == ElementState::Pressed;
-                if let Some(menu) = &self.menu {
-                    let on_menu = menu.holds(self.cursor.0, self.cursor.1);
-                    if !on_menu || (!down && menu.chosen.is_some()) {
-                        self.close_menu(on_menu);
+                self.alt = false;
+                if let Some(menu) = &self.win.menu {
+                    let on_menu = menu.holds(self.win.cursor.0, self.win.cursor.1);
+                    let on_title = self.title_under();
+                    match menu.act() {
+                        // It opened when the mouse came on it.
+                        Some(Act::More) if on_menu => {}
+                        act if on_menu => {
+                            if !down && act.is_some() {
+                                self.close_menu(true);
+                            }
+                        }
+                        // The press that opened it ends there.
+                        _ if !down && on_title.is_some() => {}
+                        _ => self.close_menu(false),
                     }
                     return;
                 }
-                let (x, y) = self.cursor;
-                self.down = (down && !self.scene.disabled_at(x, y))
+                if self.win.cursor.1 < 0.0 && down {
+                    if let Some(title) = self.title_under() {
+                        self.tell_down();
+                        self.open_title(title);
+                    }
+                    return;
+                }
+                let (x, y) = self.win.cursor;
+                self.win.down = (down && !self.scene.disabled_at(x, y))
                     .then(|| self.scene.path_at(x, y).last().copied())
                     .flatten();
                 self.redraw();
@@ -1833,7 +2368,7 @@ impl ApplicationHandler<()> for App {
                 let on_field = if down {
                     self.click()
                 } else {
-                    let field = self.selecting.take();
+                    let field = self.win.selecting.take();
                     // As a browser: only a press that ends where it began.
                     if let Some(tag) = field.filter(|tag| self.field_under() == Some(*tag)) {
                         self.press(tag);
@@ -1843,29 +2378,38 @@ impl ApplicationHandler<()> for App {
                 if on_field {
                     return;
                 }
-                if !down && self.sweep.take().is_some_and(|sweep| sweep.begun) {
+                if !down && self.win.sweep.take().is_some_and(|sweep| sweep.begun) {
                     self.shape_cursor();
                     self.tell_states(true);
                 }
-                self.mouse_down = down;
-                self.touch(if self.mouse_down {
+                self.win.mouse_down = down;
+                self.touch(if self.win.mouse_down {
                     gesture::DOWN
                 } else {
                     gesture::UP
                 });
             }
             WindowEvent::Focused(active) => {
-                self.active = active;
+                self.win.active = active;
+                self.alt = false;
+                if active {
+                    self.keyboard = self.win.id;
+                    if let Some(root) = self.scene.root {
+                        // What the app opens from now on opens there.
+                        Self::tell(root, "topWindow", String::new());
+                    }
+                    self.tell_states(false);
+                }
                 self.blink = Instant::now();
                 self.redraw();
                 if !active {
-                    self.menu = None;
-                    self.down = None;
-                    self.untold = true;
+                    self.drop_menu();
+                    self.win.down = None;
+                    self.win.untold = true;
                     self.let_go();
-                    self.selecting = None;
-                    self.sweep = None;
-                    if std::mem::take(&mut self.mouse_down) {
+                    self.win.selecting = None;
+                    self.win.sweep = None;
+                    if std::mem::take(&mut self.win.mouse_down) {
                         self.touch(gesture::CANCEL);
                     }
                 }
@@ -1886,16 +2430,16 @@ impl ApplicationHandler<()> for App {
                 }
             }
             WindowEvent::HoveredFile(_) => {
-                self.dragging.get_or_insert(0);
+                self.win.dragging.get_or_insert(0);
             }
             WindowEvent::HoveredFileCancelled => {
-                if self.dragging.take().is_some() {
+                if self.win.dragging.take().is_some() {
                     Self::tell(0, "topDrag", String::new());
                     self.redraw();
                 }
             }
             // One event a file: told together, before the loop waits.
-            WindowEvent::DroppedFile(path) => self.dropped.push(path),
+            WindowEvent::DroppedFile(path) => self.win.dropped.push(path),
             // macOS: two fingers apart, told as browsers do, a wheel with Ctrl.
             WindowEvent::PinchGesture { delta, .. } => {
                 let dy = -(1.0 + delta).max(0.1).log2() * 50.0;
@@ -1916,7 +2460,7 @@ impl ApplicationHandler<()> for App {
                 if smooth && self.modifiers.shift_key() && dx == 0.0 {
                     (dx, dy) = (dy, 0.0);
                 }
-                let (x, y) = self.cursor;
+                let (x, y) = self.win.cursor;
                 // No view scrolls sideways, and with Ctrl the wheel zooms: the
                 // app is told, as of what scrolls nothing.
                 let zooms = self.modifiers.control_key() || self.modifiers.super_key();

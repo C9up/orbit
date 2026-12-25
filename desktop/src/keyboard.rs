@@ -45,8 +45,8 @@ impl Module for Keyboard {
     }
 }
 
-#[derive(Debug, PartialEq)]
-struct Shortcut {
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shortcut {
     written: String,
     key: Key,
     modifiers: ModifiersState,
@@ -98,7 +98,7 @@ fn engraved(code: PhysicalKey) -> Option<char> {
 
 impl Shortcut {
     /// `Mod+Shift+S`. `Mod` is Command on a Mac and Ctrl elsewhere.
-    fn read(written: &str) -> Result<Shortcut, String> {
+    pub fn read(written: &str) -> Result<Shortcut, String> {
         let unknown = || format!("“{written}” is no shortcut: write it as Mod+Shift+S or F5");
         // The last `+` of `Mod++` is the key.
         let (held, key) = if written == "+" || written.ends_with("++") {
@@ -133,6 +133,35 @@ impl Shortcut {
             key,
             modifiers,
         })
+    }
+
+    /// As a menu writes it.
+    pub fn shown(&self) -> String {
+        let mut keys = Vec::new();
+        for (held, name) in [
+            (ModifiersState::CONTROL, "Ctrl"),
+            (ModifiersState::ALT, "Alt"),
+            (ModifiersState::SHIFT, "Shift"),
+            (ModifiersState::SUPER, "Super"),
+        ] {
+            if self.modifiers.contains(held) {
+                keys.push(name.to_owned());
+            }
+        }
+        keys.push(match &self.key {
+            Key::Character(typed) => typed.to_uppercase(),
+            Key::Named(NamedKey::ArrowUp) => "↑".to_owned(),
+            Key::Named(NamedKey::ArrowDown) => "↓".to_owned(),
+            Key::Named(NamedKey::ArrowLeft) => "←".to_owned(),
+            Key::Named(NamedKey::ArrowRight) => "→".to_owned(),
+            Key::Named(named) => format!("{named:?}"),
+            _ => String::new(),
+        });
+        keys.join("+")
+    }
+
+    pub fn typed(&self, event: &KeyEvent, modifiers: ModifiersState, in_field: bool) -> bool {
+        self.is(&event.logical_key, event.physical_key, modifiers, in_field)
     }
 
     fn is(&self, key: &Key, code: PhysicalKey, modifiers: ModifiersState, in_field: bool) -> bool {
@@ -178,7 +207,7 @@ pub fn take(event: &KeyEvent, modifiers: ModifiersState, in_field: bool) -> bool
     let shortcuts = SHORTCUTS.lock().unwrap_or_else(PoisonError::into_inner);
     let taken = shortcuts
         .iter()
-        .find(|shortcut| shortcut.is(&event.logical_key, event.physical_key, modifiers, in_field));
+        .find(|shortcut| shortcut.typed(event, modifiers, in_field));
     let Some(taken) = taken else { return false };
     // Held down, it is asked for once.
     if let Some(emit) = EMIT.get().filter(|_| !event.repeat) {

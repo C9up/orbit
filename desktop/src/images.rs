@@ -170,6 +170,8 @@ pub struct Key {
 
 /// What a view on screen shows.
 struct Shown {
+    /// The window it shows in.
+    window: i32,
     props: Props,
     image: Option<Arc<Decoded>>,
     /// The size `image` was asked for, or the one that failed.
@@ -185,6 +187,8 @@ pub struct Images {
     cache: HashMap<Key, (Arc<Decoded>, u64)>,
     /// The views that wait for each load under way.
     loading: HashMap<Key, Vec<i32>>,
+    /// The window being painted.
+    pub window: i32,
     frame: u64,
     jobs: Option<Sender<Key>>,
 }
@@ -193,8 +197,9 @@ impl Images {
     /// The image of a view that draws now, `size` device px. Loads it, or
     /// loads it larger, when it has to: `loaded` comes later.
     pub fn show(&mut self, tag: i32, props: &Props, size: (u32, u32)) -> Option<Arc<Decoded>> {
-        let frame = self.frame;
+        let (frame, window) = (self.frame, self.window);
         let shown = self.shown.entry(tag).or_insert_with(|| Shown {
+            window,
             props: props.clone(),
             image: None,
             asked: (0, 0),
@@ -254,7 +259,9 @@ impl Images {
     pub fn frame_done(&mut self) {
         let frame = self.frame;
         // A load under way goes on, for the cache.
-        self.shown.retain(|_, shown| shown.frame == frame);
+        let window = self.window;
+        self.shown
+            .retain(|_, shown| shown.window != window || shown.frame == frame);
         self.frame += 1;
     }
 

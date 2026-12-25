@@ -196,6 +196,55 @@ unheard. The image is in a temporary folder that goes when the app closes.
 
 `navigator.clipboard` has `readText()` and `writeText()`.
 
+## Windows
+
+```ts
+import { mainWindow, openWindow } from "../js/window.js";
+
+const settings = openWindow(() => html`${Settings({})}`, {
+	title: "Settings",
+	width: 480,
+	height: 360,
+	onClose: () => saved(), // false keeps it open
+});
+settings.setTitle("Settings, changed");
+settings.focus();
+settings.close();
+mainWindow.setTitle("My app");
+```
+
+All windows run in the same JS and share its signals. `sm:`, `vw` and
+`windowSize()` are of the window they are in; an `overlay()`, and so nebula's
+dialogs and menus, opens in the one the user is in. An `id` is one among them
+all: `focus(id)` looks in every window. Closing the app's own window ends the app.
+They are drawn by one renderer, on one GPU.
+
+## The menu bar
+
+```ts
+import { menuBar } from "../js/menubar.js";
+
+menuBar(() => [
+	{ label: "File", items: [
+		{ label: "Save", shortcut: "Mod+S", run: save, disabled: !changed() },
+		{ label: "Recent", items: recent().map((name) => ({ label: name, run: () => open(name) })) },
+		"separator",
+		{ role: "close" },
+		{ role: "quit" },
+	] },
+	{ label: "Edit", items: [{ role: "undo" }, { role: "copy" }, { role: "paste" }] },
+	{ label: "View", items: [{ label: "Wrap", checked: wraps(), run: () => wraps(!wraps()) }] },
+]);
+```
+
+It is shown again when a signal it reads changes. A `role` (`undo`, `redo`,
+`cut`, `copy`, `paste`, `selectAll`, `close`, `minimize`, `quit`) needs nothing
+else: the window does it, in the user's language, and greys what cannot be done.
+The shortcuts work in every window. On Linux and Windows the bar is above the
+app's own window, dark when `colorScheme()` is; Alt, F10 or Alt and a title's
+first letter open it, and it opens while JS is busy. On a Mac it is the
+system's, which has never been run. `pnpm demo:windows` shows both.
+
 ## Selecting text
 
 The mouse selects the app's texts as in a browser: drag, double-click for a
@@ -408,7 +457,9 @@ one on screen and is drawn again with more.
   dragged past the edge, the middle click's paste on Linux. `inputmode` and
   `autocomplete` do nothing.
 - Animated images (the first frame shows), AVIF, SVG files. Backdrop blur.
-- Dragging the scrollbar, several windows, menu bars.
+- Dragging the scrollbar.
+- Windows without the system's frame, always on top, or with a size they cannot
+  go under; a menu bar in another window than the app's own.
 - Outside the fields: extending the selection with the keyboard, the middle
   click's paste on Linux, and Ctrl+A over a lazy list's rows not built yet. A
   screen reader is not told what is selected.

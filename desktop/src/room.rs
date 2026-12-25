@@ -62,6 +62,8 @@ pub struct Room {
     changed: bool,
     /// Frames the GPU has not answered for, with the room they had.
     pending: VecDeque<(Usage, Counts)>,
+    /// A frame lacked it since `lacked` was last asked.
+    lacked: bool,
 }
 
 impl Room {
@@ -80,6 +82,7 @@ impl Room {
             frames: 0,
             changed: false,
             pending: VecDeque::new(),
+            lacked: false,
         }
     }
 
@@ -102,6 +105,12 @@ impl Room {
         std::mem::take(&mut self.changed)
     }
 
+    /// Whether a frame has to be drawn again since the last call: with several
+    /// windows, it may not be that of the one that asks.
+    pub fn lacked(&mut self) -> bool {
+        std::mem::take(&mut self.lacked)
+    }
+
     pub fn sent(&mut self, usage: Option<Usage>) {
         self.pending.extend(usage.map(|usage| (usage, self.now)));
     }
@@ -119,6 +128,7 @@ impl Room {
             if let Some(used) = usage.read() {
                 let before = self.now;
                 last = Some(self.learn(&counts(&used), used.failed != 0, &had));
+                self.lacked |= last == Some(Outcome::Again);
                 self.changed |= self.now != before;
             }
         }

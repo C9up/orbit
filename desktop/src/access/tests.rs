@@ -1,5 +1,6 @@
 use accesskit_consumer::Tree;
 use orbit_host::Host;
+use serde_json::json;
 
 use super::*;
 
@@ -13,7 +14,7 @@ fn scene(ops: &str) -> Scene {
 
 /// The tree as a platform's adapter reads it, which panics on a broken one.
 fn told(scene: &mut Scene) -> (Tree, TreeUpdate) {
-    let update = tree(scene, None, "app", 2.0);
+    let update = tree(scene, None, None, "app", crate::paint::from_top(2.0, 0.0));
     (Tree::new(update.clone(), true), update)
 }
 
@@ -145,7 +146,13 @@ fn an_open_menu_has_the_keyboard() {
     let field = scene.field(40).unwrap();
     let mut menu = Menu::open(40, field, (10.0, 20.0), 0.0, (400.0, 800.0), "en");
     let told = |scene: &mut Scene, menu: &Menu| {
-        let update = tree(scene, Some(menu), "app", 2.0);
+        let update = tree(
+            scene,
+            Some(menu),
+            None,
+            "app",
+            crate::paint::from_top(2.0, 0.0),
+        );
         Tree::new(update.clone(), true);
         update
     };
@@ -202,4 +209,33 @@ fn a_link_is_told_in_its_sentence() {
     let link = node(&update, 7);
     assert_eq!((link.role(), link.label()), (Role::Link, Some("this")));
     assert!(link.supports_action(Action::Click));
+}
+
+#[test]
+fn tells_of_the_menu_bar_and_of_the_menu_an_item_opens() {
+    let said = json!({ "menus": [
+        { "label": "File", "items": [
+            { "label": "Wrap", "id": 1, "checked": true },
+            { "label": "Recent", "items": [{ "label": "a.txt", "id": 2 }] },
+        ] },
+    ] });
+    let mut bar = Bar::read(&said, "en").unwrap().unwrap();
+    bar.open = Some(0);
+    let mut menu = bar.menu(0, &|_| true, (400.0, 600.0));
+    menu.end(true);
+    menu.enter();
+    let place = crate::paint::from_top(1.0, 30.0);
+    let update = tree(&mut Scene::default(), Some(&menu), Some(&bar), "app", place);
+    let node = |id: NodeId| &update.nodes.iter().find(|(at, _)| *at == id).unwrap().1;
+    assert_eq!(node(WINDOW).children(), [BAR, MENU]);
+    let title = node(BAR).children()[0];
+    assert_eq!(node(title).label(), Some("File"));
+    assert_eq!((title_of(title), view_of(title).is_some()), (Some(0), true));
+    let items = node(MENU).children();
+    assert_eq!(node(items[0]).toggled(), Some(Toggled::True));
+    let inner = node(items[1]).children()[0];
+    let last = node(inner).children()[0];
+    assert_eq!(node(last).label(), Some("a.txt"));
+    assert_eq!(update.focus, last);
+    assert_eq!(menu_item_of(last, &menu), Some(2));
 }

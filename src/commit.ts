@@ -15,8 +15,8 @@ import {
 	type State,
 	setDirtyListener,
 } from "./node.js";
+import { enterWindowOf, pageOf, viewportSize } from "./page.js";
 import { type ErrorListener, report } from "./report.js";
-import { viewportSize } from "./styles.js";
 
 /**
  * Committing the JS tree to the Rust host: one JSON batch per commit over JSI
@@ -589,6 +589,8 @@ export function mountTree(tree: NativeNode, options: MountOptions): Root {
 			attend("scroll", view);
 			return;
 		}
+		if (type !== "topViewport") enterWindowOf(byTag.get(tag) ?? null);
+		if (type === "topWindow") return;
 		if (type === "topDown") {
 			attend("down", byTag.get(tag) ?? null);
 			return;
@@ -661,8 +663,9 @@ export function mountTree(tree: NativeNode, options: MountOptions): Root {
 		}
 		if (type === "topViewport") {
 			// The window resized (the keyboard came or went): lay out again.
-			host.setViewport(x, y);
-			viewportSize({ width: x, height: y });
+			const other = pageOf(byTag.get(tag) ?? null);
+			if (!other) host.setViewport(x, y);
+			(other?.size ?? viewportSize)({ width: x, height: y });
 			root.commitOrReport();
 			return;
 		}
