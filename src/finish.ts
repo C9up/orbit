@@ -4,9 +4,10 @@
  * itself, so that nothing waits for the JS thread. Only a host with
  * `semantics` (a desktop) is sent it; a phone draws boxes as before.
  */
-import { effect } from "@c9up/aurora/core";
+
 import { currentHost } from "./host.js";
 import type { NativeNode } from "./node.js";
+import { effect } from "./page.js";
 
 /** A cubic Bézier's two inner points. */
 type Ease = [number, number, number, number];

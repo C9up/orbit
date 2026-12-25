@@ -4,9 +4,11 @@
  * to the keyboard and to the system's screen reader. Other hosts are sent
  * nothing.
  */
-import { effect, untrack } from "@c9up/aurora/core";
+
+import { untrack } from "@c9up/aurora/core";
 import { currentHost } from "./host.js";
 import type { NativeNode } from "./node.js";
+import { effect } from "./page.js";
 
 /** Only what is said: an element nobody needs to know about has none. */
 export type Semantics = {
@@ -28,6 +30,8 @@ export type Semantics = {
 	menu?: true;
 	/** It floats above the app: an `overlay()`. */
 	layer?: true;
+	/** What another window than the app's own shows, by its number. */
+	window?: number;
 	modal?: true;
 	tabindex?: number;
 	/** A toolbar's, whose arrows are then up and down. */

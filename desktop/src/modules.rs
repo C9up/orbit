@@ -17,6 +17,7 @@ use crate::picker::Picker;
 use crate::secure_store::SecureStore;
 use crate::sqlite::Sqlite;
 use crate::web::Web;
+use crate::windows::Windows;
 
 /// Sends one of a module's events to JS. From any thread.
 pub type Emit = Box<dyn Fn(&str, Value) + Send + Sync>;
@@ -71,7 +72,7 @@ pub fn no_method() -> Failure {
 
 /// The modules by name, each made when the app first asks for it.
 type Entry = (&'static str, fn(Emit) -> Result<Box<dyn Module>, String>);
-const MODULES: [Entry; 10] = [
+const MODULES: [Entry; 11] = [
     ("AtlasDb", |_| Ok(Box::<Atlas>::default())),
     ("AtlasQuery", |_| Ok(Box::new(Compiler))),
     ("ChronosEngine", |_| Ok(Box::new(Chronos))),
@@ -82,6 +83,7 @@ const MODULES: [Entry; 10] = [
     ("OrbitPicker", |_| Ok(Box::new(Picker::new()?))),
     ("OrbitSecureStore", |_| Ok(Box::new(SecureStore::new()?))),
     ("OrbitSqlite", |_| Ok(Box::<Sqlite>::default())),
+    ("OrbitWindows", |emit| Ok(Box::new(Windows::new(emit)))),
 ];
 static MADE: [OnceLock<Result<Box<dyn Module>, String>>; MODULES.len()] =
     [const { OnceLock::new() }; MODULES.len()];

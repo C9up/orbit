@@ -11,7 +11,6 @@
 
 import {
 	batch,
-	effect,
 	isTemplateResult,
 	memo,
 	type Signal,
@@ -90,9 +89,20 @@ import {
 	type Box,
 	boxesOf,
 	type OverlayOptions,
-	setLayers,
 	setRowRevealer,
 } from "./overlay.js";
+import {
+	addPage,
+	currentPage,
+	effect,
+	inPage,
+	type Page,
+	removePage,
+	type Size,
+	setMainPage,
+	sizeAround,
+	viewportSize,
+} from "./page.js";
 import { report, setErrorListener } from "./report.js";
 import { bindSemantics, type Semantics } from "./semantics.js";
 import { Stack } from "./stack.js";
@@ -101,7 +111,6 @@ import {
 	colorScheme,
 	computeStyle,
 	type StyledElement,
-	viewportSize,
 } from "./styles.js";
 
 type Part = string | number; // number = index into the template's values
@@ -1031,7 +1040,7 @@ function lazyRegion(
 			});
 			// The viewport's top, in root coordinates of the unscrolled layout.
 			// A panel not given its height yet is as tall as all the rows.
-			const height = Math.min(port[3], viewportSize().height);
+			const height = Math.min(port[3], sizeAround(scroller).height);
 			const top = inner[1] + (port[3] > height ? aim : offset);
 			const first = tops.find(
 				([, rowTop], i) =>
@@ -1068,7 +1077,7 @@ function lazyRegion(
 			const top =
 				(built?.[1] ?? listTop + layout.spacers(all, at, at + 1).before) -
 				inner[1];
-			const seen = Math.min(port[3], viewportSize().height);
+			const seen = Math.min(port[3], sizeAround(scroller).height);
 			const bounded = port[3] === seen;
 			const from = bounded ? offset : aim;
 			const lowest = top + tall - seen;
@@ -1354,6 +1363,8 @@ interface Ctx {
 	labelled?: string;
 	/** The element built just before in the same parent (`peer-*`). */
 	siblings: { last: StyledElement | null };
+	/** The size of its window, when that is not the app's own. */
+	viewport?: () => Size;
 }
 
 /** An attribute's value for a style condition: null when absent. */
@@ -1410,6 +1421,7 @@ function styled(tag: string, attrs: Attrs, ctx: Ctx, root = false): Styled {
 		state: states ? (name) => states.read(name) : undefined,
 		parent: ctx.parent,
 		previous: ctx.siblings.last,
+		viewport: ctx.viewport,
 		held: () => held.read(),
 		place: () => placed.read(),
 		get vars() {
@@ -1523,6 +1535,7 @@ function childCtx(s: Styled, ctx: Ctx, own: Style = NO_STYLE): Ctx {
 		flexParent: untrack(s.computed).flex,
 		siblings: { last: null },
 		labelled: ctx.labelled,
+		viewport: ctx.viewport,
 	};
 }
 
@@ -2779,7 +2792,9 @@ function openList(to: ListOptions): OpenList {
 		offset = y;
 	});
 
-	const { width, height } = viewportSize();
+	const page = currentPage();
+	const size = page?.size ?? viewportSize;
+	const { width, height } = size();
 	const below = height - box.y - box.height;
 	const wants = () => listed().length * rowHeight + 2 * LIST_EDGE;
 	const under = below >= Math.min(wants(), box.y) + 2 * LIST_GAP;
@@ -2838,7 +2853,7 @@ function openList(to: ListOptions): OpenList {
 	// Elsewhere once the window is resized.
 	let first = true;
 	effect(() => {
-		viewportSize();
+		size();
 		if (!first) untrack(to.close);
 		first = false;
 	});
@@ -3586,15 +3601,23 @@ function slotValues(result: TemplateResult): unknown[] {
 	return result.values.map((value) => bindTemplateContext(result, value));
 }
 
-/** A layer above the app: where `at` says, or over the whole window. */
-/** Shows nodes in a layer of the mounted tree. */
-let openLayer = (
-	_build: (ctx: Ctx) => Child[],
-	_options: OverlayOptions,
-): (() => void) => {
-	throw new E_ORBIT_NOT_MOUNTED();
-};
+type ShowLayer = (
+	build: (ctx: Ctx) => Child[],
+	options: OverlayOptions,
+) => () => void;
 
+/** What shows nodes in a layer of each page. */
+const layersOf = new WeakMap<Page, ShowLayer>();
+
+/** Shows nodes in a layer of the window the user is in. */
+function openLayer(...layer: Parameters<ShowLayer>): () => void {
+	const page = currentPage();
+	const show = page && layersOf.get(page);
+	if (!show) throw new E_ORBIT_NOT_MOUNTED();
+	return show(...layer);
+}
+
+/** A layer above the app: where `at` says, or over the whole window. */
 function layerNode(
 	build: (ctx: Ctx) => Child[],
 	{ at }: OverlayOptions,
@@ -3686,22 +3709,25 @@ function layerNode(
 const ROOT_TEXT: Style = { fontSize: 16, color: "#000000", lineHeight: "1.5x" };
 
 /**
- * Render an aurora template as native views through the Rust host. Returns
- * the root: it commits on its own after each change (batched to a microtask);
- * `flush()` commits synchronously.
+ * A window's tree: `build` in the page's html and body, which the base layer's
+ * `body { … }` (nebula's background and text colour) styles, its layers above,
+ * then what `after` adds. `size`: none for the app's own window.
  */
-export function mount(result: TemplateResult, options: MountOptions): Root {
-	setErrorListener(options.onError ?? null);
-	viewportSize(options.viewport);
+function pageNode(
+	build: (ctx: Ctx) => Child[],
+	size: Signal<Size> | null,
+	box: () => Style,
+	after: Child[],
+	made: (page: Page) => void,
+): NativeNode {
 	const top: Ctx = {
 		text: () => ROOT_TEXT,
 		parent: null,
 		around: () => NO_STYLE,
 		flexParent: false,
 		siblings: { last: null },
+		viewport: size ?? undefined,
 	};
-	// The root is the page's html and body: the base layer's `body { … }`
-	// (nebula's background and text colour) styles it.
 	const body = styled(
 		"body",
 		{
@@ -3726,7 +3752,7 @@ export function mount(result: TemplateResult, options: MountOptions): Root {
 	const layers = new Region();
 	/** What cuts the exits that play, by name. */
 	const leaving = new Map<string, () => void>();
-	openLayer = (build, options) => {
+	const show: ShowLayer = (build, options) => {
 		const { name } = options;
 		if (name !== undefined) leaving.get(name)?.();
 		const closed = signal(false);
@@ -3750,16 +3776,68 @@ export function mount(result: TemplateResult, options: MountOptions): Root {
 			closed(true);
 		};
 	};
-	const show = openLayer;
-	setLayers((content, options) =>
-		show((ctx) => viewValue(content(), ctx), options),
-	);
-	const tree = new NativeNode("RCTView", {}, [
-		...viewValue(result, inBody),
+	const page: Page = {
+		size: size ?? viewportSize,
+		open: (content, options) =>
+			inPage(page, () => show((ctx) => viewValue(content(), ctx), options)),
+	};
+	layersOf.set(page, show);
+	made(page);
+	const node = new NativeNode("RCTView", {}, [
+		...inPage(page, () => build(inBody)),
 		layers,
+		...after,
 	]);
-	tree.props = flatten(
-		bindStyle(tree, () => ({ flex: 1, ...boxOf(body.computed(), top) })),
+	node.props = flatten(
+		bindStyle(node, () => ({ ...box(), ...boxOf(body.computed(), top) })),
+	);
+	return node;
+}
+
+/**
+ * Render an aurora template as native views through the Rust host. Returns
+ * the root: it commits on its own after each change (batched to a microtask);
+ * `flush()` commits synchronously.
+ */
+export function mount(result: TemplateResult, options: MountOptions): Root {
+	setErrorListener(options.onError ?? null);
+	viewportSize(options.viewport);
+	/** Beside the app, laid out each in its own size: the other windows'. */
+	const others = new Region();
+	const openPage = (id: number, content: () => TemplateResult, first: Size) => {
+		const size = signal(first);
+		let opened: Page | null = null;
+		const [node, disposers] = scoped(() =>
+			pageNode(
+				(ctx) => viewValue(untrack(content), ctx),
+				size,
+				() => ({ position: "absolute", left: 0, top: 0, ...size() }),
+				[],
+				(page) => {
+					opened = page;
+				},
+			),
+		);
+		node.setProps({ semantics: { window: id } satisfies Semantics });
+		node.pendingProps = null;
+		if (opened) addPage(node, opened);
+		others.set([...others.items, node]);
+		return {
+			tag: node.tag,
+			close: () => {
+				if (disposers.length === 0) return;
+				removePage(node);
+				others.set(others.items.filter((other) => other !== node));
+				for (const end of disposers.splice(0)) end();
+			},
+		};
+	};
+	const tree = pageNode(
+		(ctx) => viewValue(result, ctx),
+		null,
+		() => ({ flex: 1 }),
+		[others],
+		(page) => setMainPage(page, openPage),
 	);
 	return mountTree(tree, options);
 }

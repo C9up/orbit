@@ -1,0 +1,169 @@
+/** Notes in windows of their own, and a menu bar. */
+import { component, each, html, signal } from "@c9up/aurora/core";
+import { colorScheme, overlay, windowSize } from "../../src/index.js";
+import { focus } from "../js/keyboard.js";
+import { menuBar } from "../js/menubar.js";
+import { run } from "../js/run.js";
+import { type AppWindow, mainWindow, openWindow } from "../js/window.js";
+
+interface Note {
+	id: number;
+	text: ReturnType<typeof signal<string>>;
+	window: AppWindow | null;
+}
+
+const BUTTON =
+	"rounded bg-indigo-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-indigo-500";
+
+let last = 0;
+const notes = signal<Note[]>([]);
+const said = signal("Nothing yet");
+const wrap = signal(true);
+const keep = signal(false);
+
+const nameOf = (note: Note) => note.text().split("\n")[0] || `Note ${note.id}`;
+
+const Editor = component(({ note }: { note: Note }) => {
+	const ask = () => {
+		const close = overlay(
+			() => html`
+				<div class="flex h-full items-center justify-center bg-black/40">
+					<div role="dialog" aria-modal="true" class="gap-3 rounded-lg bg-white p-4">
+						<p class="text-slate-900">Empty this note?</p>
+						<button class=${BUTTON} @click=${() => {
+							note.text("");
+							close();
+						}}>Empty it</button>
+						<button class="text-sm text-slate-600" @click=${() => close()}>Keep it</button>
+					</div>
+				</div>
+			`,
+		);
+	};
+	return html`
+		<div class="flex-1 gap-3 p-4 sm:bg-amber-50">
+			<textarea
+				id=${`note-${note.id}`}
+				class="flex-1 rounded border border-slate-300 p-2 focus:border-indigo-500"
+				placeholder="Write here"
+				.value=${note.text}
+				@input=${(event: { target: { value: string } }) =>
+					note.text(event.target.value)}
+			></textarea>
+			<div class="flex-row items-center justify-between">
+				<button class=${BUTTON} @click=${ask}>Empty…</button>
+				<span class="text-xs text-slate-500">
+					${() => `${windowSize().width} × ${windowSize().height}`}
+				</span>
+			</div>
+		</div>
+	`;
+});
+
+function show(note: Note): void {
+	if (note.window && !note.window.closed) {
+		note.window.focus();
+		return;
+	}
+	note.window = openWindow(() => html`${Editor({ note })}`, {
+		title: `Note ${note.id}`,
+		width: 360,
+		height: 300,
+		// An empty one has nothing to lose; a written one can be kept open.
+		onClose: () => !keep() || !note.text(),
+	});
+	focus(`note-${note.id}`);
+}
+
+function add(): void {
+	last += 1;
+	const note: Note = { id: last, text: signal(""), window: null };
+	notes([...notes(), note]);
+	show(note);
+}
+
+const App = component(() => {
+	menuBar(() => [
+		{
+			label: "File",
+			items: [
+				{ label: "New note", shortcut: "Mod+N", run: add },
+				{
+					label: "Open",
+					items: notes().map((note) => ({
+						label: nameOf(note),
+						run: () => show(note),
+					})),
+				},
+				"separator",
+				{ role: "close" },
+				{ role: "quit" },
+			],
+		},
+		{
+			label: "Edit",
+			items: [
+				{ role: "undo" },
+				{ role: "redo" },
+				"separator",
+				{ role: "cut" },
+				{ role: "copy" },
+				{ role: "paste" },
+				{ role: "selectAll" },
+			],
+		},
+		{
+			label: "View",
+			items: [
+				{ label: "Show texts", checked: wrap(), run: () => wrap(!wrap()) },
+				{
+					label: "Keep written notes open",
+					checked: keep(),
+					run: () => keep(!keep()),
+				},
+				{
+					label: "Busy for 3 s",
+					run: () => {
+						const until = Date.now() + 3000;
+						while (Date.now() < until);
+						said("Busy no more");
+					},
+				},
+				{
+					label: "Rename the window",
+					run: () => mainWindow.setTitle("Renamed"),
+				},
+				{
+					label: "Dark menus",
+					checked: colorScheme() === "dark",
+					run: () => colorScheme(colorScheme() === "dark" ? "light" : "dark"),
+				},
+			],
+		},
+	]);
+	return html`
+		<div class="flex-1 gap-4 p-6">
+			<h1 class="text-2xl font-bold">Notes</h1>
+			<button class=${BUTTON} @click=${add}>New note</button>
+			<input class="rounded border border-slate-300 p-2" placeholder="Search" />
+			<div class="gap-2">
+				${each(
+					notes,
+					(note) => note.id,
+					(item) => {
+						const note = item();
+						return html`
+						<button class="items-start rounded border border-slate-200 p-3 hover:bg-slate-50" @click=${() => show(note)}>
+							<span class="font-medium">${() => nameOf(note)}</span>
+							${() => (wrap() ? html`<span class="text-sm text-slate-500">${note.text}</span>` : "")}
+						</button>
+					`;
+					},
+				)}
+			</div>
+			<p class="text-sm text-slate-500">${said}</p>
+		</div>
+	`;
+});
+
+run(() => html`${App({})}`);

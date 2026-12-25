@@ -13,7 +13,8 @@ use accesskit::{
 use serde_json::Value;
 use vello::kurbo;
 
-use crate::menu::Menu;
+use crate::menu::{Act, Menu};
+use crate::menubar::{self, Bar};
 use crate::scene::{Kind, Scene, View};
 
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -35,6 +36,8 @@ pub struct Says {
     pub menu: bool,
     /// Floats above the app (`overlay()`).
     pub layer: bool,
+    /// The root of another window than the app's.
+    pub window: Option<i32>,
     pub modal: bool,
     pub tabindex: Option<i64>,
     /// A toolbar whose arrows are up and down.
@@ -109,6 +112,9 @@ impl Says {
             modal: flag("modal"),
             tabindex: said["tabindex"].as_i64(),
             vertical: flag("vertical"),
+            window: said["window"]
+                .as_i64()
+                .and_then(|id| i32::try_from(id).ok()),
             label: text("label"),
             id: text("id"),
             labelled_by: text("labelledby"),
@@ -226,7 +232,21 @@ const fn item_of(index: usize) -> NodeId {
 
 /// The item of the open menu a node is.
 pub fn menu_item_of(node: NodeId, menu: &Menu) -> Option<usize> {
-    (0..menu.items.len()).find(|index| item_of(*index) == node)
+    let count = menu.open_ones().iter().map(|menu| menu.items.len()).sum();
+    (0..count).find(|index| item_of(*index) == node)
+}
+
+/// The menu bar and its titles: numbers no view has, after the menus'.
+const BAR: NodeId = NodeId(1 << 20);
+
+const fn title_node(index: usize) -> NodeId {
+    NodeId(BAR.0 + 1 + index as u64)
+}
+
+/// The title of the menu bar's a node is.
+pub fn title_of(node: NodeId) -> Option<usize> {
+    let index = node.0.checked_sub(BAR.0 + 1)?;
+    (index < 1 << 16).then_some(index as usize)
 }
 
 /// The view a node is, or is a line of; and which line.
@@ -502,29 +522,81 @@ fn describe(node: &mut Node, says: &Says) {
     }
 }
 
+/// The open menus, each held by the item that opened it.
 fn tell_menu(menu: &Menu, nodes: &mut Vec<(NodeId, Node)>) {
-    let [x, y, w, h] = menu.area.map(f64::from);
-    let mut node = Node::new(Role::Menu);
-    node.set_bounds(Rect::new(x, y, x + w, y + h));
-    node.set_children((0..menu.items.len()).map(item_of).collect::<Vec<_>>());
-    node.add_action(Action::Focus);
-    nodes.push((MENU, node));
-    for (index, item) in menu.items.iter().enumerate() {
-        let top = y + f64::from(item.top);
-        let mut node = Node::new(Role::MenuItem);
-        node.set_label(item.label);
-        node.set_bounds(Rect::new(x, top, x + w, top + f64::from(Menu::ROW)));
-        node.add_action(Action::Click);
+    let mut before = 0;
+    // The first is the window's.
+    let mut held_by = None;
+    for menu in menu.open_ones() {
+        let [x, y, w, h] = menu.area.map(f64::from);
+        let inside: Vec<_> = (before..before + menu.items.len()).map(item_of).collect();
+        let mut node = Node::new(Role::Menu);
+        node.set_bounds(Rect::new(x, y, x + w, y + h));
+        node.set_children(inside);
         node.add_action(Action::Focus);
-        if !item.enabled {
-            node.set_disabled();
+        let id = held_by.map_or(MENU, |at: usize| NodeId((1 << 21) + at as u64));
+        nodes.push((id, node));
+        let mut next = None;
+        for (index, item) in menu.items.iter().enumerate() {
+            let (entry, at) = (&item.entry, before + index);
+            let top = y + f64::from(item.top);
+            let mut node = Node::new(if entry.checked.is_some() {
+                Role::MenuItemCheckBox
+            } else {
+                Role::MenuItem
+            });
+            node.set_label(entry.label.as_str());
+            node.set_bounds(Rect::new(x, top, x + w, top + f64::from(Menu::ROW)));
+            node.add_action(Action::Click);
+            node.add_action(Action::Focus);
+            if let Some(checked) = entry.checked {
+                node.set_toggled(Toggled::from(checked));
+            }
+            if entry.act == Act::More {
+                let open = menu.child.is_some() && menu.chosen == Some(index);
+                node.set_expanded(open);
+                if open {
+                    node.set_children(vec![NodeId((1 << 21) + at as u64)]);
+                    next = Some(at);
+                }
+            }
+            if !entry.enabled {
+                node.set_disabled();
+            }
+            nodes.push((item_of(at), node));
         }
-        nodes.push((item_of(index), node));
+        held_by = next;
+        before += menu.items.len();
     }
 }
 
-/// The whole tree. `menu`: the open one. `scale`: the window's px per dp.
-pub fn tree(scene: &mut Scene, menu: Option<&Menu>, title: &str, scale: f64) -> TreeUpdate {
+fn tell_bar(bar: &Bar, nodes: &mut Vec<(NodeId, Node)>) {
+    let top = -f64::from(menubar::HEIGHT);
+    let mut node = Node::new(Role::MenuBar);
+    let last = bar.titles.last().map_or(0.0, |t| t.left + t.width);
+    node.set_bounds(Rect::new(0.0, top, f64::from(last), 0.0));
+    node.set_children((0..bar.titles.len()).map(title_node).collect::<Vec<_>>());
+    nodes.push((BAR, node));
+    for (index, title) in bar.titles.iter().enumerate() {
+        let (left, width) = (f64::from(title.left), f64::from(title.width));
+        let mut node = Node::new(Role::MenuItem);
+        node.set_label(title.label.as_str());
+        node.set_bounds(Rect::new(left, top, left + width, 0.0));
+        node.add_action(Action::Click);
+        node.set_expanded(bar.open == Some(index));
+        nodes.push((title_node(index), node));
+    }
+}
+
+/// A window's whole tree. `menu`: the open one. `bar`: the menu bar it shows.
+/// `place`: from the app's dp to the window's px.
+pub fn tree(
+    scene: &mut Scene,
+    menu: Option<&Menu>,
+    bar: Option<&Bar>,
+    title: &str,
+    place: kurbo::Affine,
+) -> TreeUpdate {
     let (mut ids, mut labels) = (HashMap::new(), HashMap::new());
     for (tag, view) in &scene.views {
         if let Some(says) = &view.says {
@@ -556,13 +628,17 @@ pub fn tree(scene: &mut Scene, menu: Option<&Menu>, title: &str, scale: f64) -> 
     });
     let mut window = Node::new(Role::Window);
     window.set_label(title);
-    window.set_transform(Affine::scale(scale));
+    window.set_transform(Affine::new(place.as_coeffs()));
     let mut nodes = builder.nodes;
     let mut focus = active.or(focus.map(node_of)).unwrap_or(WINDOW);
     if let Some(menu) = menu {
         children.push(MENU);
-        focus = menu.chosen.map_or(MENU, item_of);
+        focus = menu.chosen_of_all().map_or(MENU, item_of);
         tell_menu(menu, &mut nodes);
+    }
+    if let Some(bar) = bar {
+        children.insert(0, BAR);
+        tell_bar(bar, &mut nodes);
     }
     window.set_children(children);
     nodes.push((WINDOW, window));

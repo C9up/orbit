@@ -8,6 +8,7 @@ import { has } from "./has.js";
 import { currentHost } from "./host.js";
 import { inlineDeclarations } from "./inlineStyle.js";
 import { STATES, type State, type Style } from "./node.js";
+import { viewportSize } from "./page.js";
 
 /**
  * Styles from the app's own Tailwind build.
@@ -107,6 +108,8 @@ export interface StyledElement {
 	held?(): Iterable<StyledElement>;
 	/** Its place among the elements of its parent; first and last without the method. */
 	place?(): Place;
+	/** The size of the window it is in, when that is not the app's own. */
+	readonly viewport?: () => { width: number; height: number };
 	/** Custom properties this element passes down (resolved), set once computed. */
 	vars?: ReadonlyMap<string, string>;
 }
@@ -175,11 +178,8 @@ export const colorScheme: Signal<"light" | "dark"> = signal<"light" | "dark">(
 	"light",
 );
 
-/** The viewport, for `sm:` / `md:` and `vw` / `vh` (set by `mount`). */
-export const viewportSize: Signal<{ width: number; height: number }> = signal({
-	width: 0,
-	height: 0,
-});
+/** That of the element being styled: another window has its own. */
+let viewport: () => { width: number; height: number } = viewportSize;
 
 const isObject = (v: unknown): v is { [key: string]: unknown } =>
 	typeof v === "object" && v !== null && !Array.isArray(v);
@@ -388,7 +388,7 @@ function isNth(formula: string, n: number): boolean {
 function mediaHolds(media: StyleRule["media"]): boolean {
 	if (!media) return true;
 	reads.viewport = true;
-	const { width } = viewportSize();
+	const { width } = viewport();
 	if (media.minWidth !== undefined && width < media.minWidth) return false;
 	if (media.maxWidth !== undefined && width > media.maxWidth) return false;
 	return true;
@@ -724,10 +724,10 @@ function length(v: string, fontSize: number): number | string | undefined {
 			return n * 0.61 * fontSize;
 		case "vw":
 			reads.viewport = true;
-			return (n / 100) * viewportSize().width;
+			return (n / 100) * viewport().width;
 		default:
 			reads.viewport = true;
-			return (n / 100) * viewportSize().height;
+			return (n / 100) * viewport().height;
 	}
 }
 
@@ -1460,7 +1460,7 @@ function cacheKey(el: StyledElement, inherited: Style): string | null {
 function variant(entry: CacheEntry): string {
 	const scheme = entry.scheme ? colorScheme() : "";
 	if (!entry.viewport) return scheme;
-	const { width, height } = viewportSize();
+	const { width, height } = viewport();
 	return `${scheme} ${width}x${height}`;
 }
 
@@ -1470,6 +1470,16 @@ function variant(entry: CacheEntry): string {
  * colour, for `currentcolor`). Elements alike share one (read-only) result.
  */
 export function computeStyle(el: StyledElement, inherited: Style): Computed {
+	const outer = viewport;
+	viewport = el.viewport ?? viewportSize;
+	try {
+		return styleOf(el, inherited);
+	} finally {
+		viewport = outer;
+	}
+}
+
+function styleOf(el: StyledElement, inherited: Style): Computed {
 	const key = cacheKey(el, inherited);
 	if (key === null) return resolve(el, inherited);
 	let entry = computedCache.get(key);
@@ -1598,7 +1608,7 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 	if (state.fixed) {
 		for (const [key, value] of state.mixed ?? []) {
 			const [dp, percent] = shift(value, state.fontSize);
-			const { width, height } = viewportSize();
+			const { width, height } = viewport();
 			const of = /width$/i.test(key) ? width : height;
 			style[key] = Math.max(0, (percent / 100) * of + dp);
 		}

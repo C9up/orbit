@@ -10,7 +10,8 @@ use vello::{Glyph, Scene as Canvas};
 use crate::field::Field;
 use crate::finish::Shown;
 use crate::images::{Decoded, Props};
-use crate::menu::Menu;
+use crate::menu::{Act, Menu};
+use crate::menubar::{self, Bar};
 use crate::scene::{Kind, Scene, View};
 use crate::text;
 use crate::text::Ink;
@@ -33,20 +34,49 @@ const THUMB: Color = Color::from_rgba8(120, 120, 120, 140);
 const THUMB_WIDTH: f64 = 6.0;
 
 /// Draw the tree at `scale` device px per dp, for a surface `width` × `height` px.
-pub fn paint(scene: &mut Scene, canvas: &mut Canvas, scale: f64, width: f64, height: f64) {
+/// From dp under what is `top` high to the window's px.
+pub fn from_top(scale: f64, top: f32) -> Affine {
+    Affine::scale(scale) * Affine::translate((0.0, f64::from(top)))
+}
+
+pub fn paint(scene: &mut Scene, canvas: &mut Canvas, from: Affine, width: f64, height: f64) {
     canvas.reset();
     scene.frame += 1;
     if let Some(root) = scene.root {
         let window = Rect::new(0.0, 0.0, width, height);
-        paint_view(scene, canvas, root, Affine::scale(scale), window);
+        paint_view(scene, canvas, root, from, window);
     }
     scene.images.frame_done();
 }
 
-/// A field's menu, over everything.
-pub fn paint_menu(menu: &Menu, canvas: &mut Canvas, scale: f64) {
+/// The menu bar, above the app.
+pub fn paint_bar(bar: &Bar, canvas: &mut Canvas, from: Affine, width: f64) {
+    let height = f64::from(menubar::HEIGHT);
+    let at = from * Affine::translate((0.0, -height));
+    let shape = Rect::new(0.0, 0.0, width, height);
+    let ground = color(bar.colors.background);
+    canvas.fill(Fill::NonZero, at, ground, None, &shape);
+    let line = Rect::new(0.0, height - 1.0, width, height);
+    canvas.fill(Fill::NonZero, at, color(bar.colors.border), None, &line);
+    for (index, title) in bar.titles.iter().enumerate() {
+        let left = f64::from(title.left);
+        if bar.open.or(bar.over) == Some(index) {
+            let right = left + f64::from(title.width);
+            let on = Rect::new(left, 3.0, right, height - 4.0).to_rounded_rect(4.0);
+            canvas.fill(Fill::NonZero, at, color(bar.colors.chosen), None, &on);
+        }
+        if let Some(text) = &title.text {
+            let middle = (height - 1.0 - f64::from(text.height())) / 2.0;
+            let place = Affine::translate((left + f64::from(Bar::SIDE), middle));
+            paint_text(canvas, text, at * place);
+        }
+    }
+}
+
+/// A menu, over everything.
+pub fn paint_menu(menu: &Menu, canvas: &mut Canvas, from: Affine) {
     let [x, y, w, h] = menu.area.map(f64::from);
-    let at = Affine::scale(scale) * Affine::translate((x, y));
+    let at = from * Affine::translate((x, y));
     let bounds = Rect::new(0.0, 0.0, w, h);
     let shadow = bounds + Vec2::new(0.0, 4.0);
     canvas.draw_blurred_rounded_rect(at, shadow, MENU_SHADOW, 6.0, 6.0);
@@ -79,10 +109,35 @@ pub fn paint_menu(menu: &Menu, canvas: &mut Canvas, scale: f64) {
             paint_text(canvas, text, at * Affine::translate((x, middle)));
         };
         if let Some(text) = &item.text {
-            write(canvas, text, side);
+            write(canvas, text, f64::from(menu.indent));
         }
         if let Some(text) = &item.shortcut {
             write(canvas, text, w - side - f64::from(text.width()));
+        }
+        let entry = &item.entry;
+        let ink = color(if entry.enabled {
+            menu.colors.ink
+        } else {
+            menu.colors.faint
+        });
+        let middle = top + row / 2.0;
+        let mut sign = |points: [(f64, f64); 3]| {
+            let mut path = BezPath::new();
+            path.move_to(points[0]);
+            path.line_to(points[1]);
+            path.line_to(points[2]);
+            canvas.stroke(&Stroke::new(1.5), at, ink, None, &path);
+        };
+        if entry.checked == Some(true) {
+            sign([
+                (side, middle),
+                (side + 3.5, middle + 3.5),
+                (side + 10.0, middle - 4.0),
+            ]);
+        }
+        if entry.act == Act::More {
+            let x = w - side - 4.0;
+            sign([(x, middle - 4.0), (x + 4.0, middle), (x, middle + 4.0)]);
         }
     }
 }
@@ -577,7 +632,7 @@ mod tests {
         host.commit(ops.as_bytes(), &mut out).unwrap();
         scene.apply(&out).unwrap();
         let mut canvas = Canvas::new();
-        paint(&mut scene, &mut canvas, 1.0, 400.0, 800.0);
+        paint(&mut scene, &mut canvas, Affine::IDENTITY, 400.0, 800.0);
         canvas.encoding().resources.glyphs.len()
     }
 

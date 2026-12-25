@@ -20,7 +20,7 @@ import {
 import { E_ORBIT_NOT_MOUNTED } from "./errors.js";
 import { EXIT_MARGIN, exitOf, turnedBy } from "./finish.js";
 import type { NativeNode } from "./node.js";
-import { viewportSize } from "./styles.js";
+import { currentPage, viewportSize } from "./page.js";
 
 /** A box in the window, in dp. */
 export interface Box {
@@ -69,8 +69,6 @@ export type OpenLayer = (
 	options: OverlayOptions,
 ) => () => void;
 
-let open: OpenLayer | null = null;
-
 let revealRow: ((holder: NativeNode, key: unknown) => void) | null = null;
 
 /** @internal What shows a row of the lazy lists right in an element. */
@@ -80,14 +78,10 @@ export function setRowRevealer(
 	revealRow = next;
 }
 
-/** @internal The mounted tree's layers. */
-export function setLayers(next: OpenLayer): void {
-	open = next;
-}
-
 /**
  * Show `content` above the app and the layers already open, outside of any
- * scroll or clipping, until the function returned is called. It does not
+ * scroll or clipping, until the function returned is called: in the window the
+ * user last did something in, when there are several. It does not
  * close with the component that opened it: call that from its `onUnmount`.
  *
  * What plays an exit animation once closed (`data-closed:animate-out`, its
@@ -98,8 +92,9 @@ export function overlay(
 	content: () => TemplateResult,
 	options: OverlayOptions = {},
 ): () => void {
-	if (!open) throw new E_ORBIT_NOT_MOUNTED();
-	return open(content, options);
+	const page = currentPage();
+	if (!page) throw new E_ORBIT_NOT_MOUNTED();
+	return page.open(content, options);
 }
 
 type Frame = [x: number, y: number, width: number, height: number];
@@ -323,9 +318,12 @@ export function afterExit(id: string, run: () => void): () => void {
 	};
 }
 
-/** The window's size, in dp (reactive). */
+/**
+ * The window's size, in dp (reactive): with several, that of the one the user
+ * last did something in.
+ */
 export function windowSize(): { width: number; height: number } {
-	return viewportSize();
+	return (currentPage()?.size ?? viewportSize)();
 }
 
 /**

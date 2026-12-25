@@ -236,10 +236,41 @@ impl View {
     }
 }
 
+/// What the scene holds for one window, while it looks at another.
+#[derive(Default)]
+pub struct Sight {
+    window: i32,
+    root: Option<i32>,
+    focus: Option<i32>,
+    entered: Vec<(i32, i32)>,
+    closed: bool,
+    back: Option<i32>,
+    ring: bool,
+    caret: bool,
+    picked: Option<Picked>,
+}
+
+impl Sight {
+    pub fn of(window: i32) -> Sight {
+        Sight {
+            window,
+            ..Sight::default()
+        }
+    }
+}
+
+/// The views of every window. What is asked of it, and what it is told, is
+/// about the one it looks at (`swap`).
 #[derive(Default)]
 pub struct Scene {
     pub views: HashMap<i32, View>,
+    /// The window looked at: 0 for the app's own.
+    window: i32,
+    /// Its root.
     pub root: Option<i32>,
+    /// The app's own window's root, and those of the others.
+    main: Option<i32>,
+    windows: HashMap<i32, i32>,
     /// The `z-index` of those that have one.
     raised: HashMap<i32, i64>,
     /// The field, or what can be pressed, that has the keyboard.
@@ -287,6 +318,63 @@ const SCROLL_GLIDE: f32 = 0.055;
 const END_FOLLOWED: f32 = 0.3;
 
 impl Scene {
+    /// Look at another window: `sight` is what was kept of it, and gets what
+    /// is to be kept of this one.
+    pub fn swap(&mut self, sight: &mut Sight) {
+        std::mem::swap(&mut self.window, &mut sight.window);
+        std::mem::swap(&mut self.root, &mut sight.root);
+        std::mem::swap(&mut self.focus, &mut sight.focus);
+        std::mem::swap(&mut self.entered, &mut sight.entered);
+        std::mem::swap(&mut self.closed, &mut sight.closed);
+        std::mem::swap(&mut self.back, &mut sight.back);
+        std::mem::swap(&mut self.ring, &mut sight.ring);
+        std::mem::swap(&mut self.caret, &mut sight.caret);
+        std::mem::swap(&mut self.picked, &mut sight.picked);
+        self.find_root();
+    }
+
+    fn find_root(&mut self) {
+        self.root = match self.window {
+            0 => self.main,
+            window => self.windows.get(&window).copied(),
+        };
+        self.images.window = self.window;
+    }
+
+    /// `apply`, when other windows are open: what was kept of them.
+    pub fn apply_for(&mut self, ops: &[u8], others: &mut [&mut Sight]) -> Result<(), BadOps> {
+        let mut had = Vec::new();
+        for other in others.iter_mut() {
+            self.swap(other);
+            had.push(self.focus.is_some());
+            self.look_at_picked();
+            self.swap(other);
+        }
+        self.apply(ops)?;
+        for (other, had) in others.iter_mut().zip(had) {
+            self.swap(other);
+            self.focus = self.focus.filter(|focus| self.views.contains_key(focus));
+            self.closed = true;
+            self.give_back(had);
+            self.follow_picked();
+            self.swap(other);
+        }
+        Ok(())
+    }
+
+    /// The other windows' roots are the app's root's children: they are not
+    /// in its window.
+    fn part_windows(&mut self) {
+        if self.windows.is_empty() {
+            return;
+        }
+        let roots: Vec<i32> = self.windows.values().copied().collect();
+        if let Some(view) = self.main.and_then(|main| self.views.get_mut(&main)) {
+            view.children.retain(|child| !roots.contains(child));
+        }
+        self.find_root();
+    }
+
     pub fn apply(&mut self, ops: &[u8]) -> Result<(), BadOps> {
         let mut r = Reader::new(ops);
         let had = self.focus.is_some();
@@ -294,6 +382,7 @@ impl Scene {
         while !r.is_empty() {
             self.apply_one(&mut r).ok_or(BadOps)?;
         }
+        self.part_windows();
         self.finish();
         self.place_runs();
         self.give_back(had);
@@ -341,6 +430,7 @@ impl Scene {
                         self.drop_runs(&view.children, &[]);
                     }
                 }
+                self.windows.retain(|_, root| *root != tag);
                 self.scrolls.retain(|t| *t != tag);
                 self.early.remove(&tag);
                 self.players.remove(&tag);
@@ -375,7 +465,10 @@ impl Scene {
                 self.views.get_mut(&tag)?.set_text(encoded);
                 self.moved.push(tag);
             }
-            7 => self.root = Some(tag),
+            7 => {
+                self.main = Some(tag);
+                self.find_root();
+            }
             8 => {
                 let field = serde_json::from_slice(r.blob()?).ok()?;
                 self.views.get_mut(&tag)?.field.as_mut()?.apply(&field);
@@ -420,6 +513,9 @@ impl Scene {
                 let said = serde_json::from_slice(r.blob()?).ok()?;
                 let says = Says::read(&said);
                 self.closed |= says.layer && says.hidden;
+                if let Some(window) = says.window {
+                    self.windows.insert(window, tag);
+                }
                 self.views.get_mut(&tag)?.says = Some(Box::new(says));
             }
             14 => {
@@ -1733,5 +1829,46 @@ mod tests {
             (Some(2), Some(4))
         );
         assert_eq!((after(None, false), after(None, true)), (Some(2), Some(4)));
+    }
+
+    #[test]
+    fn each_window_has_its_own_root_and_keyboard() {
+        let (mut host, mut scene) = (Host::default(), Scene::default());
+        let button = |window: &str| {
+            format!(
+                r#""RCTView",{{"width":100,"height":100,"semantics":{{"press":true,"id":"{window}"}}}}"#
+            )
+        };
+        let (a, b, c) = (button("a"), button("b"), button("c"));
+        let first = format!(
+            r#"[["c",1,"RCTView",{{}}],["c",2,{a}],["c",3,"RCTView",
+            {{"position":"absolute","left":0,"top":0,"width":900,"height":300,"semantics":{{"window":7}}}}],
+            ["c",4,{b}],["c",5,{c}],["k",1,[2,3]],["k",3,[4,5]],["r",1]]"#
+        );
+        commit(&mut host, &mut scene, &first);
+        let mut other = Sight::of(7);
+        // The app's own window shows nothing of the other one.
+        assert_eq!(scene.path_at(10.0, 10.0), [1, 2]);
+        assert!(scene.path_at(10.0, 150.0).iter().all(|tag| *tag == 1));
+        assert_eq!(scene.focusables(), [2]);
+        scene.focus = Some(2);
+        scene.swap(&mut other);
+        assert_eq!((scene.root, scene.focus), (Some(3), None));
+        assert_eq!(scene.path_at(10.0, 150.0), [3, 5]);
+        assert_eq!(scene.focusables(), [4, 5]);
+        assert_eq!(scene.focusable_named("a", false), None);
+        scene.focus = Some(5);
+        scene.swap(&mut other);
+        assert_eq!((scene.root, scene.focus), (Some(1), Some(2)));
+        // What had the keyboard in the other one goes, then the window does.
+        let mut out = Vec::new();
+        host.commit(br#"[["k",3,[4]]]"#, &mut out).unwrap();
+        scene.apply_for(&out, &mut [&mut other]).unwrap();
+        assert_eq!((scene.focus, other.focus), (Some(2), None));
+        commit(&mut host, &mut scene, r#"[["k",1,[2]]]"#);
+        assert!(scene.windows.is_empty());
+        assert_eq!(scene.path_at(10.0, 10.0), [1, 2]);
+        scene.swap(&mut other);
+        assert_eq!(scene.root, None);
     }
 }

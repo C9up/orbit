@@ -4,6 +4,7 @@
 @source "./gallery.ts";
 @source "./keys.ts";
 @source "./notes.ts";
+@source "./windows.ts";
 
 @layer base {
 	body {

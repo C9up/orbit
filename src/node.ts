@@ -1,8 +1,9 @@
-import { effect, type Signal, signal, untrack } from "@c9up/aurora/core";
+import { type Signal, signal, untrack } from "@c9up/aurora/core";
 import { colorToArgb } from "./color.js";
 import type { OrbitHost } from "./host.js";
 import { currentHost } from "./host.js";
 import type { KeyHandlers } from "./keys.js";
+import { effect } from "./page.js";
 import type { Place } from "./styles.js";
 
 /**

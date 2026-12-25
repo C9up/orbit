@@ -10,6 +10,7 @@
     "demo:gallery": "node scripts/run.mjs demo/dist/gallery.hbc --id=com.c9up.orbit.gallery --title=\"orbit gallery\"",
     "demo:keys": "node scripts/run.mjs demo/dist/keys.hbc --title=\"orbit keys\"",
     "demo:notes": "node scripts/run.mjs demo/dist/notes.hbc --id=com.c9up.orbit.notes --title=\"orbit notes\"",
+    "demo:windows": "node scripts/run.mjs demo/dist/windows.hbc --title=\"orbit windows\"",
     "bench": "node scripts/run.mjs --bench=600",
     "test": "cargo test",
     "test:web": "node scripts/test-web.mjs",
