@@ -180,6 +180,21 @@ export function namedNode(id: string): NativeNode | null {
 	return null;
 }
 
+/** `namedNode`, of many ids at once. */
+export function namedNodes(ids: readonly string[]): Array<NativeNode | null> {
+	const found = new Map<string, NativeNode | null>(ids.map((id) => [id, null]));
+	for (const node of named) {
+		const id = untrack(() => node.id?.()) ?? "";
+		if (
+			found.get(id) === null &&
+			byTag.get(node.tag) === node &&
+			!isLeaving(node)
+		)
+			found.set(id, node);
+	}
+	return ids.map((id) => found.get(id) ?? null);
+}
+
 /** The host the mounted tree commits to (layout reads, scrolling). */
 export function treeHost(): OrbitHost {
 	return mountedHost ?? currentHost();
@@ -570,6 +585,7 @@ export function mountTree(tree: NativeNode, options: MountOptions): Root {
 			const view = byTag.get(tag);
 			if (!view) return;
 			view.scrollTop = y;
+			view.scrolledByUser = data === "user" || host.states !== true;
 			for (const listener of view.scrollListeners) listener(y);
 			attend("scroll", view);
 			return;

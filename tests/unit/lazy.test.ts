@@ -1,6 +1,16 @@
 import { each, html, signal } from "@c9up/aurora/core";
 import { describe, expect, it } from "vitest";
-import { mount, reveal, useHost } from "../../src/index.js";
+import {
+	boxOf,
+	boxOfEach,
+	mount,
+	reveal,
+	type Scroll,
+	scrollOf,
+	scrollTo,
+	useHost,
+	watchScroll,
+} from "../../src/index.js";
 import { FakeHost } from "./fakeHost.js";
 
 // The fake lays out a column: the scroll view is the viewport's 800 tall.
@@ -150,6 +160,65 @@ describe("lazy each", () => {
 		expect(shown(host)).toContain(5000);
 		// One more row of 40 at the end: the view moved down by one row.
 		expect(atEnd().index).toBe(first.index + 1);
+	});
+
+	it("lets the user leave the end, whatever is committed as they do", async () => {
+		const items = signal(rows(1000));
+		const { host, scrollTag } = setup(items, { from: "end" });
+		await settle();
+		const end = host.offsets.get(scrollTag) ?? 0;
+		// Their first step up, and a message in the same frame.
+		host.swipeTo(scrollTag, end - 30);
+		items(rows(1001));
+		await settle();
+		expect(host.offsets.get(scrollTag)).toBe(end - 30);
+	});
+
+	it("asks only the rows added at the end for their key", async () => {
+		const items = signal<readonly number[]>([1, 2, 3]);
+		const asked: number[] = [];
+		useHost(new FakeHost());
+		mount(
+			html`<div class="overflow-y-auto">${each(
+				items,
+				(item) => {
+					asked.push(item);
+					return item;
+				},
+				(item) => html`<p>${() => `${item()}`}</p>`,
+				{ lazy: { estimate: 40, overscan: 0 } },
+			)}</div>`,
+			{ viewport: { width: 400, height: 0 } },
+		);
+		await settle();
+		const keysAsked = () => asked.splice(0).filter((item) => item > 3);
+		keysAsked();
+		items([1, 2, 3, 4]);
+		await settle();
+		expect(keysAsked()).toEqual([4]);
+		items([9, 1, 2, 3, 4]);
+		await settle();
+		expect(keysAsked()).toContain(9);
+	});
+
+	it("says how far it is scrolled, by whom, and goes where it is asked", async () => {
+		const { host, id, scrollTag } = setup(() => rows(100));
+		await settle();
+		expect(scrollOf(id)).toEqual({ top: 0, height: 800, content: 4000 });
+		expect(scrollOf("nothing")).toBeNull();
+		const seen: Array<[Scroll, boolean]> = [];
+		const stop = watchScroll(id, (scroll, byUser) =>
+			seen.push([scroll, byUser]),
+		);
+		host.swipeTo(scrollTag, 120);
+		expect(seen).toEqual([[{ top: 120, height: 800, content: 4000 }, true]]);
+		stop();
+		// No further than the end.
+		scrollTo(id, 9999);
+		await settle();
+		expect(scrollOf(id)?.top).toBe(3200);
+		expect(seen).toHaveLength(1);
+		expect(boxOfEach([id, "nothing"])).toEqual([boxOf(id), null]);
 	});
 
 	it("shows a row it has not built, whole, whatever its estimate was", async () => {

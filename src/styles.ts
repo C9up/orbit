@@ -127,7 +127,7 @@ export interface Computed {
 	scroll: boolean;
 	/** The mouse's shape over it. */
 	cursor?: string;
-	/** `pointer-events: none`. */
+	/** `pointer-events`: true for `none`, false for one that says otherwise. */
 	through?: boolean;
 	/** `appearance: none`. */
 	bare?: boolean;
@@ -1054,7 +1054,7 @@ function apply(
 			);
 			return;
 		case "pointer-events":
-			state.through = v === "none";
+			state.through = v === "inherit" ? undefined : v === "none";
 			return;
 		case "fill":
 		case "stroke": {
@@ -1552,7 +1552,7 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 		inline: false,
 		valign: undefined as string | undefined,
 		nowrap: false,
-		through: false,
+		through: undefined as boolean | undefined,
 		bare: false,
 		fixed: false,
 		mixed: undefined as Map<string, string> | undefined,
@@ -1644,7 +1644,7 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 		);
 		if (gradient) computed.gradient = gradient;
 	}
-	if (state.through) computed.through = true;
+	if (state.through !== undefined) computed.through = state.through;
 	if (state.bare) computed.bare = true;
 	if (state.inline) computed.inline = true;
 	if (state.valign !== undefined) computed.valign = state.valign;

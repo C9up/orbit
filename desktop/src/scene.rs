@@ -145,6 +145,8 @@ pub struct View {
     /// Asked to go to its end: for how many more seconds it follows it, once
     /// there. A list learns its height as its rows are laid out.
     to_end: f32,
+    /// Its last scroll is the user's doing, not the app's.
+    by_user: bool,
     encoded: Vec<u8>,
     /// A `Kind::Run`: its bytes in the text, and a box for each line it is on,
     /// from its own corner.
@@ -184,6 +186,7 @@ impl View {
             scroll: 0.0,
             scroll_target: 0.0,
             to_end: 0.0,
+            by_user: false,
             encoded: Vec::new(),
             range: 0..0,
             boxes: Vec::new(),
@@ -870,6 +873,7 @@ impl Scene {
         let range = self.scroll_range(tag);
         if let Some(view) = self.views.get_mut(&tag) {
             view.to_end = if by == f32::MAX { END_FOLLOWED } else { 0.0 };
+            view.by_user = true;
             let by = by + pages * view.frame[3];
             view.scroll_target = (view.scroll_target + by).clamp(0.0, range);
         }
@@ -948,6 +952,7 @@ impl Scene {
         let range = self.scroll_range(tag);
         if let Some(view) = self.views.get_mut(&tag) {
             if to_end {
+                view.by_user = false;
                 view.scroll = range;
                 view.scroll_target = range;
             } else {
@@ -957,13 +962,17 @@ impl Scene {
         }
     }
 
-    /// JS shows a row, which the keyboard may have shown already.
-    pub fn scroll_to(&mut self, tag: i32, y: f32) {
+    /// JS shows a row, which the keyboard may have shown already. `smooth`
+    /// glides there.
+    pub fn scroll_to(&mut self, tag: i32, y: f32, smooth: bool) {
         let range = self.scroll_range(tag);
         if let Some(view) = self.views.get_mut(&tag) {
             view.to_end = 0.0;
-            view.scroll = y.clamp(0.0, range);
-            view.scroll_target = view.scroll;
+            view.by_user = false;
+            view.scroll_target = y.clamp(0.0, range);
+            if !smooth {
+                view.scroll = view.scroll_target;
+            }
         }
     }
 
@@ -983,6 +992,7 @@ impl Scene {
                 continue;
             }
             view.scroll_target = target;
+            view.by_user = true;
             view.to_end = 0.0;
             if !smooth {
                 view.scroll = target;
@@ -1017,6 +1027,10 @@ impl Scene {
         moving
     }
 
+    pub fn scrolled_by_user(&self, tag: i32) -> bool {
+        self.views.get(&tag).is_some_and(|view| view.by_user)
+    }
+
     pub fn offsets(&self) -> Vec<(i32, f32)> {
         self.scrolls
             .iter()
@@ -1026,23 +1040,26 @@ impl Scene {
 
     /// The views under (x, y), from the root to the deepest. As in a browser,
     /// what a box lets out of it is hit there too, unless the box clips; with
-    /// `pointer-events: none`, neither a view nor what it holds is.
+    /// `pointer-events: none`, neither a view nor what it holds is, but for
+    /// what takes them back.
     pub fn path_at(&self, x: f32, y: f32) -> Vec<i32> {
         let mut path = Vec::new();
         if let Some(root) = self.root {
-            self.descend(root, x, y, &mut path);
+            self.descend(root, x, y, false, &mut path);
         }
         path
     }
 
     /// Adds `tag` and what it holds under (x, y), its parent's coordinates, to
     /// `path`; whether there was any.
-    fn descend(&self, tag: i32, x: f32, y: f32, path: &mut Vec<i32>) -> bool {
+    fn descend(&self, tag: i32, x: f32, y: f32, through: bool, path: &mut Vec<i32>) -> bool {
         let Some(view) = self.views.get(&tag) else {
             return false;
         };
-        let through = view.says.as_ref().is_some_and(|says| says.through);
-        if through || !view.animated.visible {
+        let says = view.says.as_ref();
+        let through = says.and_then(|says| says.through).unwrap_or(through);
+        // A layer on its way out takes nothing, whatever it holds.
+        if !view.animated.visible || (through && says.is_some_and(|says| says.layer)) {
             return false;
         }
         let x = x - view.frame[0] - view.animated.translate.0;
@@ -1056,11 +1073,12 @@ impl Scene {
             .children
             .iter()
             .rev()
-            .any(|child| self.descend(*child, x, y + view.scroll, path));
-        if !within && !covers {
+            .any(|child| self.descend(*child, x, y + view.scroll, through, path));
+        let hit = within || (covers && !through);
+        if !hit {
             path.pop();
         }
-        within || covers
+        hit
     }
 }
 
@@ -1217,6 +1235,23 @@ mod tests {
         }
         assert!(frames > 3);
         assert_eq!(scene.offsets(), [(3, 100.0)]);
+    }
+
+    #[test]
+    fn a_scroll_is_the_user_s_or_the_app_s() {
+        let (_, mut scene) = page();
+        scene.scroll_to(3, 80.0, false);
+        assert!(!scene.scrolled_by_user(3));
+        scene.wheel(10.0, 200.0, 20.0, false);
+        assert!(scene.scrolled_by_user(3));
+        // A list that corrects its place does not take it over.
+        scene.scroll_by(3, 5.0, false);
+        assert!(scene.scrolled_by_user(3));
+        scene.scroll_to(3, 300.0, true);
+        assert!(!scene.scrolled_by_user(3));
+        assert_eq!(scene.offsets(), [(3, 105.0)]);
+        while scene.glide(1.0 / 60.0) {}
+        assert_eq!(scene.offsets(), [(3, 300.0)]);
     }
 
     #[test]
@@ -1414,6 +1449,14 @@ mod tests {
             ["c",4,"RCTView",{"height":40}],["k",3,[4]],["k",1,[2,3]],["r",1]]"#,
         );
         assert_eq!(scene.path_at(5.0, 5.0), [1, 2]);
+        // What it holds may take the mouse back, on itself alone.
+        commit(
+            &mut host,
+            &mut scene,
+            r#"[["u",4,{"width":50,"semantics":{"through":false}}]]"#,
+        );
+        assert_eq!(scene.path_at(5.0, 5.0), [1, 3, 4]);
+        assert_eq!(scene.path_at(70.0, 5.0), [1, 2]);
         // Nor is a layer the app's page.
         assert_eq!(scene.page(), Some(1));
         commit(
@@ -1422,6 +1465,13 @@ mod tests {
             r#"[["u",3,{"semantics":{"layer":true}}]]"#,
         );
         assert_eq!(scene.page(), Some(2));
+        // Nor does anything in a layer on its way out take it.
+        commit(
+            &mut host,
+            &mut scene,
+            r#"[["u",3,{"semantics":{"layer":true,"through":true}}]]"#,
+        );
+        assert_eq!(scene.path_at(5.0, 5.0), [1, 2]);
     }
 
     #[test]

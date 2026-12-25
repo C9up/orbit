@@ -61,6 +61,28 @@ describe("the words a slot gives", () => {
 		]);
 	});
 
+	it("have the room their padding asks for, in a box of their own", () => {
+		useStyles(
+			table({
+				...under,
+				class: "roomy",
+				declarations: [["padding-inline", "8px"]],
+			}),
+		);
+		const { host } = show(
+			html`<div><p class=${() => "roomy"}>${() => [html`<b>a</b>`, " c"]}</p><p>b</p></div>`,
+		);
+		const texts = host.all("RCTText");
+		// All its words in one text, whatever gives them.
+		expect(texts.map(([tag]) => host.text(tag))).toEqual(["a c", "b"]);
+		for (const [, text] of texts)
+			expect(text.props.paddingHorizontal).toBeUndefined();
+		const padded = host
+			.all("RCTView")
+			.filter(([, view]) => view.props.paddingHorizontal === 8);
+		expect(padded.map(([, view]) => view.children)).toEqual([[texts[0]?.[0]]]);
+	});
+
 	it("are told monospaced, coloured behind, and sized by their digits", () => {
 		useStyles(
 			table(

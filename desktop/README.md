@@ -263,11 +263,15 @@ mouse ignores the latter.
 
 `@wheel` is a trackpad moved sideways, or the wheel with Shift: `deltaX`, in px.
 Up and down scrolls by itself. `revealEnd(id)` scrolls to the end what scrolls in
-an element, a log that grows.
+an element, a log that grows; `scrollTo(id, y, { smooth })` to a place in it.
+`scrollOf(id)` says how far it is, of how much, and `watchScroll(id, listener)`
+tells each scroll, and whether it was the user's. `boxOfEach(ids)` is `boxOf` for
+many elements in one question.
 
 `<input type="checkbox">` and `type="radio"` are pressed, by the mouse, the
 keyboard or their `<label>`; `checked:` and `peer-checked:` follow.
-`pointer-events-none` lets the mouse through, and what sticks out of a box is
+`pointer-events-none` lets the mouse through, but for what is
+`pointer-events-auto` in it, and what sticks out of a box is
 pressed there too, unless the box clips. `<input type="range">` is pressed,
 dragged, or moved by the arrows, Page Up, Page Down, Home and End.
 

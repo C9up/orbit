@@ -351,11 +351,18 @@ export class NativeNode {
 	/** A scroll view's offset (dp), as last heard from the host. */
 	scrollTop = 0;
 
-	/** Scroll this scroll view to `y` dp; the host tells of it later. */
-	scrollTo(host: OrbitHost, y: number): void {
-		if (host.scrollTo) host.scrollTo(this.tag, y);
+	/** Its last scroll was the user's, not the app's. */
+	scrolledByUser = false;
+
+	/**
+	 * Scroll this scroll view to `y` dp; the host tells of it later. `smooth`
+	 * glides there, on a host that can.
+	 */
+	scrollTo(host: OrbitHost, y: number, smooth = false): void {
+		if (host.scrollTo) host.scrollTo(this.tag, y, smooth);
 		else host.scroll(this.tag, y - this.scrollTop, false);
-		this.scrollTop = y;
+		// Under way, it is where the host last said.
+		if (!smooth || !host.scrollTo) this.scrollTop = y;
 	}
 	/** On a host that says them. */
 	states: States | null = null;

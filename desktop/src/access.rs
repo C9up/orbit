@@ -25,8 +25,9 @@ pub struct Says {
     pub keys: bool,
     pub disabled: bool,
     pub hidden: bool,
-    /// `pointer-events: none`: the mouse goes through it.
-    pub through: bool,
+    /// `pointer-events: none`: the mouse goes through it, and through what it
+    /// holds but for what says false.
+    pub through: Option<bool>,
     /// Floats above the app (`overlay()`).
     pub layer: bool,
     pub modal: bool,
@@ -64,7 +65,7 @@ impl Says {
             keys: flag("keys"),
             disabled: flag("disabled"),
             hidden: flag("hidden"),
-            through: flag("through"),
+            through: said["through"].as_bool(),
             layer: flag("layer"),
             modal: flag("modal"),
             tabindex: said["tabindex"].as_i64(),

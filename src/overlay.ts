@@ -13,6 +13,7 @@ import {
 	afterCommit,
 	attentionTo,
 	namedNode,
+	namedNodes,
 	onEveryCommit,
 	treeHost,
 } from "./commit.js";
@@ -98,23 +99,40 @@ export function overlay(
 	return open(content, options);
 }
 
-/** @internal `boxOf`, of a node. */
-export function boxesOf(node: NativeNode | null): Box | null {
-	if (!node) return null;
-	const boxes: unknown = JSON.parse(treeHost().layout(`[${node.tag}]`));
-	const box: unknown = Array.isArray(boxes) ? boxes[0] : null;
-	if (!Array.isArray(box)) return null;
-	const [x, y, width, height] = box.map(Number);
-	if (
-		x === undefined ||
-		y === undefined ||
-		width === undefined ||
-		height === undefined
-	)
-		return null;
+type Frame = [x: number, y: number, width: number, height: number];
+
+/** Where nodes were laid out, scrolls left out, asked of the host at once. */
+function framesOf(
+	nodes: ReadonlyArray<NativeNode | null>,
+): Array<Frame | null> {
+	const tags = nodes.map((node) => node?.tag ?? -1);
+	const frames: unknown = JSON.parse(treeHost().layout(JSON.stringify(tags)));
+	return tags.map((_, at) => {
+		const frame: unknown = Array.isArray(frames) ? frames[at] : null;
+		if (!Array.isArray(frame) || frame.length < 4) return null;
+		const [x, y, width, height] = frame.map(Number);
+		return [x ?? 0, y ?? 0, width ?? 0, height ?? 0];
+	});
+}
+
+function placed(node: NativeNode | null, frame: Frame | null): Box | null {
+	if (!node || !frame) return null;
+	const [x, y, width, height] = frame;
 	let scrolled = 0;
 	for (let at = node.parent; at; at = at.parent) scrolled += at.scrollTop;
 	return { x, y: y - scrolled, width, height };
+}
+
+/** @internal `boxOf`, of a node. */
+export function boxesOf(node: NativeNode | null): Box | null {
+	return node && placed(node, framesOf([node])[0] ?? null);
+}
+
+/** `boxOf`, of many elements at once: cheaper than one by one. */
+export function boxOfEach(ids: readonly string[]): Array<Box | null> {
+	const nodes = namedNodes(ids);
+	const frames = framesOf(nodes);
+	return nodes.map((node, at) => placed(node, frames[at] ?? null));
 }
 
 /**
@@ -157,6 +175,22 @@ export function reveal(id: string, key?: unknown): void {
  * inside, to its end as of the next commit: a log that grows.
  */
 export function revealEnd(id: string): void {
+	afterCommit(() => {
+		const scroller = scrollerIn(id);
+		if (scroller) treeHost().scroll(scroller.tag, 0, true);
+	});
+}
+
+/** How far a scroll view is scrolled, in dp. */
+export interface Scroll {
+	top: number;
+	/** What shows of its content, and all of it. */
+	height: number;
+	content: number;
+}
+
+/** The scroll view in the element with this `id`: itself, or the first inside. */
+function scrollerIn(id: string): NativeNode | null {
 	const within = (node: NativeNode): NativeNode | null => {
 		if (node.viewName === "RCTScrollView") return node;
 		for (const child of node.flatChildren()) {
@@ -165,10 +199,57 @@ export function revealEnd(id: string): void {
 		}
 		return null;
 	};
-	afterCommit(() => {
-		const node = namedNode(id);
-		const scroller = node && within(node);
-		if (scroller) treeHost().scroll(scroller.tag, 0, true);
+	const node = namedNode(id);
+	return node && within(node);
+}
+
+function scrollState(scroller: NativeNode): Scroll | null {
+	const [port, inner] = framesOf([scroller, ...scroller.flatChildren()]);
+	if (!port) return null;
+	return {
+		top: scroller.scrollTop,
+		height: port[3],
+		content: inner ? inner[1] + inner[3] - port[1] : 0,
+	};
+}
+
+/**
+ * How far what scrolls in the element with this `id`, itself or the first
+ * thing inside, is scrolled, as of the last commit; null when nothing does.
+ */
+export function scrollOf(id: string): Scroll | null {
+	const scroller = scrollerIn(id);
+	return scroller && scrollState(scroller);
+}
+
+/**
+ * Scroll it to `y`, no further than its end; `smooth` glides there where the
+ * host can.
+ */
+export function scrollTo(
+	id: string,
+	y: number,
+	options: { smooth?: boolean } = {},
+): void {
+	const scroller = scrollerIn(id);
+	const now = scroller && scrollState(scroller);
+	if (!scroller || !now) return;
+	const to = Math.max(0, Math.min(y, now.content - now.height));
+	scroller.scrollTo(treeHost(), to, options.smooth);
+}
+
+/**
+ * Call `listener` each time it is scrolled, by the user (`byUser`) or by the
+ * app, until the function returned is called.
+ */
+export function watchScroll(
+	id: string,
+	listener: (scroll: Scroll, byUser: boolean) => void,
+): () => void {
+	return attentionTo("scroll", (target) => {
+		if (!target || target !== scrollerIn(id)) return;
+		const now = scrollState(target);
+		if (now) listener(now, target.scrolledByUser);
 	});
 }
 

@@ -58,6 +58,7 @@ pub enum Post {
     ScrollTo {
         tag: i32,
         y: f32,
+        smooth: bool,
     },
     /// An image a view waits for (images.rs).
     Image {
@@ -1310,7 +1311,7 @@ impl App {
                     }
                 }
                 Post::Scroll { tag, by, to_end } => self.scene.scroll_by(tag, by, to_end),
-                Post::ScrollTo { tag, y } => self.scene.scroll_to(tag, y),
+                Post::ScrollTo { tag, y, smooth } => self.scene.scroll_to(tag, y, smooth),
                 Post::Image { key, image } => self.scene.images.loaded(&key, image),
                 Post::Listened => self.untold = true,
                 Post::Asked(request) => self.asked(request),
@@ -1367,7 +1368,11 @@ impl App {
                     kind: "topScroll".to_owned(),
                     x: 0.0,
                     y: f64::from(*y),
-                    data: String::new(),
+                    data: if self.scene.scrolled_by_user(*tag) {
+                        "user".to_owned()
+                    } else {
+                        String::new()
+                    },
                 });
             }
         }

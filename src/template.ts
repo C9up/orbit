@@ -890,14 +890,34 @@ function lazyRegion(
 	const measured = signal(0);
 	let placed: Array<[unknown, Region]> = [];
 
+	/** The last list read, its keys, and the same as a set. */
+	let known: { items: readonly unknown[]; keys: unknown[]; set: Set<unknown> } =
+		{
+			items: [],
+			keys: [],
+			set: new Set(),
+		};
 	const keys = memo(() => {
-		const all = readEachItems(list.items).map((item, index) =>
-			list.key(item, index),
+		const items = readEachItems(list.items);
+		// Rows added at the end, as a log's are: only theirs are asked for. The
+		// same array again may hold other rows, or a key read a signal.
+		const old = known.items;
+		let same = 0;
+		if (items !== old && items.length >= old.length)
+			while (same < old.length && Object.is(items[same], old[same])) same++;
+		const grows = same > 0 && same === old.length;
+		const added = (grows ? items.slice(same) : items).map((item, index) =>
+			list.key(item, grows ? same + index : index),
 		);
-		if (new Set(all).size !== all.length) {
+		const all = grows ? known.keys.concat(added) : added;
+		const set = grows ? known.set : new Set<unknown>();
+		for (const key of added) set.add(key);
+		if (set.size !== all.length) {
+			known = { items: [], keys: [], set: new Set() };
 			const duplicate = all.find((key, i) => all.indexOf(key) !== i);
 			throw new E_ORBIT_DUPLICATE_KEY([String(duplicate)]);
 		}
+		known = { items, keys: all, set };
 		return all;
 	});
 	const win = memo(
@@ -1102,6 +1122,9 @@ function lazyRegion(
 						setTimeout(run, 0);
 					};
 		const onScroll = (y: number) => {
+			// A commit may come before the frame below: it must not bring the
+			// user back to the end they are leaving.
+			if (y < offset - 0.5 && scroller.scrolledByUser) pinned = false;
 			offset = y;
 			if (scheduled) return;
 			scheduled = true;
@@ -1635,7 +1658,7 @@ function withSemantics(
 		attrs.keys !== null,
 		attrs.attributes.keys(),
 		(name) => attributeOf(attrs, name),
-		() => s.computed().through === true,
+		() => s.computed().through,
 	);
 	return node;
 }
@@ -3142,19 +3165,25 @@ function element(
 	// `inline-flex` lays out what a flex container holds, words included.
 	const isText = TEXT_BLOCK.has(el.tag) || isInline(el);
 	if (isText && !textBox && !first.flex) {
-		const node = new NativeNode(
+		// Hosts draw a text from its corner: room around one takes a view.
+		const padded = Object.entries(first.box).some(
+			([key, value]) => key.startsWith("padding") && value !== 0,
+		);
+		const words = new NativeNode(
 			"RCTText",
 			{},
 			textChildren(el.children, values, childCtx(s, ctx, own)),
 		);
-		node.props = flatten(
-			bindStyle(node, () => {
+		words.props = flatten(
+			bindStyle(words, () => {
 				const c = s.computed();
-				return textProps(
-					merged(merged(merged(ctx.text(), own), c.text), boxOf(c, ctx)),
-				);
+				const text = merged(merged(ctx.text(), own), c.text);
+				return textProps(padded ? text : merged(text, boxOf(c, ctx)));
 			}),
 		);
+		const node = padded ? new NativeNode("RCTView", {}, [words]) : words;
+		if (padded)
+			node.props = flatten(bindStyle(node, () => boxOf(s.computed(), ctx)));
 		withEvents(withSemantics(node, el, attrs, s), attrs);
 		if (el.tag === "label") labelPress(node, attrs);
 		return node;
