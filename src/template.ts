@@ -3304,6 +3304,7 @@ const SVG_ATTRS = new Set([
 	"stroke-linecap",
 	"stroke-linejoin",
 	"stroke-miterlimit",
+	"stroke-dasharray",
 	"fill-rule",
 	"fill-opacity",
 	"stroke-opacity",

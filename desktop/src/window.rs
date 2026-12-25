@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use accesskit::{Action, ActionData, ActionRequest, TreeUpdate};
 use orbit_host::{gesture, motion};
 use serde_json::Value;
+use vello::kurbo::{Affine, Point, Rect};
 use vello::peniko::color::palette::css::WHITE;
 use vello::util::{RenderContext, RenderSurface};
 use vello::wgpu::{self, CurrentSurfaceTexture, PresentMode};
@@ -400,6 +401,13 @@ struct App {
     failure: Option<String>,
 }
 
+/// A box of a view's own space in the window: x, y, width, height.
+fn shown_at(place: Affine, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
+    let (x, y, w, h) = (f64::from(x), f64::from(y), f64::from(w), f64::from(h));
+    let shown = place.transform_rect_bbox(Rect::new(x, y, x + w, y + h));
+    [shown.x0, shown.y0, shown.width(), shown.height()].map(|v| v as f32)
+}
+
 /// Run the window until it closes. Blocks: call it on the main thread.
 pub fn run(options: Options) -> Result<Report, String> {
     gesture::with(|g| g.mouse = true);
@@ -742,12 +750,13 @@ impl App {
 
     /// A press of `tag`, from the keyboard or from a screen reader.
     fn press(&mut self, tag: i32) {
-        let origin = self.scene.origin_of(tag);
+        let place = self.scene.place_of(tag);
         let size = self.scene.views.get(&tag).map(|view| view.frame);
-        let (Some((x, y)), Some([_, _, w, h])) = (origin, size) else {
+        let (Some(place), Some([_, _, w, h])) = (place, size) else {
             return;
         };
-        let middle = serde_json::json!({ "pageX": x + w / 2.0, "pageY": y + h / 2.0 });
+        let at = place * Point::new(f64::from(w / 2.0), f64::from(h / 2.0));
+        let middle = serde_json::json!({ "pageX": at.x, "pageY": at.y });
         Self::tell(tag, "topPress", middle.to_string());
     }
 
@@ -822,6 +831,17 @@ impl App {
         });
     }
 
+    /// Tell JS of a wheel no view took.
+    fn tell_wheel(&self, by: (f32, f32), keys: ModifiersState) {
+        let (x, y) = self.cursor;
+        let on = self.scene.path_at(x, y).last().copied().unwrap_or(0);
+        let data = serde_json::json!({
+            "pageX": x, "pageY": y, "ctrlKey": keys.control_key(),
+            "shiftKey": keys.shift_key(), "metaKey": keys.super_key(),
+        });
+        Self::tell_at(on, "topWheel", by, data.to_string());
+    }
+
     /// Tell JS what files are dragged over, and of those dropped.
     fn attend_drag(&mut self, event_loop: &ActiveEventLoop) {
         if self.dragging.is_none() && self.dropped.is_empty() {
@@ -860,11 +880,11 @@ impl App {
             return Self::tell_menu(on.unwrap_or(0), (x, y));
         };
         self.focus(Some(tag), false);
-        let Some(origin) = self.scene.origin_of(tag) else {
+        let Some((within_x, within_y)) = self.scene.within(tag, x, y) else {
             return;
         };
         if let Some(field) = self.scene.field(tag) {
-            field.right_click(x - origin.0, y - origin.1);
+            field.right_click(within_x, within_y);
         }
         self.changed();
         self.open_menu((x, y), 0.0);
@@ -874,17 +894,18 @@ impl App {
     /// under what has the keyboard.
     fn menu_key(&mut self) {
         let Some(tag) = self.scene.focus else { return };
-        let Some((x, y)) = self.scene.origin_of(tag) else {
+        let Some(place) = self.scene.place_of(tag) else {
             return;
         };
         let height = self.scene.views.get(&tag).map_or(0.0, |v| v.frame[3]);
         let Some(field) = self.scene.field(tag) else {
-            return Self::tell_menu(tag, (x, y + height));
+            let [x, y, ..] = shown_at(place, [0.0, height, 0.0, 0.0]);
+            return Self::tell_menu(tag, (x, y));
         };
         field.settle();
-        let [left, top, _, height] = field.ime_area();
+        let [x, y, _, height] = shown_at(place, field.ime_area());
         self.changed();
-        self.open_menu((x + left, y + top), height);
+        self.open_menu((x, y), height);
         if let Some(menu) = &mut self.menu {
             menu.end(false);
         }
@@ -1261,7 +1282,7 @@ impl App {
         let (x, y) = self.cursor;
         self.focus(field.or_else(|| self.scene.focusable_at(x, y)), false);
         self.selecting = field;
-        let Some((tag, origin)) = field.and_then(|tag| Some((tag, self.scene.origin_of(tag)?)))
+        let Some((tag, at)) = field.and_then(|tag| Some((tag, self.scene.within(tag, x, y)?)))
         else {
             self.clicked = None;
             return false;
@@ -1278,7 +1299,7 @@ impl App {
         self.clicked = Some((Instant::now(), (x, y), clicks));
         let shift = self.modifiers.shift_key();
         if let Some(field) = self.scene.field(tag) {
-            field.click(x - origin.0, y - origin.1, clicks, shift);
+            field.click(at.0, at.1, clicks, shift);
         }
         self.changed();
         true
@@ -1286,9 +1307,9 @@ impl App {
 
     fn drag(&mut self, tag: i32) {
         let (x, y) = self.cursor;
-        if let Some(origin) = self.scene.origin_of(tag) {
+        if let Some((x, y)) = self.scene.within(tag, x, y) {
             if let Some(field) = self.scene.field(tag) {
-                field.drag(x - origin.0, y - origin.1);
+                field.drag(x, y);
             }
             self.changed();
         }
@@ -1316,15 +1337,14 @@ impl App {
 
         let mut area = None;
         if let Some(tag) = self.scene.focus {
-            let origin = self.scene.origin_of(tag);
+            let place = self.scene.place_of(tag);
             let size = self.scene.views.get(&tag).map(|view| view.frame);
-            if let (Some((x, y)), Some([_, _, w, h]), Some(field)) =
-                (origin, size, self.scene.field(tag))
+            if let (Some(place), Some([_, _, w, h]), Some(field)) =
+                (place, size, self.scene.field(tag))
             {
                 if !field.is_secret() {
                     field.arrange(w, h);
-                    let [left, top, w, h] = field.ime_area();
-                    area = Some([x + left, y + top, w, h]);
+                    area = Some(shown_at(place, field.ime_area()));
                 }
             }
         }
@@ -1692,6 +1712,11 @@ impl ApplicationHandler<()> for App {
             }
             // One event a file: told together, before the loop waits.
             WindowEvent::DroppedFile(path) => self.dropped.push(path),
+            // macOS: two fingers apart, told as browsers do, a wheel with Ctrl.
+            WindowEvent::PinchGesture { delta, .. } => {
+                let dy = -(1.0 + delta).max(0.1).log2() * 50.0;
+                self.tell_wheel((0.0, dy as f32), ModifiersState::CONTROL);
+            }
             WindowEvent::MouseWheel { delta, .. } => {
                 self.close_menu(false);
                 let (mut dx, mut dy, smooth) = match delta {
@@ -1708,12 +1733,12 @@ impl ApplicationHandler<()> for App {
                     (dx, dy) = (dy, 0.0);
                 }
                 let (x, y) = self.cursor;
-                if dx.abs() > dy.abs() {
-                    // No view scrolls sideways: the app is told.
-                    let on = self.scene.path_at(x, y).last().copied().unwrap_or(0);
-                    return Self::tell_at(on, "topWheel", (dx, dy), String::new());
+                // No view scrolls sideways, and with Ctrl the wheel zooms: the
+                // app is told, as of what scrolls nothing.
+                let zooms = self.modifiers.control_key() || self.modifiers.super_key();
+                if dx.abs() > dy.abs() || zooms || !self.scene.wheel(x, y, dy, smooth) {
+                    return self.tell_wheel((dx, dy), self.modifiers);
                 }
-                self.scene.wheel(x, y, dy, smooth);
                 self.redraw();
             }
             _ => {}

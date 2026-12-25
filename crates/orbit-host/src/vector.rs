@@ -75,7 +75,7 @@ enum PaintValue {
 }
 
 /// What a `g` hands down to what it holds.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Inherited {
     fill: PaintValue,
     stroke: PaintValue,
@@ -83,6 +83,8 @@ struct Inherited {
     cap: u8,
     join: u8,
     miter: f64,
+    /// `stroke-dasharray`, an even count of lengths; empty for a solid line.
+    dashes: Vec<f64>,
     fill_rule: u8,
     fill_opacity: f64,
     stroke_opacity: f64,
@@ -101,6 +103,7 @@ impl Default for Inherited {
             cap: 0,
             join: 0,
             miter: 4.0,
+            dashes: Vec::new(),
             fill_rule: 0,
             fill_opacity: 1.0,
             stroke_opacity: 1.0,
@@ -187,7 +190,14 @@ pub fn encode(vector: &Value, warnings: &mut Vec<String>) -> Vec<u8> {
     match inherit(Inherited::default(), attrs) {
         Ok(inherited) => {
             for child in children_of(root) {
-                walk(child, inherited, current, &mut shapes, &mut count, warnings);
+                walk(
+                    child,
+                    inherited.clone(),
+                    current,
+                    &mut shapes,
+                    &mut count,
+                    warnings,
+                );
             }
         }
         Err(e) => warn(warnings, format!("{e}: the drawing is left out")),
@@ -277,6 +287,17 @@ fn inherit(mut st: Inherited, attrs: &Map<String, Value>) -> Result<Inherited, S
     if let Some(m) = attr_num(attrs, "stroke-miterlimit") {
         st.miter = m.max(1.0);
     }
+    if let Some(text) = attr_str(attrs, "stroke-dasharray") {
+        // `none`, or in error: solid, as when nothing in it has a length.
+        let mut dashes = numbers(text).unwrap_or_default();
+        if dashes.iter().any(|v| *v < 0.0) || dashes.iter().sum::<f64>() <= 0.0 {
+            dashes.clear();
+        }
+        if dashes.len() % 2 == 1 {
+            dashes.extend_from_within(..);
+        }
+        st.dashes = dashes;
+    }
     if let Some(rule) = attr_str(attrs, "fill-rule") {
         st.fill_rule = u8::from(rule == "evenodd");
     }
@@ -321,7 +342,7 @@ fn walk(
     match tag {
         "g" => {
             for child in children_of(node) {
-                walk(child, st, current, out, count, warnings);
+                walk(child, st.clone(), current, out, count, warnings);
             }
             return;
         }
@@ -422,6 +443,26 @@ fn walk(
     if fill == 0 && (stroke == 0 || st.stroke_width == 0.0) {
         return;
     }
+    if stroke != 0 && !st.dashes.is_empty() {
+        let dashes: Vec<f64> = st.dashes.iter().map(|v| v * m.scale()).collect();
+        if let Some(cut) = dashed(&path, &dashes) {
+            if fill != 0 {
+                shape(&path, fill, 0, width, &st, out);
+                *count += 1;
+            }
+            if !cut.verbs.is_empty() {
+                shape(&cut, 0, stroke, width, &st, out);
+                *count += 1;
+            }
+            return;
+        }
+    }
+    shape(&path, fill, stroke, width, &st, out);
+    *count += 1;
+}
+
+/// Write one shape in the encoding above.
+fn shape(path: &PathOut, fill: i32, stroke: i32, width: f32, st: &Inherited, out: &mut Vec<u8>) {
     out.extend_from_slice(&fill.to_le_bytes());
     out.push(st.fill_rule);
     out.extend_from_slice(&stroke.to_le_bytes());
@@ -432,7 +473,7 @@ fn walk(
     out.push(u8::from(st.crisp));
     out.extend_from_slice(&(path.verbs.len() as i32).to_le_bytes());
     let mut p = 0;
-    for verb in path.verbs {
+    for &verb in &path.verbs {
         out.push(verb);
         let n = match verb {
             VERB_MOVE | VERB_LINE => 2,
@@ -445,7 +486,102 @@ fn walk(
         }
         p += n;
     }
-    *count += 1;
+}
+
+/// A path cut into this many dashes at most: past it, it is drawn solid.
+const MAX_DASHES: f64 = 10_000.0;
+
+/// How many lines a curve is cut into to be measured.
+const CURVE_STEPS: usize = 24;
+
+/// The dashes of `path`, as lines; None when there would be too many.
+fn dashed(path: &PathOut, dashes: &[f64]) -> Option<PathOut> {
+    let lines = flat(path);
+    let length: f64 = lines
+        .iter()
+        .flat_map(|line| line.windows(2))
+        .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+        .sum();
+    let pattern: f64 = dashes.iter().sum();
+    if length / pattern * dashes.len() as f64 > MAX_DASHES {
+        return None;
+    }
+    let mut out = PathOut::default();
+    let m = Matrix::IDENTITY;
+    for line in lines {
+        let (mut at, mut left) = (0, dashes[0]);
+        if let Some(first) = line.first() {
+            out.push(VERB_MOVE, &m, &[*first]);
+        }
+        for w in line.windows(2) {
+            let ((x, y), (to_x, to_y)) = (w[0], w[1]);
+            let long = (to_x - x).hypot(to_y - y);
+            let mut done = 0.0;
+            while long - done > left {
+                done += left;
+                let point = (x + (to_x - x) * done / long, y + (to_y - y) * done / long);
+                // Even ones are drawn, odd ones are the gaps between.
+                let verb = if at % 2 == 0 { VERB_LINE } else { VERB_MOVE };
+                out.push(verb, &m, &[point]);
+                at = (at + 1) % dashes.len();
+                left = dashes[at];
+            }
+            left -= long - done;
+            if at % 2 == 0 {
+                out.push(VERB_LINE, &m, &[(to_x, to_y)]);
+            }
+        }
+    }
+    Some(out)
+}
+
+/// The path's parts, each as the points of straight lines.
+fn flat(path: &PathOut) -> Vec<Vec<(f64, f64)>> {
+    let mut points = path
+        .points
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|[x, y]| (f64::from(*x), f64::from(*y)));
+    let mut next = || points.next().unwrap_or_default();
+    let mut lines: Vec<Vec<(f64, f64)>> = Vec::new();
+    for &verb in &path.verbs {
+        if verb == VERB_MOVE {
+            lines.push(vec![next()]);
+            continue;
+        }
+        let Some(line) = lines.last_mut() else { break };
+        let from = line.last().copied().unwrap_or_default();
+        match verb {
+            VERB_LINE => line.push(next()),
+            VERB_CLOSE => {
+                let first = line[0];
+                line.push(first);
+                lines.push(vec![first]);
+            }
+            _ => {
+                // A quad is the cubic whose handles are two thirds to its own.
+                let (a, b, to) = if verb == VERB_CUBIC {
+                    (next(), next(), next())
+                } else {
+                    let (c, to) = (next(), next());
+                    let part = |p: (f64, f64)| {
+                        (p.0 + (c.0 - p.0) * 2.0 / 3.0, p.1 + (c.1 - p.1) * 2.0 / 3.0)
+                    };
+                    (part(from), part(to), to)
+                };
+                for step in 1..=CURVE_STEPS {
+                    let t = step as f64 / CURVE_STEPS as f64;
+                    let u = 1.0 - t;
+                    let mix = |p: f64, a: f64, b: f64, q: f64| {
+                        u * u * u * p + 3.0 * u * u * t * a + 3.0 * u * t * t * b + t * t * t * q
+                    };
+                    line.push((mix(from.0, a.0, b.0, to.0), mix(from.1, a.1, b.1, to.1)));
+                }
+            }
+        }
+    }
+    lines
 }
 
 /// A paint as ARGB with `opacity` folded into its alpha; 0 for none.
@@ -1046,6 +1182,23 @@ mod tests {
         let (count, _) =
             one(json!({ "t": "rect", "a": { "width": "4", "height": "4", "opacity": "NaN" } }));
         assert_eq!(count, 2);
+    }
+
+    #[test]
+    fn a_dashed_line_is_cut_and_its_fill_is_not() {
+        let mut path = PathOut::default();
+        path_data("M0 0 L10 0 L10 10", &Matrix::IDENTITY, &mut path).unwrap();
+        let cut = dashed(&path, &[4.0, 3.0]).unwrap();
+        // 0-4, then 7-11 around the corner, then 14-18.
+        assert_eq!(
+            cut.points,
+            [0., 0., 4., 0., 7., 0., 10., 0., 10., 1., 10., 4., 10., 8.]
+        );
+        assert!(dashed(&path, &[1e-9, 1e-9]).is_none());
+        let circle = |dash: &str| {
+            one(json!({ "t": "circle", "a": { "r": 9, "fill": -1, "stroke": -1, "stroke-dasharray": dash } })).0
+        };
+        assert_eq!(circle("5"), circle("none") + 1);
     }
 
     #[test]

@@ -117,6 +117,15 @@ describe("a file of the user", () => {
 	});
 });
 
+it("a wheel with Ctrl says where the pointer is", () => {
+	const said: unknown[] = [];
+	const { send } = show(
+		html`<div @wheel=${(event: WheelEvent) => said.push([event.deltaY, event.ctrlKey, event.metaKey, event.pageX])}><div id="in"></div></div>`,
+	);
+	send("in", "topWheel", '{"pageX":7,"pageY":8,"ctrlKey":true}', 0, -40);
+	expect(said).toEqual([[-40, true, false, 7]]);
+});
+
 it("a sideways wheel goes to the nearest element that listens", () => {
 	const said: unknown[] = [];
 	const { send } = show(
