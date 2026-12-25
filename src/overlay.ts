@@ -18,7 +18,7 @@ import {
 	treeHost,
 } from "./commit.js";
 import { E_ORBIT_NOT_MOUNTED } from "./errors.js";
-import { EXIT_MARGIN, exitOf } from "./finish.js";
+import { EXIT_MARGIN, exitOf, turnedBy } from "./finish.js";
 import type { NativeNode } from "./node.js";
 import { viewportSize } from "./styles.js";
 
@@ -26,8 +26,11 @@ import { viewportSize } from "./styles.js";
 export interface Box {
 	x: number;
 	y: number;
+	/** As laid out: it shows `scale` times as wide, and as high. */
 	width: number;
 	height: number;
+	/** What `scale` on it, and around it, comes to; left out when it is 1. */
+	scale?: number;
 }
 
 /** Where a layer goes, in the window. */
@@ -115,30 +118,65 @@ function framesOf(
 	});
 }
 
-function placed(node: NativeNode | null, frame: Frame | null): Box | null {
-	if (!node || !frame) return null;
-	const [x, y, width, height] = frame;
-	let scrolled = 0;
-	for (let at = node.parent; at; at = at.parent) scrolled += at.scrollTop;
-	return { x, y: y - scrolled, width, height };
+/** Where nodes show: scrolled, scaled and turned with what is around them. */
+function boxesOfAll(
+	nodes: ReadonlyArray<NativeNode | null>,
+): Array<Box | null> {
+	const turned = new Set<NativeNode>();
+	for (const node of nodes)
+		for (let at = node; at; at = at.parent) if (turnedBy(at)) turned.add(at);
+	const around = [...turned];
+	const frames = framesOf([...nodes, ...around]);
+	const middles = new Map<NativeNode, [x: number, y: number]>();
+	around.forEach((node, i) => {
+		const frame = frames[nodes.length + i];
+		if (!frame) return;
+		const [x, y, width, height] = frame;
+		middles.set(node, [x + width / 2, y + height / 2]);
+	});
+	return nodes.map((node, i) => {
+		const frame = frames[i];
+		if (!node || !frame) return null;
+		const [left, top, width, height] = frame;
+		// Its middle: the one point a scale and a turn of its own leave alone.
+		let [x, y] = [left + width / 2, top + height / 2];
+		let scale = 1;
+		for (let at: NativeNode | null = node; at; at = at.parent) {
+			if (at !== node) y -= at.scrollTop;
+			const by = turnedBy(at);
+			const middle = middles.get(at);
+			if (!by || !middle) continue;
+			scale *= by.scale;
+			const angle = (by.turn * Math.PI) / 180;
+			const [cos, sin] = [Math.cos(angle), Math.sin(angle)];
+			const [dx, dy] = [(x - middle[0]) * by.scale, (y - middle[1]) * by.scale];
+			x = middle[0] + dx * cos - dy * sin;
+			y = middle[1] + dx * sin + dy * cos;
+		}
+		return {
+			x: x - (width * scale) / 2,
+			y: y - (height * scale) / 2,
+			width,
+			height,
+			...(scale === 1 ? {} : { scale }),
+		};
+	});
 }
 
 /** @internal `boxOf`, of a node. */
 export function boxesOf(node: NativeNode | null): Box | null {
-	return node && placed(node, framesOf([node])[0] ?? null);
+	return node && (boxesOfAll([node])[0] ?? null);
 }
 
 /** `boxOf`, of many elements at once: cheaper than one by one. */
 export function boxOfEach(ids: readonly string[]): Array<Box | null> {
-	const nodes = namedNodes(ids);
-	const frames = framesOf(nodes);
-	return nodes.map((node, at) => placed(node, frames[at] ?? null));
+	return boxesOfAll(namedNodes(ids));
 }
 
 /**
  * Where the element with this `id` is in the window as of the last commit,
- * what scrolled around it counted, a `motion` that moves it not; null when
- * there is none.
+ * what scrolls, scales and turns around it counted, a `motion` that moves it
+ * not; null when there is none.
  */
 export function boxOf(id: string): Box | null {
 	return boxesOf(namedNode(id));
@@ -163,8 +201,9 @@ export function reveal(id: string, key?: unknown): void {
 		scroller = scroller.parent;
 	const [box, seen] = [boxesOf(node), boxesOf(scroller)];
 	if (!scroller || !box || !seen) return;
-	const above = box.y - seen.y;
-	const below = box.y + box.height - seen.y - seen.height;
+	// Scrolling counts in the view's own dp, however large it shows.
+	const above = (box.y - seen.y) / (seen.scale ?? 1);
+	const below = above + box.height - seen.height;
 	const by = above < 0 ? above : Math.max(0, Math.min(below, above));
 	if (by === 0) return;
 	scroller.scrollTo(treeHost(), scroller.scrollTop + by);

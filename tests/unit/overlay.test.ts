@@ -106,6 +106,26 @@ describe("watchBox", () => {
 	});
 });
 
+describe("a box in what is scaled", () => {
+	it("is where it shows, with its size as laid out", () => {
+		const { root } = show(
+			html`<div .style="${"height:100px;transform:translate(0px,0px) scale(0.5)"}">
+				<div class="h-10"></div>
+				<div id="in" class="h-10"></div>
+			</div>`,
+		);
+		root.flush();
+		// About the middle of the 400 x 100 box: (200, 50).
+		expect(boxOf("in")).toEqual({
+			x: 100,
+			y: 45,
+			width: 400,
+			height: 40,
+			scale: 0.5,
+		});
+	});
+});
+
 describe("reveal", () => {
 	it("scrolls a list just enough to show a row", () => {
 		const rows = Array.from(

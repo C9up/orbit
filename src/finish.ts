@@ -237,6 +237,19 @@ export function exitOf(node: NativeNode): number {
 	return Math.max(own, ...node.flatChildren().map(exitOf));
 }
 
+/** The scale and the turn (in degrees) a node shows with, when it has any. */
+export function turnedBy(
+	node: NativeNode,
+): { scale: number; turn: number } | null {
+	const { finish } = node.props;
+	if (typeof finish !== "object" || finish === null) return null;
+	const [scale, turn] = [
+		"scale" in finish ? Number(finish.scale) : 1,
+		"turn" in finish ? Number(finish.turn) : 0,
+	];
+	return scale === 1 && turn === 0 ? null : { scale, turn };
+}
+
 /** Keep what only a desktop is told of a node up to date with its style. */
 export function bindFinish(
 	node: NativeNode,
