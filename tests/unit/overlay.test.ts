@@ -1,5 +1,5 @@
 import { component, html, onUnmount, signal } from "@c9up/aurora/core";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	boxOf,
 	mount,
@@ -9,6 +9,7 @@ import {
 	reveal,
 	textOf,
 	useHost,
+	useStyles,
 	watchBox,
 	windowSize,
 } from "../../src/index.js";
@@ -155,5 +156,83 @@ describe("textOf and windowSize", () => {
 		expect(textOf("greeting").replace(/\s+/g, " ")).toBe("Hello Ana");
 		expect(textOf("none")).toBe("");
 		expect(windowSize()).toEqual(viewport);
+	});
+});
+
+// Last: it puts its own styles in place.
+describe("a closed layer", () => {
+	const out = (state: string) =>
+		html`<div id="panel" class="leaves" data-state="${state}"></div>`;
+
+	function leaving() {
+		const shown = show(html`<div></div>`);
+		useStyles({
+			version: 1,
+			properties: {},
+			inert: [],
+			rules: [
+				{
+					class: "leaves",
+					specificity: 10,
+					declarations: [
+						["animation", "exit 100ms ease"],
+						["--tw-exit-opacity", "0"],
+					],
+				},
+			],
+		});
+		return shown;
+	}
+
+	it("shows until its exit is over, out of reach", () => {
+		vi.useFakeTimers();
+		const { root, layers } = leaving();
+		const close = overlay(() => out("closed"), { at: () => ({ x: 7, y: 8 }) });
+		root.flush();
+		expect(boxOf("panel")).not.toBeNull();
+		close();
+		root.flush();
+		expect(layers()).toMatchObject([
+			{
+				left: 7,
+				opacity: 1,
+				semantics: { layer: true, hidden: true, through: true },
+			},
+		]);
+		expect(boxOf("panel")).toBeNull();
+		vi.advanceTimersByTime(200);
+		root.flush();
+		expect(layers()).toEqual([]);
+		vi.useRealTimers();
+	});
+
+	it("goes at once for another of its name", () => {
+		const { root, layers } = leaving();
+		const options = { at: () => ({ x: 7, y: 8 }), name: "menu" };
+		overlay(() => out("closed"), options)();
+		root.flush();
+		expect(layers()).toHaveLength(1);
+		overlay(() => out("open"), options);
+		root.flush();
+		expect(layers()).toMatchObject([{ semantics: { layer: true } }]);
+		expect(boxOf("panel")).not.toBeNull();
+	});
+
+	it("stays laid out, unseen, when its place says it left", () => {
+		vi.useFakeTimers();
+		const { root, layers } = leaving();
+		const at = signal<Place | null>({ x: 7, y: 8 });
+		overlay(() => out("closed"), { at });
+		root.flush();
+		at({ x: 7, y: 8, leaving: true });
+		root.flush();
+		expect(layers()).toMatchObject([{ opacity: 1, left: 7 }]);
+		vi.advanceTimersByTime(200);
+		root.flush();
+		expect(layers()).toMatchObject([{ opacity: 0 }]);
+		at({ x: 9, y: 8 });
+		root.flush();
+		expect(layers()).toMatchObject([{ opacity: 1, left: 9 }]);
+		vi.useRealTimers();
 	});
 });

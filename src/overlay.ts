@@ -30,6 +30,11 @@ export interface Place {
 	width?: number;
 	/** At most this high: what it holds shrinks, and scrolls if it can. */
 	maxHeight?: number;
+	/**
+	 * It closed, and stays laid out: its exit animations play here, and then it
+	 * does not show, as without a place.
+	 */
+	leaving?: boolean;
 	/** Custom properties for what it holds: `{ "--room": "320px" }`. */
 	vars?: { readonly [name: `--${string}`]: string };
 }
@@ -41,6 +46,11 @@ export interface OverlayOptions {
 	 * `at` the layer covers the window, and takes every press: a dialog's.
 	 */
 	at?: () => Place | null;
+	/**
+	 * What it shows. A layer with the name of one that is closed, and whose exit
+	 * still plays, takes its place at once.
+	 */
+	name?: string;
 }
 
 export type OpenLayer = (
@@ -68,6 +78,10 @@ export function setLayers(next: OpenLayer): void {
  * Show `content` above the app and the layers already open, outside of any
  * scroll or clipping, until the function returned is called. It does not
  * close with the component that opened it: call that from its `onUnmount`.
+ *
+ * What plays an exit animation once closed (`data-closed:animate-out`, its
+ * `data-state` set before the call) is seen to the end; nothing presses,
+ * focuses or finds it by `id` any more. Call the function again to cut it.
  */
 export function overlay(
 	content: () => TemplateResult,
