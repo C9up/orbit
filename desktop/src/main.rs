@@ -33,6 +33,7 @@ mod memory;
 mod menu;
 mod menubar;
 mod modules;
+mod notify;
 mod opened;
 mod paint;
 mod pasted;
@@ -244,6 +245,7 @@ fn main() {
         1
     });
     pasted::forget();
+    notify::leave();
     // An update opens the app again.
     instance::left();
     updates::install();

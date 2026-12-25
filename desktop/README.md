@@ -52,6 +52,7 @@ scroll, gestures, animations   <----  mount operations, motion values
 - `src/paint.rs`: views to vello. `src/text.rs`: measure and layout.
 - `src/field.rs`: the text fields: editing, selection, clipboard, undo, IME.
 - `src/spell.rs`: the spelling of the fields, `src/spell/` with what each system has.
+- `src/notify.rs`: notifications, `src/notify/` with what each system has.
 - `src/place.rs`, `src/instance.rs`, `src/opened.rs`: where windows were left, one
   app at a time, the files opened with it.
 - `src/selection.rs`: the texts selected outside the fields.
@@ -267,6 +268,29 @@ A pressed `<a href>` to `http:`, `https:`, `mailto:` or `tel:` opens in the
 user's browser or mail program, as `openUrl(url)` (`js/links.ts`) does. Any other
 is refused and reported. With `@c9up/orbit/pages`, links are the pages' own: give
 it `open: openUrl` for those that leave the server.
+
+## Notifications
+
+```ts
+import { notify } from "../js/notifications.js";
+
+const shown = await notify({
+	title: "Marie",
+	body: "Are you there?",
+	tag: "chat-marie", // takes the place of the last one with it
+	actions: [{ id: "later", label: "Later" }],
+	onClick: (action) => (action === "later" ? snooze() : open(chat)),
+});
+shown.close();
+```
+
+The system's own, whether or not the app is in front. A click brings the app's
+window to the front; a button does not. They are plain text, with the app's icon.
+
+- Linux: the desktop's service. Without one, `E_ORBIT_NOTIFICATIONS_UNAVAILABLE`.
+- Windows: for an app with an id. They go when the app closes.
+- macOS: for a packaged app. The user is asked the first time; refused, there or
+  in Windows' settings, it is `E_ORBIT_NOTIFICATIONS_DENIED`.
 
 ## The menu bar
 

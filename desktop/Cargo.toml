@@ -64,7 +64,7 @@ libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 windows-native-keyring-store = { version = "1", default-features = false }
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Globalization", "Win32_System_Com"] }
+windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_Foundation", "Win32_Globalization", "Win32_System_Com", "Win32_System_Registry"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -74,6 +74,8 @@ muda = { version = "0.22", default-features = false }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSSpellChecker", "NSView", "NSWindow", "objc2-core-foundation"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSEnumerator", "NSRange", "NSString", "NSURL"] }
+block2 = "0.6"
+objc2-user-notifications = "0.3"
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 # Spelling (spell.rs): Linux has dictionaries, the others have a checker.
@@ -82,6 +84,8 @@ encoding_rs = "0.8"
 # 1, not 2: it speaks D-Bus through the zbus that accesskit uses.
 zbus-secret-service-keyring-store = { version = "1", default-features = false, features = ["rt-tokio-crypto-rust"] }
 x11rb = "0.13"
+# Notifications (notify/linux.rs), on the runtime that accesskit has it use.
+zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [dev-dependencies]
 accesskit_consumer = "0.39"

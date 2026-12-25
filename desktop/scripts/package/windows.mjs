@@ -179,6 +179,8 @@ Section Uninstall
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\\${inside(app.name)}.lnk"
   DeleteRegKey HKCU "${uninstall}"
+  ; The name of its notifications: src/notify/windows.rs.
+  DeleteRegKey HKCU "Software\\Classes\\AppUserModelId\\${app.id}"
 ${all(withdrawn)}SectionEnd
 `;
 }
