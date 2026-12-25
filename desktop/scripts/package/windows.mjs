@@ -58,6 +58,33 @@ Function ${prefix}WaitClosed
   FileClose $0
   closed:
 FunctionEnd`;
+	const kinds = app.files.flatMap(({ name, extensions }) =>
+		extensions.map((extension) => ({ name, extension })),
+	);
+	const classes = "Software\\Classes";
+	const told =
+		"  System::Call 'shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'";
+	// Offered for each; what opens it already, if anything, goes on doing so.
+	const offered = kinds.map(({ name, extension }) => {
+		const kind = `${classes}\\${app.id}.${extension}`;
+		return `  WriteRegStr HKCU "${kind}" "" ${quoted(name)}
+  WriteRegStr HKCU "${kind}\\DefaultIcon" "" '"$INSTDIR\\${program}",0'
+  WriteRegStr HKCU "${kind}\\shell\\open\\command" "" '"$INSTDIR\\${program}" "%1"'
+  WriteRegStr HKCU "${classes}\\.${extension}\\OpenWithProgids" "${app.id}.${extension}" ""
+  ReadRegStr $0 HKCR ".${extension}" ""
+  \${If} $0 == ""
+    WriteRegStr HKCU "${classes}\\.${extension}" "" "${app.id}.${extension}"
+  \${EndIf}`;
+	});
+	const withdrawn = kinds.map(
+		({ extension }) => `  DeleteRegKey HKCU "${classes}\\${app.id}.${extension}"
+  DeleteRegValue HKCU "${classes}\\.${extension}\\OpenWithProgids" "${app.id}.${extension}"
+  ReadRegStr $0 HKCU "${classes}\\.${extension}" ""
+  \${If} $0 == "${app.id}.${extension}"
+    DeleteRegValue HKCU "${classes}\\.${extension}" ""
+  \${EndIf}`,
+	);
+	const all = (lines) => (lines.length ? `${[...lines, told].join("\n")}\n` : "");
 	return `; Written by scripts/package/windows.mjs
 Unicode true
 SetCompressor /SOLID lzma
@@ -136,7 +163,7 @@ ${[
   WriteRegDWORD HKCU "${uninstall}" "EstimatedSize" ${Math.ceil(size / 1024)}
   WriteRegDWORD HKCU "${uninstall}" "NoModify" 1
   WriteRegDWORD HKCU "${uninstall}" "NoRepair" 1
-  \${GetParameters} $1
+${all(offered)}  \${GetParameters} $1
   ClearErrors
   \${GetOptions} $1 "/REOPEN" $2
   \${IfNot} \${Errors}
@@ -152,7 +179,7 @@ Section Uninstall
   RMDir "$INSTDIR"
   Delete "$SMPROGRAMS\\${inside(app.name)}.lnk"
   DeleteRegKey HKCU "${uninstall}"
-SectionEnd
+${all(withdrawn)}SectionEnd
 `;
 }
 

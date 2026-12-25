@@ -28,6 +28,23 @@ export function plist(app) {
 	const lines = Object.entries(entries).map(
 		([key, value]) => `\t<key>${key}</key>\n\t<string>${text(value)}</string>`,
 	);
+	const types = app.files.map(
+		({ name, extensions }) => `
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>${text(name)}</string>
+			<key>CFBundleTypeRole</key>
+			<string>Editor</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>CFBundleTypeExtensions</key>
+			<array>${extensions.map((one) => `<string>${one}</string>`).join("")}</array>
+		</dict>`,
+	);
+	if (types.length > 0)
+		lines.push(
+			`\t<key>CFBundleDocumentTypes</key>\n\t<array>${types.join("")}\n\t</array>`,
+		);
 	return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">

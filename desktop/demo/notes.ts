@@ -4,7 +4,12 @@ import { openDatabase } from "@c9up/atlas/orbit";
 import { BaseModel, Column, PrimaryKey } from "@c9up/atlas/orm";
 import { BaseSchema } from "@c9up/atlas/schema";
 import { component, each, html, signal } from "@c9up/aurora/core";
-import { openFile, saveFile } from "../js/picker.js";
+import {
+	onOpenFiles,
+	openFile,
+	type PickedFile,
+	saveFile,
+} from "../js/picker.js";
 import { run } from "../js/run.js";
 import { checkForUpdate, type Update } from "../js/updates.js";
 
@@ -70,7 +75,9 @@ const Notes = component(() => {
 	};
 	const importFrom = async () => {
 		const file = await openFile({ filters: TEXT });
-		if (file === null) return "Import cancelled";
+		return file === null ? "Import cancelled" : importOne(file);
+	};
+	const importOne = async (file: PickedFile) => {
 		const lines = (await file.readText()).split(/\r?\n/);
 		const texts = lines
 			.map((line) => line.trim())
@@ -93,6 +100,14 @@ const Notes = component(() => {
 		return "Restarting…";
 	};
 	attempt(load);
+	// Opened with the app: a text file double-clicked.
+	onOpenFiles((files) =>
+		attempt(async () => {
+			let done = "";
+			for (const file of files) done = await importOne(file);
+			return done;
+		}),
+	);
 	// Packaged without updates, or offline: there is none to offer.
 	checkForUpdate().then(update, () => {});
 

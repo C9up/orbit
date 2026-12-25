@@ -66,20 +66,43 @@ export function entry(app) {
 		"Type=Application",
 		`Name=${text(app.name)}`,
 		`Comment=${text(app.description)}`,
-		`Exec=${app.slug}`,
+		`Exec=${app.slug}${app.files.length ? " %F" : ""}`,
 		`Icon=${app.id}`,
 		"Terminal=false",
 		`Categories=${app.category}${/^(Audio|Video)$/.test(app.category) ? ";AudioVideo" : ""};`,
+		...(app.files.length
+			? [`MimeType=${[...new Set(app.files.map(({ type }) => type))].join(";")};`]
+			: []),
 		// How a window finds the entry it is of, and so its icon.
 		`StartupWMClass=${app.id}`,
 		"",
 	].join("\n");
 }
 
+/** The kinds of files that are not a standard's: the system learns them here. */
+export function kinds(app) {
+	const text = (value) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;");
+	const own = app.files.filter(({ type }) => /\/(x-|vnd\.)/.test(type));
+	if (own.length === 0) return null;
+	const lines = own.flatMap(({ name, type, extensions }) => [
+		`\t<mime-type type="${type}">`,
+		`\t\t<comment>${text(name)}</comment>`,
+		...extensions.map((one) => `\t\t<glob pattern="*.${one}"/>`),
+		"\t</mime-type>",
+	]);
+	return `<?xml version="1.0" encoding="UTF-8"?>
+<mime-info xmlns="http://www.freedesktop.org/standards/shared-mime-info">
+${lines.join("\n")}
+</mime-info>
+`;
+}
+
 /** `usr/`, as both hold it. */
 function tree(folder, app, executable, icon) {
 	put(join(folder, "usr/bin", app.slug), readFileSync(executable), 0o755);
 	put(join(folder, "usr/share/applications", `${app.id}.desktop`), entry(app));
+	const own = kinds(app);
+	if (own) put(join(folder, "usr/share/mime/packages", `${app.id}.xml`), own);
 	for (const [size, png] of sizes(icon, ICONS))
 		put(
 			join(

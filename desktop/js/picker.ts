@@ -43,6 +43,7 @@ interface Chosen {
 type Content = { text: string } | { base64: string };
 
 interface NativePicker {
+	opened(): Chosen[];
 	open(options: OpenOptions & { multiple: boolean }): Promise<Chosen[] | null>;
 	save(options: SaveOptions): Promise<Chosen[] | null>;
 	readText(id: number): Promise<string>;
@@ -233,6 +234,30 @@ export async function pickFiles(
 			extensions.length > 0 ? [{ name: options.accept ?? "", extensions }] : [],
 	});
 	return chosen?.map((file) => new UserFile(file)) ?? [];
+}
+
+let onFiles: ((files: PickedFile[]) => void) | null = null;
+let listening = false;
+
+/**
+ * The user opens files with the app: double-clicked, or given on its command
+ * line. `heard` gets those it was started with at once, then each time the
+ * others, in the app already open. One `heard` at a time: the last one given.
+ * Which files the system offers it for is in `desktop.json`.
+ */
+export function onOpenFiles(heard: (files: PickedFile[]) => void): void {
+	onFiles = heard;
+	if (!listening) {
+		listening = true;
+		native().addListener("opened", handOpened);
+	}
+	// Once the caller is done: it may not be ready yet.
+	queueMicrotask(handOpened);
+}
+
+function handOpened(): void {
+	const files = native().opened();
+	if (files.length > 0) onFiles?.(files.map((file) => new PickedFile(file)));
 }
 
 /** @internal The files dropped on the window, as src/picker.rs says them. */

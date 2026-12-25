@@ -72,8 +72,8 @@ apple-native-keyring-store = { version = "1", default-features = false, features
 # The menu bar at the top of the screen.
 muda = { version = "0.22", default-features = false }
 objc2 = "0.6"
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSResponder", "NSSpellChecker", "NSView", "NSWindow", "objc2-core-foundation"] }
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSEnumerator", "NSRange", "NSString"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSSpellChecker", "NSView", "NSWindow", "objc2-core-foundation"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSArray", "NSEnumerator", "NSRange", "NSString", "NSURL"] }
 
 [target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
 # Spelling (spell.rs): Linux has dictionaries, the others have a checker.

@@ -18,22 +18,47 @@ const isSafe = (address) => {
 	return protocol === "https:" || (protocol === "http:" && here);
 };
 
+/** What the app opens: “files”, a list of kinds. */
+function checkKinds(kinds, bad) {
+	if (!Array.isArray(kinds) || kinds.length === 0)
+		throw bad("“files” must be a list");
+	const taken = new Set();
+	for (const kind of kinds) {
+		const { name, type, extensions, ...others } = kind ?? {};
+		const [other] = Object.keys(others);
+		if (other) throw bad(`“files”: “${other}” is not known`);
+		if (!isLine(name)) throw bad("“files”: “name” must be a line of text");
+		if (typeof type !== "string" || !/^[a-z]+\/[a-z0-9][a-z0-9.+-]{0,126}$/.test(type))
+			throw bad("“files”: “type” must read as text/plain");
+		if (!Array.isArray(extensions) || extensions.length === 0)
+			throw bad("“files”: “extensions” must be a list");
+		for (const extension of extensions) {
+			if (typeof extension !== "string" || !/^[a-z0-9][a-z0-9_+-]{0,31}$/.test(extension))
+				throw bad("“files”: an extension must read as txt");
+			if (taken.has(extension)) throw bad(`“files”: “${extension}” is there twice`);
+			taken.add(extension);
+		}
+	}
+}
+
+/** They go in the systems' own files, a line each. */
+const isLine = (value) =>
+	typeof value === "string" &&
+	value.trim() !== "" &&
+	![...value].some((c) => c < " " || c === "\x7f");
+
 /** Read and check it. Paths in it are from its folder. */
 export function config(path) {
 	const said = JSON.parse(readFileSync(path, "utf8"));
 	const bad = (why) => new Error(`${path}: ${why}`);
-	const known = [...TEXTS, ...OTHERS, ...NUMBERS];
+	const known = [...TEXTS, ...OTHERS, ...NUMBERS, "files"];
 	for (const [key, value] of Object.entries(said)) {
 		if (!known.includes(key)) throw bad(`“${key}” is not known`);
-		if (NUMBERS.includes(key)) {
+		if (key === "files") checkKinds(value, bad);
+		else if (NUMBERS.includes(key)) {
 			if (!(Number.isInteger(value) && value > 0 && value < 10000))
 				throw bad(`“${key}” must be a size in dp`);
-		} else if (
-			typeof value !== "string" ||
-			!value.trim() ||
-			// They go in the systems' own files, a line each.
-			[...value].some((c) => c < " " || c === "\x7f")
-		)
+		} else if (!isLine(value))
 			throw bad(`“${key}” must be a line of text`);
 	}
 	for (const key of TEXTS) if (!said[key]) throw bad(`“${key}” is missing`);
@@ -55,12 +80,12 @@ export function config(path) {
 	if (!CATEGORIES.includes(category))
 		throw bad(`“category” must be one of ${CATEGORIES.join(", ")}`);
 	const from = (file) => resolve(dirname(path), file);
-	const files = Object.fromEntries(
+	const paths = Object.fromEntries(
 		["entry", "css", "icon", "assets"]
 			.filter((key) => said[key])
 			.map((key) => [key, from(said[key])]),
 	);
-	for (const [key, file] of Object.entries(files))
+	for (const [key, file] of Object.entries(paths))
 		if (!existsSync(file)) throw bad(`“${key}”: there is no ${file}`);
 	const slug = said.name
 		.normalize("NFD")
@@ -73,8 +98,9 @@ export function config(path) {
 		width: 420,
 		height: 760,
 		description: said.name,
+		files: [],
 		...said,
-		...files,
+		...paths,
 		category,
 		/** A name for files and commands. */
 		slug: slug.length > 1 ? slug : said.id.toLowerCase().replaceAll("_", "-"),

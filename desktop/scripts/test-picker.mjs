@@ -40,7 +40,11 @@ esac
 `,
 	{ mode: 0o755 },
 );
-const passed = await suite([app, "--id=com.c9up.orbit.test"], {
+// A folder is no file, and one that is gone neither.
+const given = ["été 1.txt", "bin", "gone.txt", "b.bin"].map((name) =>
+	join(home, name),
+);
+const passed = await suite([app, "--id=com.c9up.orbit.test", ...given], {
 	PATH: bin,
 	DBUS_SESSION_BUS_ADDRESS: `unix:path=${join(home, "no-bus")}`,
 });
