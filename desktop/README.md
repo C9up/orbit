@@ -432,7 +432,8 @@ pnpm package:notes                       # the notes demo
 }
 ```
 
-`assets`, a folder, `homepage` and `email` can be given too. The icon is a square
+`assets`, a folder, `homepage`, `email` and `background` can be given too, and
+[where updates are](#updates). The icon is a square
 PNG, 256 px at least and better 1024; each system's sizes are made from it. The
 `id` names the app's folders: changed, the app finds none of what it kept.
 
@@ -453,8 +454,36 @@ PNG, 256 px at least and better 1024; each system's sizes are made from it. The
 - On Windows it has run under Wine only, and never on a Mac.
 - `target/release/orbit-desktop` is then the packaged app: `pnpm build:demo`
   builds the demo again.
-- The first launch after installing prepares the GPU's programs, once: a moment
-  with a GPU, about ten seconds without any.
+- While the app starts, its window shows its icon and a bar that moves, on
+  `background` (`#ffffff` when left out): the colour of its first screen looks
+  best. A start under 0.3 s shows the background only. The first one compiles the
+  GPU's programs: a moment with a GPU, up to about ten seconds without any.
+
+## Updates
+
+```ts
+const update = await checkForUpdate(); // js/updates.ts
+if (update?.installs) {
+	await update.download((received, total) => progress(received / total));
+	update.restart(); // or nothing: it is installed when the app closes
+}
+```
+
+1. `pnpm package:key ~/keys/notes.key` makes the key that signs the app's updates,
+   and prints its public half. Keep the file out of the repository, and keep a
+   copy: without it, the apps already installed can no longer be updated.
+2. In `desktop.json`, `"updatesKey"` is what it printed, and `"updates"` the
+   address of a folder on any web server, in https. A GitHub repository's
+   releases do: `https://github.com/me/notes/releases/latest/download/`.
+3. `ORBIT_UPDATE_KEY=~/keys/notes.key pnpm package desktop.json --notes=NEWS.txt`
+   writes a signed `.json` beside each file made. Put both on the server, the
+   `.json` last.
+
+An app installs nothing that its key did not sign, nor an older version than its
+own, whoever holds the server. The AppImage is replaced where it is, under the
+name it has; on Windows the installer runs without a question. A `.deb` and a
+Mac's app do not replace themselves (`installs` is false): `update.open()` opens
+the download in the browser.
 
 ## What the benchmark prints
 
@@ -486,8 +515,8 @@ pnpm bench:webview
 A webview always follows the screen's refresh, so compare `frameMs` without
 `--uncapped`. On macOS its processes are found by name: close Safari first.
 
-On one Linux machine without a GPU, the 10,000 messages took 195 MB here and
-370 MB in the webview (3 processes), and showed after 0.3 to 0.4 s and 1.0 to
+On one Linux machine without a GPU, the 10,000 messages took 175 MB here and
+370 MB in the webview (3 processes), and showed after 0.25 to 0.3 s and 1.0 to
 1.4 s.
 
 vello alone would add 170 MB, for buffers as large as its largest test scenes
@@ -520,5 +549,5 @@ one on screen and is drawn again with more.
 - npm packages that need Node, atlas and chronos aside. atlas's own commands
   (`make:migration`…) stay on Node too.
 - Streamed uploads.
-- Packaging: no installer, no signature. On Linux the executable needs the
+- Installers signed for Windows, an update of a part of the app only. On Linux the executable needs the
   major version of ICU it was built with, or its own: see [Languages](#languages).

@@ -226,7 +226,7 @@ fn decode64(value: &Value) -> Result<Vec<u8>, String> {
 }
 
 /// An error with what caused it: reqwest keeps "connection refused" below.
-fn reason(error: &(dyn std::error::Error + 'static)) -> String {
+pub fn reason(error: &(dyn std::error::Error + 'static)) -> String {
     let mut out = error.to_string();
     let mut cause = error.source();
     while let Some(error) = cause {

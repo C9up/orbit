@@ -8,6 +8,7 @@
 	"entry": "../notes.ts",
 	"css": "../app.css",
 	"icon": "icon.png",
+	"background": "#f8fafc",
 	"width": 480,
 	"height": 640
 }
