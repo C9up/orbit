@@ -18,6 +18,7 @@ mod field;
 mod files;
 mod finish;
 mod folders;
+mod gradient;
 mod images;
 mod js;
 mod keyboard;

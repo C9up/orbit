@@ -1028,6 +1028,9 @@ function apply(
 		fixed?: boolean;
 		/** Sizes that mix a percentage and a length, by the host's key. */
 		mixed?: Map<string, string>;
+		/** `background-image`, as said, and whether only the letters show it. */
+		image?: string;
+		clipped?: boolean;
 	},
 ): void {
 	const len = (x: string) => length(x, state.fontSize);
@@ -1275,8 +1278,6 @@ function apply(
 		case "align-self":
 		case "align-content":
 		case "justify-content":
-		case "justify-items":
-		case "justify-self":
 			set(camel(prop), ALIGN[v.replace(/^safe /, "")]);
 			return;
 		case "position":
@@ -1369,25 +1370,25 @@ function apply(
 			if (first !== undefined) set("borderRadius", len(first));
 			return;
 		}
+		case "background":
+			if (!v.includes("gradient(")) {
+				const color = cssColor(v, state.color);
+				if (color !== undefined) set("backgroundColor", color);
+				state.image = undefined;
+				return;
+			}
+			state.image = v;
+			return;
+		case "background-image":
+			state.image = v === "none" ? undefined : v;
+			return;
+		case "background-clip":
+		case "-webkit-background-clip":
+			state.clipped = v === "text";
+			return;
 		case "background-color":
 			set("backgroundColor", cssColor(v, state.color));
 			return;
-		case "background-image": {
-			const gradient = linearGradient(v, (token) => {
-				const css = cssColor(token, state.color);
-				if (css === undefined) return undefined;
-				const argb = colorToArgb(css);
-				return [
-					((argb >> 16) & 255) / 255,
-					((argb >> 8) & 255) / 255,
-					(argb & 255) / 255,
-					((argb >>> 24) & 255) / 255,
-				];
-			});
-			if (gradient === null) delete out.backgroundGradient;
-			else out.backgroundGradient = gradient;
-			return;
-		}
 		case "color": {
 			const c = cssColor(v, state.color);
 			if (c) {
@@ -1791,6 +1792,8 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 		bare: false,
 		fixed: false,
 		mixed: undefined as Map<string, string> | undefined,
+		image: undefined as string | undefined,
+		clipped: false,
 	};
 	const style: Style = {};
 	// font-size, color and font-weight first: em lengths, currentcolor and
@@ -1862,6 +1865,23 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 	if (finish) computed.finish = finish;
 	if (finish?.animation?.name === SHUTS && currentHost().semantics === true)
 		Object.assign(box, { height: 0, minHeight: 0 });
+	// A gradient that shows through the letters alone is not painted.
+	const gradient =
+		state.image !== undefined && !state.clipped
+			? linearGradient(state.image, (token) => {
+					const css = cssColor(token, state.color);
+					if (css === undefined) return undefined;
+					const argb = colorToArgb(css);
+					return [
+						((argb >> 16) & 255) / 255,
+						((argb >> 8) & 255) / 255,
+						(argb & 255) / 255,
+						((argb >>> 24) & 255) / 255,
+					];
+				})
+			: null;
+	if (gradient === null) delete box.backgroundGradient;
+	else box.backgroundGradient = gradient;
 	if (state.through) computed.through = true;
 	if (state.bare) computed.bare = true;
 	if (state.inline) computed.inline = true;

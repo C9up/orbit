@@ -7,6 +7,7 @@ class DesktopHost extends FakeHost {
 	readonly semantics = true;
 }
 
+const [RED, BLUE] = [0xffff0000 | 0, 0xff0000ff | 0];
 const EASE = "cubic-bezier(0.4, 0, 0.2, 1)";
 const TRANSITION: Array<[string, string]> = [
 	["transition-property", "color,background-color,translate"],
@@ -46,6 +47,32 @@ const classes: Record<string, Array<[string, string]>> = {
 	above: [["--tw-enter-translate-y", "-8px"]],
 	turning: [["animation", "spin 1s linear infinite"]],
 	shutting: [["animation", "accordion-up .2s ease-out"]],
+	fading: [
+		["--from", "#ffffffff"],
+		[
+			"background-image",
+			"linear-gradient(to right in oklab, var(--from) 0%, currentcolor 50%, #00000000)",
+		],
+	],
+	cornered: [
+		["background-image", "linear-gradient(to top left,#ff0000ff,#0000ffff)"],
+	],
+	striped: [
+		[
+			"background-image",
+			"repeating-linear-gradient(135deg,#00000000 0 6px,#ff0000ff 6px 8px)",
+		],
+	],
+	conic: [
+		[
+			"background-image",
+			"repeating-conic-gradient(#d4d4d4ff 0% 25%,#ffffffff 0% 50%)",
+		],
+	],
+	lettered: [
+		["background-image", "linear-gradient(#ff0000ff,#0000ffff)"],
+		["background-clip", "text"],
+	],
 	unknown: [["animation", "wobble 1s linear infinite"]],
 };
 
@@ -111,6 +138,34 @@ describe("finish", () => {
 		expect(phone.all("RCTView").some(([, n]) => n.props.height === 0)).toBe(
 			false,
 		);
+	});
+
+	it("a linear gradient is told as it is laid out", () => {
+		const told = (template: Parameters<typeof mount>[0], host?: FakeHost) => {
+			const drawn = host ?? new DesktopHost();
+			finishes(template, drawn);
+			return drawn
+				.all("RCTView")
+				.map(([, node]) => node.props.backgroundGradient as string | undefined)
+				.find(Boolean);
+		};
+		// "<angle> <cornerX> <cornerY>", then each stop: ARGB and where it is (0 to 1).
+		const fading = (told(html`<div class="fading"></div>`) ?? "").split(" ");
+		expect(fading.slice(0, 5)).toEqual(["90", "0", "0", "4294967295", "0"]);
+		// in oklab: CSS's colours eight steps apart between two stops.
+		expect(fading).toHaveLength(3 + 2 * 17);
+		expect(fading.slice(-2)).toEqual(["0", "1"]);
+		expect(told(html`<div class="cornered"></div>`)).toBe(
+			`180 -1 -1 ${RED >>> 0} 0 ${BLUE >>> 0} 1`,
+		);
+		const own = "background: linear-gradient(rgb(255 0 0 / 0.5), #00f)";
+		const half = (told(html`<div style="${own}"></div>`) ?? "").split(" ");
+		expect(half.slice(0, 5)).toEqual(["180", "0", "0", `${0x80ff0000}`, "0"]);
+		expect(half.slice(-2)).toEqual([`${BLUE >>> 0}`, "1"]);
+		// A stop at a length, and a repeating gradient, are not drawn.
+		expect(told(html`<div class="striped"></div>`)).toBeUndefined();
+		expect(told(html`<div class="conic"></div>`)).toBeUndefined();
+		expect(told(html`<div class="lettered"></div>`)).toBeUndefined();
 	});
 
 	it("a class paints an svg over its attributes", () => {

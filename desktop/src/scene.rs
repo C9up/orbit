@@ -14,6 +14,7 @@ use winit::keyboard::NamedKey;
 use crate::access::Says;
 use crate::field::Field;
 use crate::finish::{Finish, Playing, Shown, Slide, Timing};
+use crate::gradient::Ramp;
 use crate::images::{Images, Props};
 use crate::text::{self, Ink};
 
@@ -68,7 +69,8 @@ pub enum Kind {
 pub struct Look {
     pub background: u32,
     pub border_color: u32,
-    pub border_width: f32,
+    /// Top, right, bottom, left, as CSS orders them.
+    pub border_widths: [f32; 4],
     pub radius: f32,
     pub opacity: f32,
 }
@@ -134,6 +136,8 @@ pub struct View {
     pub image: Option<Box<Props>>,
     /// What it is, for the keyboard and for a screen reader.
     pub says: Option<Box<Says>>,
+    /// Painted over its background colour.
+    pub gradient: Option<Box<Ramp>>,
     /// Its corners, and what of it moves.
     pub playing: Option<Box<Playing>>,
     /// A scroll view's offset, and where a wheel notch is taking it.
@@ -149,6 +153,9 @@ pub struct View {
     pub boxes: Vec<[f32; 4]>,
     /// Laid out when first drawn: a text never shown costs its measure alone.
     laid: Option<Layout<Ink>>,
+    /// How far a text's box holds its words from its left, top, right and
+    /// bottom edges: its border and padding.
+    pub inset: [f32; 4],
 }
 
 impl View {
@@ -176,6 +183,7 @@ impl View {
             field: (kind == Kind::Input).then(Box::default),
             image: None,
             says: None,
+            gradient: None,
             playing: None,
             scroll: 0.0,
             scroll_target: 0.0,
@@ -184,12 +192,14 @@ impl View {
             range: 0..0,
             boxes: Vec::new(),
             laid: None,
+            inset: [0.0; 4],
         }
     }
 
     pub fn text(&mut self) -> Option<&Layout<Ink>> {
         if self.laid.is_none() && !self.encoded.is_empty() {
-            self.laid = text::layout(&self.encoded, self.frame[2]);
+            let [left, _, right, _] = self.inset;
+            self.laid = text::layout(&self.encoded, (self.frame[2] - left - right).max(0.0));
         }
         self.laid.as_ref()
     }
@@ -210,9 +220,13 @@ impl View {
         }
     }
 
-    fn set_text(&mut self, encoded: Vec<u8>) {
-        self.encoded = encoded;
+    /// A text's payload: its inset, then its runs.
+    fn set_text(&mut self, payload: &[u8]) -> Option<()> {
+        let mut r = Reader::new(payload);
+        self.inset = [r.f32()?, r.f32()?, r.f32()?, r.f32()?];
+        self.encoded = payload.get(16..)?.to_vec();
         self.laid = None;
+        Some(())
     }
 }
 
@@ -337,15 +351,15 @@ impl Scene {
                 let look = Look {
                     background: r.i32()? as u32,
                     border_color: r.i32()? as u32,
-                    border_width: r.f32()?,
+                    border_widths: [r.f32()?, r.f32()?, r.f32()?, r.f32()?],
                     radius: r.f32()?,
                     opacity: r.f32()?,
                 };
                 self.views.get_mut(&tag)?.look = look;
             }
             6 => {
-                let encoded = r.blob()?.to_vec();
-                self.views.get_mut(&tag)?.set_text(encoded);
+                let payload = r.blob()?;
+                self.views.get_mut(&tag)?.set_text(payload)?;
                 self.moved.push(tag);
             }
             7 => self.root = Some(tag),
@@ -378,14 +392,15 @@ impl Scene {
                 self.finished.insert(tag, Some(Finish::read(&finish)));
             }
             12 => {
-                // A gradient (main's OP_GRADIENT): angle, corner, stops.
-                r.f32()?;
-                r.u8()?;
-                r.u8()?;
-                for _ in 0..r.i32()? {
-                    r.i32()?;
-                    r.f32()?;
+                // A gradient: its angle, its corner, its colours and where they are.
+                let angle = r.f32()?;
+                let corner = (r.u8()? as i8, r.u8()? as i8);
+                let count = usize::try_from(r.i32()?).ok()?;
+                let mut stops = Vec::with_capacity(count.min(32));
+                for _ in 0..count {
+                    stops.push((r.i32()? as u32, r.f32()?));
                 }
+                self.views.get_mut(&tag)?.gradient = Ramp::new(angle, corner, stops).map(Box::new);
             }
             13 => {
                 let said = serde_json::from_slice(r.blob()?).ok()?;
@@ -437,10 +452,17 @@ impl Scene {
             let Some(view) = self.views.get_mut(&tag) else {
                 continue;
             };
+            let [left, top, ..] = view.inset;
             let Some(layout) = view.text() else { continue };
-            let placed: Vec<_> = ranges
+            let placed: Vec<Vec<[f32; 4]>> = ranges
                 .into_iter()
-                .map(|range| text::boxes(layout, range))
+                .map(|range| {
+                    let boxes = text::boxes(layout, range);
+                    boxes
+                        .into_iter()
+                        .map(|[x, y, w, h]| [x + left, y + top, w, h])
+                        .collect()
+                })
                 .collect();
             for (run, boxes) in runs.iter().zip(placed) {
                 let Some(view) = self.views.get_mut(run) else {

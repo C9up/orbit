@@ -30,10 +30,14 @@ pub fn with_contexts<T>(act: impl FnOnce(&mut FontContext, &mut LayoutContext<In
     })
 }
 
-struct Run {
+struct Run<'a> {
     color: u32,
     size: f32,
     flags: i32,
+    /// One of the app's `@font-face`, or a system family; empty: system-ui.
+    family: &'a str,
+    /// Added after each letter, in dp.
+    letter_spacing: f32,
     len: usize,
 }
 
@@ -52,6 +56,8 @@ pub fn plain(encoded: &[u8]) -> String {
             r.i32()?;
             r.f32()?;
             r.i32()?;
+            r.str()?;
+            r.f32()?;
             text.push_str(r.str()?);
         }
         Some(())
@@ -72,12 +78,15 @@ fn build(encoded: &[u8], max_width: f32) -> Option<Layout<Ink>> {
     let mut runs = Vec::new();
     for _ in 0..count {
         let (color, size, flags) = (r.i32()? as u32, r.f32()?, r.i32()?);
+        let (family, letter_spacing) = (r.str()?, r.f32()?);
         let part = r.str()?;
         text.push_str(part);
         runs.push(Run {
             color,
             size,
             flags,
+            family,
+            letter_spacing,
             len: part.len(),
         });
     }
@@ -100,6 +109,20 @@ fn build(encoded: &[u8], max_width: f32) -> Option<Layout<Ink>> {
             at = range.end;
             builder.push(StyleProperty::FontSize(run.size), range.clone());
             builder.push(StyleProperty::Brush(argb(run.color)), range.clone());
+            if !run.family.is_empty() {
+                // The family as CSS lists it, then the system's when it has no glyph.
+                let stack = format!("\"{}\", system-ui", run.family.replace('"', ""));
+                builder.push(
+                    StyleProperty::FontFamily(FontFamily::Source(stack.into())),
+                    range.clone(),
+                );
+            }
+            if run.letter_spacing != 0.0 {
+                builder.push(
+                    StyleProperty::LetterSpacing(run.letter_spacing),
+                    range.clone(),
+                );
+            }
             let weight = FontWeight::new((run.flags >> 4) as f32);
             builder.push(StyleProperty::FontWeight(weight), range.clone());
             if run.flags & 2 != 0 {
@@ -181,6 +204,9 @@ pub fn encode(text: &str, color: u32, size: f32, weight: i32, align: u8) -> Vec<
     out.extend_from_slice(&color.to_le_bytes());
     out.extend_from_slice(&size.to_le_bytes());
     out.extend_from_slice(&(weight << 4).to_le_bytes());
+    // No family of its own (system-ui), no letter spacing.
+    out.extend_from_slice(&0i32.to_le_bytes());
+    out.extend_from_slice(&0f32.to_le_bytes());
     out.extend_from_slice(&(text.len() as i32).to_le_bytes());
     out.extend_from_slice(text.as_bytes());
     out

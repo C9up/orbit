@@ -231,6 +231,7 @@ struct Mounted {
     effects: Option<Effects>,
     semantics: Option<Value>,
     finish: Option<Value>,
+    gradient: Option<Value>,
     text: Vec<u8>,
     elements: String,
     children: Vec<i32>,
@@ -308,7 +309,7 @@ fn percent(s: &str) -> Option<f32> {
         .filter(|p| p.is_finite())
 }
 
-fn color(v: &Value) -> Option<i32> {
+pub fn color(v: &Value) -> Option<i32> {
     v.as_i64().map(|n| n as i32)
 }
 
@@ -1802,6 +1803,7 @@ impl Host {
             for (op, name, sent) in [
                 (OP_SEMANTICS, "semantics", &mut mounted.semantics),
                 (OP_FINISH, "finish", &mut mounted.finish),
+                (OP_GRADIENT, "gradient", &mut mounted.gradient),
             ] {
                 let value = node.props.get(name).filter(|s| !s.is_null());
                 if value != sent.as_ref() {

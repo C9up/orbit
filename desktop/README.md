@@ -263,6 +263,9 @@ that never ends costs nothing once scrolled away.
 ends, once, and the window slides all that moved (`Slide`). `afterExit(id, run)`
 tells when an element's exit is over, to hide or remove it.
 
+Linear gradients (`bg-linear-to-r from-… to-…`, `repeating-linear-gradient()`, in a
+class or a `style`) are painted; radial and conic ones, and `background-size`, are not.
+
 Not played: a text's colour and other changes of size or layout, which come at once;
 other `@keyframes`; skews and 3D. What the app removes from its page goes at once,
 without its `animate-out`; a layer that closes plays it.

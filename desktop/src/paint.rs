@@ -210,6 +210,9 @@ fn paint_taken(
         if !is_clear(look.background) {
             canvas.fill(Fill::NonZero, at, color(look.background), None, &shape);
         }
+        if let Some(ramp) = &view.gradient {
+            canvas.fill(Fill::NonZero, at, &ramp.over(w, h), None, &shape);
+        }
         if let Some(props) = &view.image {
             // In device px, whatever scales the view.
             let [a, b, c, d, _, _] = at.as_coeffs();
@@ -223,21 +226,35 @@ fn paint_taken(
         if let Some(edges) = edges.filter(|_| !is_clear(look.border_color)) {
             paint_edges(canvas, edges, look.border_color, at, shape);
         }
-        let border = f64::from(look.border_width);
-        if edges.is_none() && border > 0.0 && !is_clear(look.border_color) {
-            let inner = bounds.inset(-border / 2.0);
-            canvas.stroke(
-                &Stroke::new(border),
-                at,
-                color(look.border_color),
-                None,
-                &inner.to_rounded_rect(grown(radii, -border / 2.0)),
-            );
+        let [top, right, bottom, left] = look.border_widths.map(f64::from);
+        let widest = top.max(right).max(bottom).max(left);
+        if edges.is_none() && widest > 0.0 && !is_clear(look.border_color) {
+            if top == right && right == bottom && bottom == left {
+                let inner = bounds.inset(-top / 2.0);
+                canvas.stroke(
+                    &Stroke::new(top),
+                    at,
+                    color(look.border_color),
+                    None,
+                    &inner.to_rounded_rect(grown(radii, -top / 2.0)),
+                );
+            } else {
+                // Sides of their own widths: the band between the box's edge
+                // and what is inside its border.
+                let mut band = shape.to_path(0.1);
+                let inside = Rect::new(left, top, w - right, h - bottom);
+                if inside.width() > 0.0 && inside.height() > 0.0 {
+                    let inner = inside.to_rounded_rect(grown(radii, -widest));
+                    band.extend(inner.path_elements(0.1));
+                }
+                canvas.fill(Fill::EvenOdd, at, color(look.border_color), None, &band);
+            }
         }
         match view.kind {
             Kind::Text => {
+                let [left, top, ..] = view.inset.map(f64::from);
                 if let Some(layout) = view.text() {
-                    paint_text(canvas, layout, at);
+                    paint_text(canvas, layout, at * Affine::translate((left, top)));
                 }
             }
             Kind::Input => {
