@@ -161,9 +161,11 @@ impl Field {
         let italic = string("fontStyle") == "italic";
 
         let styles = self.editor.edit_styles();
-        styles.insert(StyleProperty::FontFamily(FontFamily::from(
-            GenericFamily::SystemUi,
-        )));
+        styles.insert(StyleProperty::FontFamily(if flag("mono") {
+            FontFamily::from(text::MONOSPACED)
+        } else {
+            FontFamily::from(GenericFamily::SystemUi)
+        }));
         styles.insert(StyleProperty::FontSize(size));
         styles.insert(StyleProperty::Brush(text::argb(ink)));
         styles.insert(StyleProperty::FontWeight(FontWeight::new(weight)));

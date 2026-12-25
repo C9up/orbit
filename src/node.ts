@@ -1,6 +1,7 @@
 import { effect, type Signal, signal, untrack } from "@c9up/aurora/core";
 import { colorToArgb } from "./color.js";
 import type { OrbitHost } from "./host.js";
+import { currentHost } from "./host.js";
 import type { KeyHandlers } from "./keys.js";
 import type { Place } from "./styles.js";
 
@@ -41,6 +42,9 @@ export function flatten(style: Style): Props {
 				? colorToArgb(value)
 				: value;
 	}
+	// Android draws every text in one family, and is not told.
+	if (style.fontFamily === "monospace" && currentHost().semantics === true)
+		out.mono = true;
 	return out;
 }
 
@@ -241,6 +245,54 @@ export interface MouseHandlers {
 	mouseleave?: (event: MouseCrossing) => void;
 }
 
+/** What `@dragenter`, `@dragleave` and `@drop` are given: files from elsewhere. */
+export class FileDrag {
+	defaultPrevented = false;
+	/** @internal */
+	stopped = false;
+	readonly dataTransfer: {
+		readonly types: readonly string[];
+		/** Known once they are dropped, as in a browser. */
+		readonly files: readonly File[];
+		dropEffect: string;
+	};
+
+	constructor(
+		readonly type: "dragenter" | "dragleave" | "drop",
+		/** Where in the window, in dp. */
+		readonly clientX: number,
+		readonly clientY: number,
+		files: readonly File[] = [],
+	) {
+		this.dataTransfer = { types: ["Files"], files, dropEffect: "copy" };
+	}
+
+	/** For code shared with a browser: orbit does nothing itself with a drop. */
+	preventDefault(): void {
+		this.defaultPrevented = true;
+	}
+
+	stopPropagation(): void {
+		this.stopped = true;
+	}
+}
+
+/**
+ * Files dragged over an element, on a host that tells. Each element is entered
+ * and left once, whatever it holds; a drop goes up from the deepest.
+ */
+export type DragHandlers = {
+	[type in FileDrag["type"]]?: (event: FileDrag) => void;
+};
+
+/** What `@wheel` is given: a scroll sideways, in dp. */
+export interface WheelMove {
+	readonly type: "wheel";
+	readonly deltaX: number;
+	readonly deltaY: number;
+	preventDefault(): void;
+}
+
 /** What `@contextmenu` is given: the right button, or the keyboard's menu key. */
 export class MenuPress {
 	readonly type = "contextmenu";
@@ -286,6 +338,8 @@ export class NativeNode {
 	focusing: FocusHandlers | null = null;
 	mouse: MouseHandlers | null = null;
 	contextmenu: ((event: MenuPress) => void) | null = null;
+	drag: DragHandlers | null = null;
+	wheel: ((event: WheelMove) => void) | null = null;
 	/** Its `id` attribute (reactive), if it has one. */
 	id: (() => string | null) | null = null;
 	/** A checkbox or a radio button: what a press on it does. */

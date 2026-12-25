@@ -67,6 +67,8 @@ import {
 } from "./motion.js";
 import {
 	type Child,
+	type DragHandlers,
+	type FileDrag,
 	type FocusHandlers,
 	flatten,
 	forgetPlace,
@@ -81,6 +83,7 @@ import {
 	rawText,
 	States,
 	type Style,
+	type WheelMove,
 } from "./node.js";
 import {
 	type Box,
@@ -191,17 +194,24 @@ const areShapes = (nodes: readonly TNode[]): boolean =>
 			: n.parts.every((part) => typeof part === "string" && !/\S/.test(part)),
 	);
 
-/** Whether its class, as written, takes it out of the line it is in. */
-const isOutOfFlow = (n: TElement): boolean =>
-	n.attrs.some(
-		({ name, parts }) =>
-			name === "class" &&
-			parts.some(
-				(part) =>
-					typeof part === "string" &&
-					/(^|\s)(absolute|fixed|sr-only)(\s|$)/.test(part),
-			),
-	);
+/** Its classes when it is built, among others. */
+function classesOf(n: TElement, values: readonly unknown[]): string {
+	const parts = n.attrs.find(({ name }) => name === "class")?.parts ?? [];
+	return parts
+		.map((part) => {
+			const v = typeof part === "string" ? part : values[part];
+			return str(isGetter(v) ? untrack(v) : v);
+		})
+		.join("");
+}
+
+/** Whether its class takes it out of the line it is in. */
+const isOutOfFlow = (classes: string): boolean =>
+	/(^|\s)(absolute|fixed|sr-only)(\s|$)/.test(classes);
+
+/** Whether its class gives it a line of its own: `<span class="block">`. */
+const ownsLine = (classes: string): boolean =>
+	/(^|\s)(block|flex|grid)(\s|$)/.test(classes);
 
 /**
  * Whether an element made for text (`<span>`, `<p>`, `<label>`) holds what a
@@ -1006,7 +1016,9 @@ function lazyRegion(
 				([, rowTop], i) =>
 					(tops[i + 1]?.[1] ?? bottom) > top && rowTop <= top + height,
 			);
-			anchor = pinned || !first ? null : { key: first[0], top: first[1] };
+			// From the content's own top: a box above the list may grow too.
+			anchor =
+				pinned || !first ? null : { key: first[0], top: first[1] - inner[1] };
 			batch(() => {
 				if (changed) measured((n) => n + 1);
 				view(
@@ -1067,9 +1079,11 @@ function lazyRegion(
 				// Where it is, now that more is laid out and less guessed.
 				if (show(asked.key)) return;
 			} else if (held) {
-				const now = rowTops().tops.find(([key]) => Object.is(key, held.key));
-				if (now && Math.abs(now[1] - held.top) > 0.5)
-					treeHost().scroll(scroller.tag, now[1] - held.top, false);
+				const { tops, inner } = rowTops();
+				const now = tops.find(([key]) => Object.is(key, held.key));
+				const moved = now && inner ? now[1] - inner[1] - held.top : 0;
+				if (Math.abs(moved) > 0.5)
+					treeHost().scroll(scroller.tag, moved, false);
 			}
 			refresh();
 		});
@@ -1150,6 +1164,8 @@ type Attrs = {
 	/** Its own `style`, as text. */
 	inline: (() => string) | null;
 	contextmenu: ((event: MenuPress) => void) | null;
+	drag: DragHandlers | null;
+	wheel: ((event: WheelMove) => void) | null;
 	/** On a host that says them: what `hover:`, `focus:`… test. */
 	states: States | null;
 	/** The others (`data-*`, `aria-*`, `disabled`…), as written: what styles may test. */
@@ -1167,6 +1183,8 @@ function readAttrs(el: TElement, values: readonly unknown[]): Attrs {
 		mouse: null,
 		inline: null,
 		contextmenu: null,
+		drag: null,
+		wheel: null,
 		states: currentHost().states === true ? new States() : null,
 		attributes: new Map(),
 	};
@@ -1242,6 +1260,19 @@ function readAttrs(el: TElement, values: readonly unknown[]): Attrs {
 			const handler = typeof slot === "number" ? values[slot] : undefined;
 			if (typeof handler === "function")
 				attrs.contextmenu = (event) => void handler(event);
+		} else if (/^@(dragenter|dragleave|drop)$/.test(attr.name)) {
+			const slot = attr.parts[0];
+			const handler = typeof slot === "number" ? values[slot] : undefined;
+			if (typeof handler === "function")
+				attrs.drag = {
+					...attrs.drag,
+					[attr.name.slice(1)]: (event: FileDrag) => void handler(event),
+				};
+		} else if (attr.name === "@wheel") {
+			const slot = attr.parts[0];
+			const handler = typeof slot === "number" ? values[slot] : undefined;
+			if (typeof handler === "function")
+				attrs.wheel = (event) => void handler(event);
 		} else if (attr.name === "motion" || attr.name === "scroll-y") {
 			const slot = attr.parts[0];
 			const value = typeof slot === "number" ? values[slot] : undefined;
@@ -1595,6 +1626,8 @@ function withSemantics(
 	node.keys = attrs.keys;
 	node.mouse = attrs.mouse;
 	node.contextmenu = attrs.contextmenu;
+	node.drag = attrs.drag;
+	node.wheel = attrs.wheel;
 	bindSemantics(
 		node,
 		el.tag,
@@ -3201,7 +3234,12 @@ function virtualText(
 	withSemantics(node, el, attrs, s);
 	// The host finds under the mouse only the runs it was told of.
 	const { cursor } = untrack(s.computed);
-	const watched = attrs.states?.asked || attrs.mouse || cursor !== undefined;
+	// It colours those it was told of too: a `<mark>`.
+	const watched =
+		attrs.states?.asked ||
+		attrs.mouse ||
+		cursor !== undefined ||
+		untrack(s.computed).box.backgroundColor !== undefined;
 	if (currentHost().semantics === true && watched) node.props.semantics ??= {};
 	return withEvents(node, attrs);
 }
@@ -3350,63 +3388,77 @@ function viewChildren(
 		if (run.length > 0 && !blank) out.push(textRun(ctx, linesOf(run)));
 		run = [];
 	};
-	for (const n of nodes) {
-		if (flexItems) flushRun();
-		if (n.kind === "el") {
-			if (n.tag === "br") {
-				// Between flex items it is nothing, as in CSS.
-				if (!flexItems) pending.add("\n");
-				continue;
-			}
-			if (!flexItems && isInline(n) && isOutOfFlow(n)) {
-				// Beside the sentence it is written in, which goes on.
-				out.push(element(n, values, ctx));
-				continue;
-			}
-			if (
-				isInline(n) &&
-				!flexItems &&
-				!standsApart(n, nodes) &&
-				!areShapes(nodes) &&
-				!isTextBox(n, values)
-			) {
-				flushText();
-				run.push(virtualText(n, values, ctx));
-			} else {
-				flushRun();
-				out.push(element(n, values, ctx));
-			}
-			continue;
+	/** A list or a template between words goes on with their line. */
+	const add = (v: unknown): void => {
+		if (pending.add(v)) return;
+		if (!flexItems && Array.isArray(v) && !readEach(v)) v.forEach(add);
+		else if (!flexItems && isTemplateResult(v)) {
+			ownLifecycle(v);
+			walk(parse(v.strings), slotValues(v));
+		} else {
+			flushRun();
+			out.push(...viewValue(v, ctx));
 		}
-		for (const part of n.parts) {
-			if (typeof part === "string") {
-				pending.add(part);
-				continue;
-			}
-			const v = values[part];
-			if (pending.add(v)) {
-				// joined to the text around it
-			} else if (isGetter(v) && !readEach(v)) {
-				const slot = reactiveSlot(
-					v,
-					(value) => viewValue(value, ctx),
-					run.length === 0 && standsAlone(nodes, n)
-						? (raw) => textRun(ctx, [raw])
-						: null,
-				);
-				if (slot.text) {
+	};
+	const walk = (among: TNode[], values: readonly unknown[]): void => {
+		for (const n of among) {
+			if (flexItems) flushRun();
+			if (n.kind === "el") {
+				if (n.tag === "br") {
+					// Between flex items it is nothing, as in CSS.
+					if (!flexItems) pending.add("\n");
+					continue;
+				}
+				const classes = !flexItems && isInline(n) ? classesOf(n, values) : "";
+				if (isOutOfFlow(classes)) {
+					// Beside the sentence it is written in, which goes on.
+					out.push(element(n, values, ctx));
+					continue;
+				}
+				if (
+					isInline(n) &&
+					!flexItems &&
+					!ownsLine(classes) &&
+					!standsApart(n, among) &&
+					!areShapes(among) &&
+					!isTextBox(n, values)
+				) {
 					flushText();
-					run.push(slot.child);
+					run.push(virtualText(n, values, ctx));
 				} else {
 					flushRun();
-					out.push(slot.child);
+					out.push(element(n, values, ctx));
 				}
-			} else {
-				flushRun();
-				out.push(...viewValue(v, ctx));
+				continue;
+			}
+			for (const part of n.parts) {
+				if (typeof part === "string") {
+					pending.add(part);
+					continue;
+				}
+				const v = values[part];
+				if (pending.add(v)) {
+					// joined to the text around it
+				} else if (isGetter(v) && !readEach(v)) {
+					const slot = reactiveSlot(
+						v,
+						(value) => viewValue(value, ctx),
+						run.length === 0 && standsAlone(among, n)
+							? (raw) => textRun(ctx, [raw])
+							: null,
+					);
+					if (slot.text) {
+						flushText();
+						run.push(slot.child);
+					} else {
+						flushRun();
+						out.push(slot.child);
+					}
+				} else add(v);
 			}
 		}
-	}
+	};
+	walk(nodes, values);
 	flushRun();
 	return out;
 }
@@ -3572,6 +3624,8 @@ export function mount(result: TemplateResult, options: MountOptions): Root {
 			mouse: null,
 			inline: null,
 			contextmenu: null,
+			drag: null,
+			wheel: null,
 			states: null,
 			attributes: new Map(),
 		},

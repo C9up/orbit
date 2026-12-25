@@ -39,6 +39,58 @@ function show(template: Parameters<typeof mount>[0], host = new DesktopHost()) {
 	return { host, send, runs: () => host.all("RCTVirtualText") };
 }
 
+describe("the words a slot gives", () => {
+	it("go on with the line they are in, listed or in a template", () => {
+		const words = ["a ", html`<mark>b</mark>`, " c"];
+		const { host } = show(html`<div>${words}${html`<b>, d</b>`}</div>`);
+		const texts = host.all("RCTText");
+		expect(texts).toHaveLength(1);
+		expect(host.text(texts[0]?.[0] ?? 0)).toBe("a b c, d");
+	});
+
+	it("take their own line with a class that says so", () => {
+		useStyles(
+			table({ ...under, class: "block", declarations: [["display", "block"]] }),
+		);
+		const line = (text: string) =>
+			html`<span class=${() => "block"}>${text}</span>`;
+		const { host } = show(html`<div>${line("a")}${line("b")}</div>`);
+		expect(host.all("RCTText").map(([tag]) => host.text(tag))).toEqual([
+			"a",
+			"b",
+		]);
+	});
+
+	it("are told monospaced, coloured behind, and sized by their digits", () => {
+		useStyles(
+			table(
+				{
+					...under,
+					class: "mono",
+					declarations: [["font-family", "Menlo, monospace"]],
+				},
+				{
+					...under,
+					class: "ink",
+					declarations: [["background-color", "#ff0000ff"]],
+				},
+				{
+					...under,
+					class: "wide",
+					declarations: [["width", "calc(2ch + 16px)"]],
+				},
+			),
+		);
+		const { host, runs } = show(
+			html`<div class="mono wide">a <mark class="ink">b</mark></div>`,
+		);
+		expect(host.all("RCTText")[0]?.[1].props.mono).toBe(true);
+		expect(runs()[0]?.[1].props).toMatchObject({ semantics: {} });
+		const wide = host.all("RCTView").map(([, view]) => view.props.width);
+		expect(wide).toContainEqual(2 * 0.61 * 16 + 16);
+	});
+});
+
 describe("an element inside a text, on a desktop", () => {
 	it("is pressed and hovered by itself", () => {
 		useStyles(table(hovered, under));

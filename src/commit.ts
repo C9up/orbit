@@ -8,6 +8,7 @@ import {
 import { currentHost, type OrbitHost } from "./host.js";
 import { dispatchKey } from "./keys.js";
 import {
+	FileDrag,
 	MenuPress,
 	type NativeNode,
 	type Props,
@@ -447,6 +448,7 @@ export interface MountOptions {
 
 /** Where the mouse and the keyboard are, told to the elements there. */
 class Attention {
+	#dragged = new Set<NativeNode>();
 	readonly #host: OrbitHost;
 	readonly #paths = new Map<State, readonly NativeNode[]>();
 	#focused: NativeNode | null = null;
@@ -493,6 +495,20 @@ class Attention {
 			tell(at.mouse?.mouseenter, { type: "mouseenter", moved });
 	}
 
+	/** Files are dragged over `node`, or no more over any. */
+	drag(node: NativeNode | null, x: number, y: number): void {
+		const over = new Set<NativeNode>();
+		for (let at = node; at; at = at.parent) over.add(at);
+		const [before, now] = [this.#dragged, over];
+		this.#dragged = now;
+		for (const at of before)
+			if (!now.has(at))
+				tell(at.drag?.dragleave, new FileDrag("dragleave", x, y));
+		for (const at of [...now].reverse())
+			if (!before.has(at))
+				tell(at.drag?.dragenter, new FileDrag("dragenter", x, y));
+	}
+
 	press(node: NativeNode | null): void {
 		this.#move("active", node);
 	}
@@ -514,6 +530,22 @@ class Attention {
 		tell(node?.focusing?.focus, { type: "focus" });
 		for (let at = node; at; at = at.parent)
 			tell(at.focusing?.focusin, { type: "focusin" });
+	}
+}
+
+let filesOf: ((described: unknown) => File[]) | null = null;
+
+/** @internal How the platform's own code makes files of those dropped. */
+export function useDroppedFiles(make: (described: unknown) => File[]): void {
+	filesOf = make;
+}
+
+function droppedFiles(data: string): File[] {
+	try {
+		return filesOf?.(JSON.parse(data)) ?? [];
+	} catch (error) {
+		report(error instanceof Error ? error : new Error(String(error)));
+		return [];
 	}
 }
 
@@ -558,6 +590,32 @@ export function mountTree(tree: NativeNode, options: MountOptions): Root {
 				at = at.parent
 			)
 				tell(at.contextmenu ?? undefined, event);
+			return;
+		}
+		if (type === "topDrag") {
+			attention.drag(byTag.get(tag) ?? null, x, y);
+			return;
+		}
+		if (type === "topDrop") {
+			attention.drag(null, x, y);
+			const event = new FileDrag("drop", x, y, droppedFiles(data));
+			for (
+				let at = byTag.get(tag) ?? null;
+				at && !event.stopped;
+				at = at.parent
+			)
+				tell(at.drag?.drop, event);
+			return;
+		}
+		if (type === "topWheel") {
+			let at = byTag.get(tag) ?? null;
+			while (at && !at.wheel) at = at.parent;
+			tell(at?.wheel ?? undefined, {
+				type: "wheel",
+				deltaX: x,
+				deltaY: y,
+				preventDefault() {},
+			});
 			return;
 		}
 		if (type === "topActive") {

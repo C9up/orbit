@@ -1,7 +1,8 @@
 /** The user's files, from the app's side. scripts/test-picker.mjs answers the
  * dialogs, by the name of their filter. */
 import "../../src/hermes.js";
-import { openFile, openFiles, saveFile } from "../js/picker.js";
+import { clipboard, installClipboard } from "../js/clipboard.js";
+import { openFile, openFiles, pickFiles, saveFile } from "../js/picker.js";
 
 type Test = [name: string, run: () => Promise<void>];
 
@@ -83,6 +84,40 @@ const tests: Test[] = [
 			equal((await slow)?.name, "b.bin");
 			clearInterval(timer);
 			equal(ticks > 5, true);
+		},
+	],
+	[
+		"pickFiles: web files, whose bytes are read when asked",
+		async () => {
+			const files = await pickFiles({
+				accept: "image/*, .many",
+				multiple: true,
+			});
+			equal(
+				files.map((file) => [file.name, file.size, file.type]),
+				[
+					["été 1.txt", 9, "text/plain"],
+					["b.bin", 2, ""],
+				],
+			);
+			equal(files[0] instanceof File, true);
+			equal(await files[0]?.text(), "deux 😀");
+			equal(
+				[...new Uint8Array((await files[1]?.arrayBuffer()) ?? [])],
+				[0, 255],
+			);
+			equal(await pickFiles({ accept: ".nil" }), []);
+		},
+	],
+	[
+		"the clipboard: written, then read back",
+		async () => {
+			installClipboard();
+			const { navigator } = globalThis as unknown as {
+				navigator: { clipboard: typeof clipboard };
+			};
+			await navigator.clipboard.writeText("copié 😀");
+			equal(await clipboard.readText(), "copié 😀");
 		},
 	],
 	[

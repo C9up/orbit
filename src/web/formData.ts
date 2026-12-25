@@ -20,13 +20,15 @@ export function isFilePart(value: unknown): value is FilePart {
 	return (
 		typeof value === "object" &&
 		value !== null &&
-		!isBlob(value) &&
 		typeof Reflect.get(value, "uri") === "string"
 	);
 }
 
 function entryValue(raw: unknown, filename?: string): FormValue {
-	if (isFilePart(raw)) return raw;
+	if (isFilePart(raw))
+		return filename === undefined
+			? raw
+			: { uri: raw.uri, name: filename, type: raw.type };
 	if (isBlob(raw)) {
 		const blob = raw as StandardBlob;
 		if (filename === undefined && blob instanceof StandardFile) return blob;

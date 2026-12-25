@@ -193,6 +193,9 @@ export class StandardURL {
 	#query: LinkedSearchParams | null = null;
 
 	static createObjectURL(blob: Blob): string {
+		// A file of the user has an address already.
+		const uri: unknown = Reflect.get(blob, "uri");
+		if (typeof uri === "string") return uri;
 		if (platformUrl === undefined)
 			throw new E_ORBIT_OBJECT_URL_UNAVAILABLE(
 				"URL.createObjectURL is not available",

@@ -89,6 +89,11 @@ export function extractBody(body: unknown): Extracted {
 	if (isFormData(body))
 		return { data: null, form: formParts(body), type: null };
 	if (isBlob(body)) {
+		// Its bytes are not in memory, and are read only by asking.
+		if (isFilePart(body))
+			throw new TypeError(
+				"a file of the user is sent in a FormData, or as its arrayBuffer()",
+			);
 		const blob = body as StandardBlob;
 		return {
 			data: { bytes: StandardBlob.bytesOf(blob).slice() },

@@ -13,6 +13,7 @@
 mod access;
 mod assets;
 mod atlas;
+mod clipboard;
 mod engines;
 mod field;
 mod files;
@@ -27,6 +28,7 @@ mod menu;
 mod modules;
 mod paint;
 mod picker;
+mod pointer;
 mod room;
 mod scene;
 mod secure_store;

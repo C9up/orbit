@@ -239,6 +239,9 @@ fn paint_taken(
         }
         match view.kind {
             Kind::Text => {
+                for run in view.children.iter().filter_map(|run| scene.views.get(run)) {
+                    paint_mark(canvas, run, at);
+                }
                 if let Some(layout) = view.text() {
                     paint_text(canvas, layout, at);
                 }
@@ -432,6 +435,20 @@ fn paint_field(canvas: &mut Canvas, field: &mut Field, focus: Option<bool>, at: 
         }
     }
     canvas.pop_layer();
+}
+
+/// The colour behind an element of a text, on each line it is on.
+fn paint_mark(canvas: &mut Canvas, run: &View, text: Affine) {
+    if is_clear(run.look.background) {
+        return;
+    }
+    let [left, top, ..] = run.frame;
+    for [x, y, w, h] in &run.boxes {
+        let [x, y, w, h] = [left + x, top + y, *w, *h].map(f64::from);
+        let area = Rect::new(x, y, x + w, y + h).to_rounded_rect(f64::from(run.look.radius));
+        let ink = color(run.look.background);
+        canvas.fill(Fill::NonZero, text, ink, None, &area);
+    }
 }
 
 fn paint_text(canvas: &mut Canvas, layout: &Layout<Ink>, at: Affine) {

@@ -697,7 +697,16 @@ function length(v: string, fontSize: number): number | string | undefined {
 			? Math.min(a, b)
 			: undefined;
 	}
-	const m = /^(-?\d*\.?\d+(?:e-?\d+)?)(px|em|vw|vh|dvh|svh|lvh)?$/.exec(v);
+	// What only the font size settles: `calc(2ch + 16px)`.
+	const sum = /^calc\((\S+) ([+-]) (\S+)\)$/.exec(v);
+	if (sum) {
+		const a = length(sum[1] ?? "", fontSize);
+		const b = length(sum[3] ?? "", fontSize);
+		return typeof a === "number" && typeof b === "number"
+			? a + (sum[2] === "-" ? -b : b)
+			: undefined;
+	}
+	const m = /^(-?\d*\.?\d+(?:e-?\d+)?)(px|em|ch|vw|vh|dvh|svh|lvh)?$/.exec(v);
 	if (!m) return undefined;
 	const n = Number(m[1]);
 	switch (m[2]) {
@@ -706,6 +715,9 @@ function length(v: string, fontSize: number): number | string | undefined {
 			return n;
 		case "em":
 			return n * fontSize;
+		case "ch":
+			// The digit of the usual fonts, monospaced or not: within a tenth.
+			return n * 0.61 * fontSize;
 		case "vw":
 			reads.viewport = true;
 			return (n / 100) * viewportSize().width;

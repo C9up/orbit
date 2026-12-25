@@ -9,7 +9,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use base64::prelude::{Engine, BASE64_STANDARD};
 use rfd::{AsyncFileDialog, FileHandle};
@@ -40,6 +40,19 @@ struct Picked {
     paths: HashMap<u64, PathBuf>,
 }
 
+/// Those of the whole app: chosen in a dialog, or dropped on the window.
+fn all() -> &'static Arc<Mutex<Picked>> {
+    static ALL: OnceLock<Arc<Mutex<Picked>>> = OnceLock::new();
+    ALL.get_or_init(Arc::default)
+}
+
+/// What JS gets for files dropped on the window; folders are left out.
+pub fn dropped(paths: Vec<PathBuf>) -> Value {
+    let mut picked = lock(all());
+    let files = paths.into_iter().filter(|path| path.is_file());
+    Value::Array(files.map(|path| picked.add(path)).collect())
+}
+
 fn lock(picked: &Mutex<Picked>) -> MutexGuard<'_, Picked> {
     picked.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -52,6 +65,8 @@ impl Picked {
             "id": self.last,
             "name": name_of(&path),
             "path": path.to_string_lossy(),
+            // A file to save to may not be there yet.
+            "info": fs::metadata(&path).ok().map(|found| info(&found)),
         });
         self.paths.insert(self.last, path);
         described
@@ -63,7 +78,7 @@ impl Picker {
         no_dialog::watch();
         Ok(Picker {
             worker: Worker::new("orbit-picker").map_err(|e| e.to_string())?,
-            picked: Arc::default(),
+            picked: all().clone(),
             open: Arc::default(),
         })
     }

@@ -22,6 +22,10 @@ thread_local! {
         RefCell::new((FontContext::new(), LayoutContext::new()));
 }
 
+/// The systems' own names first: what they call `monospace` is dated (Courier
+/// on macOS), or missing.
+pub const MONOSPACED: &str = "Menlo, Consolas, monospace, DejaVu Sans Mono";
+
 /// This thread's fonts, for what lays text out by itself (field.rs).
 pub fn with_contexts<T>(act: impl FnOnce(&mut FontContext, &mut LayoutContext<Ink>) -> T) -> T {
     CONTEXTS.with(|contexts| {
@@ -100,8 +104,12 @@ fn build(encoded: &[u8], max_width: f32) -> Option<Layout<Ink>> {
             at = range.end;
             builder.push(StyleProperty::FontSize(run.size), range.clone());
             builder.push(StyleProperty::Brush(argb(run.color)), range.clone());
-            let weight = FontWeight::new((run.flags >> 4) as f32);
+            let weight = FontWeight::new((run.flags >> 4 & 0x3ff) as f32);
             builder.push(StyleProperty::FontWeight(weight), range.clone());
+            if run.flags & (1 << 14) != 0 {
+                let mono = FontFamily::from(MONOSPACED);
+                builder.push(StyleProperty::FontFamily(mono), range.clone());
+            }
             if run.flags & 2 != 0 {
                 builder.push(StyleProperty::FontStyle(FontStyle::Italic), range.clone());
             }

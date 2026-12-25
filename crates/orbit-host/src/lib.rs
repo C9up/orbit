@@ -126,6 +126,8 @@ struct TextStyle {
     /// The CSS font weight, 100..=900.
     weight: Option<u16>,
     italic: Option<bool>,
+    /// Set in a monospaced font: only said to a host that has one.
+    mono: Option<bool>,
     /// `run_flags` bits: underlined, struck through.
     decoration: Option<i32>,
     line_height: Option<f32>,
@@ -139,6 +141,7 @@ impl TextStyle {
             size: self.size.or(base.size),
             weight: self.weight.or(base.weight),
             italic: self.italic.or(base.italic),
+            mono: self.mono.or(base.mono),
             decoration: self.decoration.or(base.decoration),
             line_height: self.line_height.or(base.line_height),
             align: self.align.or(base.align),
@@ -581,6 +584,7 @@ fn text_style_of(props: &Map<String, Value>) -> TextStyle {
             .get("fontStyle")
             .and_then(Value::as_str)
             .map(|s| s == "italic"),
+        mono: props.get("mono").and_then(Value::as_bool),
         decoration: props
             .get("textDecoration")
             .and_then(Value::as_str)
@@ -602,13 +606,15 @@ fn text_style_of(props: &Map<String, Value>) -> TextStyle {
 
 // ---------------------------------------------------------------- encoding
 
-/// A run's flags: bit 0 bold (600 and up), bit 1 italic, bits 4.. the weight.
+/// A run's flags: bit 0 bold (600 and up), bit 1 italic, bits 4 to 13 the
+/// weight, bit 14 monospaced.
 fn run_flags(style: &TextStyle) -> i32 {
     let weight = i32::from(style.weight.unwrap_or(400).clamp(1, 1000));
     i32::from(weight >= 600)
         | (i32::from(style.italic.unwrap_or(false)) << 1)
         | style.decoration.unwrap_or(0)
         | (weight << 4)
+        | (i32::from(style.mono.unwrap_or(false)) << 14)
 }
 
 fn put_i32(out: &mut Vec<u8>, v: i32) {
@@ -677,6 +683,7 @@ fn encode_input(props: &Map<String, Value>, layout: &taffy::Layout) -> Vec<u8> {
         "color",
         "fontWeight",
         "fontStyle",
+        "mono",
         "textAlign",
     ] {
         if let Some(v) = props.get(key) {
@@ -766,7 +773,14 @@ impl Host {
             return Ok((out, String::new()));
         }
         let said = walk.elements.iter().map(|&(tag, start, end)| {
-            let says = self.nodes.get(&tag).and_then(|n| n.props.get("semantics"));
+            let node = self.nodes.get(&tag);
+            let mut says = node.and_then(|n| n.props.get("semantics")).cloned();
+            // The colour behind its words, and how round its corners are.
+            let look = node.map(|n| visual_of(&n.props)).unwrap_or_default();
+            if let (Some(Value::Object(says)), Some(fill)) = (&mut says, look.background) {
+                says.insert("fill".to_owned(), Value::from(fill));
+                says.insert("round".to_owned(), Value::from(look.radius));
+            }
             serde_json::json!([tag, start, end, says])
         });
         Ok((out, Value::Array(said.collect()).to_string()))

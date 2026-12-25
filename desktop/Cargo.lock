@@ -2436,6 +2436,7 @@ dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
  "objc2 0.6.5",
+ "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
  "objc2-uniform-type-identifiers 0.3.2",
@@ -2776,6 +2777,7 @@ dependencies = [
  "keyring-core",
  "libc",
  "log",
+ "objc2-app-kit 0.3.2",
  "orbit-host",
  "parley",
  "pollster 0.4.0",
@@ -2790,7 +2792,9 @@ dependencies = [
  "tokio-tungstenite",
  "vello",
  "windows-native-keyring-store",
+ "windows-sys 0.61.2",
  "winit",
+ "x11rb",
  "zbus-secret-service-keyring-store",
 ]
 

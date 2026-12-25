@@ -2,12 +2,14 @@
 //! the mouse. JS runs on another thread and only ever posts here.
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use accesskit::{Action, ActionData, ActionRequest, TreeUpdate};
 use orbit_host::{gesture, motion};
+use serde_json::Value;
 use vello::peniko::color::palette::css::WHITE;
 use vello::util::{RenderContext, RenderSurface};
 use vello::wgpu::{self, CurrentSurfaceTexture, PresentMode};
@@ -28,8 +30,10 @@ use crate::js;
 use crate::keyboard;
 use crate::memory;
 use crate::menu::Menu;
+use crate::modules::{Answer, Failure, Settle};
 use crate::paint;
-use crate::picker::Dialog;
+use crate::picker::{self, Dialog};
+use crate::pointer;
 use crate::room::{Outcome, Room};
 use crate::scene::{Kind, Reader, Scene};
 
@@ -78,6 +82,11 @@ pub enum Post {
     Cursor(Option<CursorIcon>),
     /// Open or Save As (picker.rs).
     Dialog(Dialog),
+    /// The app reads the clipboard, or writes this in it (clipboard.rs).
+    Clipboard {
+        write: Option<String>,
+        settle: Settle,
+    },
     Quit(i32),
 }
 
@@ -99,6 +108,9 @@ struct Heard {
     modifiers: ModifiersState,
     focus: Option<i32>,
 }
+
+/// How often to look where the mouse is while it drags files.
+const DRAG_LOOK: Duration = Duration::from_millis(30);
 
 /// How long `Post::Focus` waits for its element to show.
 const FOCUS_WAIT: Duration = Duration::from_secs(1);
@@ -236,6 +248,25 @@ impl SystemClipboard {
     }
 }
 
+impl SystemClipboard {
+    /// What the app asked.
+    fn answer(&mut self, write: Option<String>) -> Answer {
+        let failure = |why: String| Failure::new("E_ORBIT_CLIPBOARD", why);
+        let clipboard = self
+            .open()
+            .ok_or_else(|| failure("no clipboard".to_owned()))?;
+        let answer = match write {
+            Some(text) => clipboard.set_text(text).map(|()| Value::Null),
+            None => match clipboard.get_text() {
+                // Empty, or an image.
+                Err(arboard::Error::ContentNotAvailable) => Ok(Value::String(String::new())),
+                read => read.map(Value::String),
+            },
+        };
+        answer.map_err(|error| failure(error.to_string()))
+    }
+}
+
 impl Clipboard for SystemClipboard {
     fn read(&mut self) -> Option<String> {
         self.open()?.get_text().ok()
@@ -305,6 +336,9 @@ struct App {
     /// as JS knows them.
     told_down: i32,
     told_focus: (i32, bool),
+    /// Files are dragged over the window: over what, as last told.
+    dragging: Option<i32>,
+    dropped: Vec<PathBuf>,
     /// The menu of the focused field, while it is open.
     menu: Option<Menu>,
     /// The last click, and how many there were in a row.
@@ -362,6 +396,8 @@ pub fn run(options: Options) -> Result<Report, String> {
         down: None,
         told_down: 0,
         told_focus: (0, false),
+        dragging: None,
+        dropped: Vec::new(),
         menu: None,
         clicked: None,
         modifiers: ModifiersState::empty(),
@@ -743,14 +779,43 @@ impl App {
     }
 
     /// The app's own menu was asked for, on a view, at a point of the window.
-    fn tell_menu(tag: i32, (x, y): (f32, f32)) {
+    fn tell_menu(tag: i32, at: (f32, f32)) {
+        Self::tell_at(tag, "topContextMenu", at, String::new());
+    }
+
+    fn tell_at(tag: i32, kind: &str, (x, y): (f32, f32), data: String) {
         dispatch(Event {
             tag,
-            kind: "topContextMenu".to_owned(),
+            kind: kind.to_owned(),
             x: f64::from(x),
             y: f64::from(y),
-            data: String::new(),
+            data,
         });
+    }
+
+    /// Tell JS what files are dragged over, and of those dropped.
+    fn attend_drag(&mut self, event_loop: &ActiveEventLoop) {
+        if self.dragging.is_none() && self.dropped.is_empty() {
+            return;
+        }
+        let at = self.gpu.as_ref().and_then(|gpu| pointer::over(&gpu.window));
+        let (x, y) = at.map_or(self.cursor, |(x, y)| {
+            let at = PhysicalPosition::new(x, y).to_logical::<f32>(self.scale());
+            (at.x, at.y)
+        });
+        let over = self.scene.path_at(x, y).last().copied().unwrap_or(0);
+        if !self.dropped.is_empty() {
+            self.dragging = None;
+            let files = picker::dropped(std::mem::take(&mut self.dropped));
+            Self::tell_at(over, "topDrop", (x, y), files.to_string());
+            // Back to waiting as it did.
+            return self.redraw();
+        }
+        if self.dragging != Some(over) {
+            self.dragging = Some(over);
+            Self::tell_at(over, "topDrag", (x, y), String::new());
+        }
+        event_loop.set_control_flow(ControlFlow::WaitUntil(Instant::now() + DRAG_LOOK));
     }
 
     /// The right button went down: the menu of the field under the mouse, or
@@ -1266,6 +1331,7 @@ impl App {
                     let window = self.gpu.as_ref().map(|gpu| &*gpu.window);
                     dialog.show(window, &self.options.title);
                 }
+                Post::Clipboard { write, settle } => settle(self.clipboard.answer(write)),
                 Post::Quit(code) => {
                     self.report.code = code;
                     event_loop.exit();
@@ -1435,6 +1501,10 @@ impl ApplicationHandler<()> for App {
         self.redraw();
     }
 
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        self.attend_drag(event_loop);
+    }
+
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         if let Some(gpu) = &mut self.gpu {
             gpu.access.process_event(&gpu.window, &event);
@@ -1555,15 +1625,38 @@ impl ApplicationHandler<()> for App {
                     self.typed(Input::Ime(event));
                 }
             }
+            WindowEvent::HoveredFile(_) => {
+                self.dragging.get_or_insert(0);
+            }
+            WindowEvent::HoveredFileCancelled => {
+                if self.dragging.take().is_some() {
+                    Self::tell(0, "topDrag", String::new());
+                    self.redraw();
+                }
+            }
+            // One event a file: told together, before the loop waits.
+            WindowEvent::DroppedFile(path) => self.dropped.push(path),
             WindowEvent::MouseWheel { delta, .. } => {
                 self.close_menu(false);
-                let (dy, smooth) = match delta {
-                    MouseScrollDelta::LineDelta(_, lines) => (-lines * NOTCH, true),
-                    MouseScrollDelta::PixelDelta(PhysicalPosition { y, .. }) => {
-                        (-(y / self.scale()) as f32, false)
+                let (mut dx, mut dy, smooth) = match delta {
+                    MouseScrollDelta::LineDelta(across, down) => {
+                        (-across * NOTCH, -down * NOTCH, true)
+                    }
+                    MouseScrollDelta::PixelDelta(PhysicalPosition { x, y }) => {
+                        let scale = self.scale();
+                        (-(x / scale) as f32, -(y / scale) as f32, false)
                     }
                 };
+                // As in a browser, a mouse's one wheel goes sideways with Shift.
+                if smooth && self.modifiers.shift_key() && dx == 0.0 {
+                    (dx, dy) = (dy, 0.0);
+                }
                 let (x, y) = self.cursor;
+                if dx.abs() > dy.abs() {
+                    // No view scrolls sideways: the app is told.
+                    let on = self.scene.path_at(x, y).last().copied().unwrap_or(0);
+                    return Self::tell_at(on, "topWheel", (dx, dy), String::new());
+                }
                 self.scene.wheel(x, y, dy, smooth);
                 self.redraw();
             }

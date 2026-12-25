@@ -404,6 +404,8 @@ impl Scene {
                         .entry(run)
                         .or_insert_with(|| View::new(Kind::Run));
                     view.range = start..end;
+                    view.look.background = says["fill"].as_i64().unwrap_or(0) as u32;
+                    view.look.radius = says["round"].as_f64().unwrap_or(0.0) as f32;
                     view.says = Some(Box::new(Says::read(&says)));
                 }
                 self.views.get_mut(&tag)?.children = runs;
@@ -1451,6 +1453,32 @@ mod tests {
         scene.focus = Some(7);
         commit(&mut host, &mut scene, r#"[["k",1,[]]]"#);
         assert!(scene.focus.is_none() && !scene.views.contains_key(&7));
+    }
+
+    #[test]
+    fn a_mark_is_coloured_and_a_monospaced_text_is_even() {
+        let (mut host, mut scene) = (Host::default(), Scene::default());
+        commit(
+            &mut host,
+            &mut scene,
+            r#"[["c",1,"RCTView",{"alignItems":"flex-start"}],["c",3,"RCTText",{"fontSize":16,"mono":true}],
+            ["c",5,"RCTVirtualText",{"semantics":{},"backgroundColor":-65536,"borderRadius":4}],
+            ["c",7,"RCTRawText",{"text":"iii"}],["c",9,"RCTVirtualText",{"semantics":{}}],
+            ["c",11,"RCTRawText",{"text":"MMM"}],
+            ["k",5,[7]],["k",9,[11]],["k",3,[5,9]],["k",1,[3]],["r",1]]"#,
+        );
+        let (mark, plain) = (&scene.views[&5], &scene.views[&9]);
+        assert_eq!((mark.look.background, mark.look.radius), (0xffff_0000, 4.0));
+        assert_eq!(plain.look.background, 0);
+        let (thin, wide) = (mark.frame[2], plain.frame[2]);
+        assert!((thin - wide).abs() < 0.1 && thin > 20.0, "{thin} {wide}");
+        // A colour that leaves is no longer painted.
+        commit(
+            &mut host,
+            &mut scene,
+            r#"[["u",5,{"backgroundColor":null}]]"#,
+        );
+        assert_eq!(scene.views[&5].look.background, 0);
     }
 
     #[test]

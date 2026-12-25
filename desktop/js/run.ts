@@ -8,8 +8,11 @@ import "../../src/hermes.js";
 import type { TemplateResult } from "@c9up/aurora/renderer";
 // The app's style table: the bundler resolves this name to it, as on Android.
 import styles from "@c9up/orbit-styles";
+import { useDroppedFiles } from "../../src/commit.js";
 import { isOrbitHost } from "../../src/host.js";
 import { colorScheme, mount, useHost, useStyles } from "../../src/index.js";
+import { installClipboard } from "./clipboard.js";
+import { droppedFiles } from "./picker.js";
 
 export interface RunOptions {
 	colorScheme?: "light" | "dark";
@@ -24,6 +27,8 @@ export function run(
 	if (!isOrbitHost(host)) throw new Error("orbit's host is not installed");
 	useHost(host);
 	useStyles(styles);
+	installClipboard();
+	useDroppedFiles(droppedFiles);
 	colorScheme(options.colorScheme ?? "light");
 	const { width, height } = Reflect.get(globalThis, "__orbitViewport");
 	mount(root(), {
