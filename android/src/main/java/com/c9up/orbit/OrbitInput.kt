@@ -199,8 +199,8 @@ class OrbitInput(context: Context) : EditText(context), Framed {
     applyFrame(frame)
   }
 
-  override fun setLook(background: Int, borderColor: Int, borderWidth: Float, radius: Float, opacity: Float) =
-    applyLook(background, borderColor, borderWidth, radius, opacity)
+  override fun setLook(background: Int, borderColor: Int, border: OrbitSides, radius: Float, opacity: Float) =
+    applyLook(background, borderColor, border, radius, opacity)
 
   // A text field lays its text out in onMeasure: measure it at its frame.
   override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {

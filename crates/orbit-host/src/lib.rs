@@ -132,7 +132,8 @@ impl TextStyle {
 struct Visual {
     background: Option<i32>,
     border_color: Option<i32>,
-    border_width: f32,
+    /// Top, right, bottom, left, as CSS orders them.
+    border: [f32; 4],
     radius: f32,
     opacity: f32,
     gradient: Option<Gradient>,
@@ -509,7 +510,8 @@ fn sides<T: Copy>(
     zero: T,
     parse: fn(&Value) -> T,
 ) -> Rect<T> {
-    let get = |i: usize| props.get(names[i]).map(parse);
+    // A prop taken off a node arrives as null: that side is no longer set.
+    let get = |i: usize| props.get(names[i]).filter(|v| !v.is_null()).map(parse);
     let all = get(0).unwrap_or(zero);
     let horizontal = get(1).unwrap_or(all);
     let vertical = get(2).unwrap_or(all);
@@ -686,10 +688,11 @@ fn style_for(kind: Kind, props: &Map<String, Value>) -> Style {
 }
 
 fn visual_of(props: &Map<String, Value>) -> Visual {
+    let border = sides(props, &BORDER, 0.0, |v| num(v).unwrap_or(0.0));
     Visual {
         background: props.get("backgroundColor").and_then(color),
         border_color: props.get("borderColor").and_then(color),
-        border_width: props.get("borderWidth").and_then(num).unwrap_or(0.0),
+        border: [border.top, border.right, border.bottom, border.left],
         radius: props.get("borderRadius").and_then(num).unwrap_or(0.0),
         opacity: props.get("opacity").and_then(num).unwrap_or(1.0),
         gradient: props.get("backgroundGradient").and_then(gradient),
@@ -1434,7 +1437,9 @@ impl Host {
                 put_i32(&mut attrs, tag);
                 put_i32(&mut attrs, visual.background.unwrap_or(0));
                 put_i32(&mut attrs, visual.border_color.unwrap_or(0));
-                put_f32(&mut attrs, visual.border_width);
+                for width in visual.border {
+                    put_f32(&mut attrs, width);
+                }
                 put_f32(&mut attrs, visual.radius);
                 put_f32(&mut attrs, visual.opacity);
                 mounted.visual = Some(visual);
@@ -1868,7 +1873,7 @@ mod tests {
                 OP_DELETE | OP_ROOT => 0,
                 OP_CHILDREN => 4 + 4 * i32_at(i),
                 OP_FRAME => 16,
-                OP_VIEW_STYLE => 20,
+                OP_VIEW_STYLE => 32,
                 OP_EFFECTS => 25,
                 OP_GRADIENT => 4 + 2 + 4 + 8 * i32_at(i + 6),
                 OP_TEXT | OP_INPUT | OP_IMAGE | OP_VECTOR => 4 + i32_at(i),
@@ -2217,6 +2222,64 @@ mod tests {
         assert!(host.spans[&3].ends_with(b"un\ndeux"));
         commit(&mut host, r#"[["u",3,{"maxHeight":8}]]"#);
         assert_eq!(height(&host), 8.0);
+    }
+
+    #[test]
+    fn a_side_taken_off_falls_back_to_the_shorthand() {
+        let mut host = Host::default();
+        host.set_viewport(300.0, 600.0);
+        commit(
+            &mut host,
+            r#"[["c",1,"RCTView",{"alignItems":"flex-start"}],
+                ["c",3,"RCTView",{"paddingHorizontal":8,"paddingVertical":16}],
+                ["k",1,[3]],["r",1]]"#,
+        );
+        // `px-2 py-4` becomes `p-4`.
+        commit(
+            &mut host,
+            r#"[["u",3,{"padding":16,"paddingHorizontal":null,"paddingVertical":null}]]"#,
+        );
+        let size = host
+            .tree
+            .layout(host.nodes[&3].taffy.unwrap())
+            .unwrap()
+            .size;
+        assert_eq!((size.width, size.height), (32.0, 32.0));
+    }
+
+    #[test]
+    fn a_look_carries_the_border_of_each_side() {
+        let mut host = Host::default();
+        host.set_viewport(300.0, 600.0);
+        // Top, right, bottom, left of the only look op sent for view 3.
+        let widths = |buf: &[u8]| -> Vec<f32> {
+            let at = buf
+                .windows(5)
+                .position(|w| w[0] == OP_VIEW_STYLE && w[1..5] == 3i32.to_le_bytes())
+                .expect("look op")
+                + 13;
+            buf[at..at + 16]
+                .chunks(4)
+                .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+                .collect()
+        };
+        let (first, _) = commit(
+            &mut host,
+            r#"[["c",1,"RCTView",{}],["c",3,"RCTView",{"height":10,"borderTopWidth":1}],
+                ["k",1,[3]],["r",1]]"#,
+        );
+        assert_eq!(widths(&first), vec![1.0, 0.0, 0.0, 0.0]);
+        // A side wins over the shorthand, as in the layout.
+        let (second, _) = commit(
+            &mut host,
+            r#"[["u",3,{"borderWidth":2,"borderTopWidth":0,"borderLeftWidth":4}]]"#,
+        );
+        assert_eq!(widths(&second), vec![0.0, 2.0, 2.0, 4.0]);
+        let (third, _) = commit(
+            &mut host,
+            r#"[["u",3,{"borderTopWidth":null,"borderLeftWidth":null}]]"#,
+        );
+        assert_eq!(widths(&third), vec![2.0; 4]);
     }
 
     #[test]

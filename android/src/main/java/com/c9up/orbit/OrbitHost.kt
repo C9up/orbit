@@ -342,8 +342,9 @@ object OrbitHost {
         }
         OP_VIEW_STYLE -> {
           val background = buf.int; val borderColor = buf.int
-          val borderWidth = buf.float; val radius = buf.float; val opacity = buf.float
-          (views[tag] as? Framed)?.setLook(background, borderColor, borderWidth * density, radius * density, opacity)
+          val border = OrbitSides(buf.float * density, buf.float * density, buf.float * density, buf.float * density)
+          val radius = buf.float; val opacity = buf.float
+          (views[tag] as? Framed)?.setLook(background, borderColor, border, radius * density, opacity)
         }
         OP_TEXT -> {
           val bytes = ByteArray(buf.int)

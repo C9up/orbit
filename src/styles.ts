@@ -1615,6 +1615,7 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 	compact(style);
 	if (style.borderStyleNone !== undefined) {
 		delete style.borderStyleNone;
+		for (const side of SIDES) delete style[`border${side}Width`];
 		style.borderWidth = 0;
 	}
 	const box: Style = {};

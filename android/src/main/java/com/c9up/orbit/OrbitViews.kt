@@ -32,7 +32,7 @@ import kotlin.math.max
 /** A host view whose frame and look come from orbit-host, not from Android layout. */
 interface Framed {
   fun setFrame(x: Float, y: Float, w: Float, h: Float)
-  fun setLook(background: Int, borderColor: Int, borderWidth: Float, radius: Float, opacity: Float)
+  fun setLook(background: Int, borderColor: Int, border: OrbitSides, radius: Float, opacity: Float)
 }
 
 fun View.applyFrame(frame: FloatArray) {
@@ -46,19 +46,19 @@ fun View.applyFrame(frame: FloatArray) {
   if (moved) OrbitInk.changed(this)
 }
 
-fun View.applyLook(fill: Int, borderColor: Int, borderWidth: Float, radius: Float, opacity: Float) {
+fun View.applyLook(fill: Int, borderColor: Int, border: OrbitSides, radius: Float, opacity: Float) {
   OrbitEffects.setRadius(this, radius)
   OrbitEffects.setOpaque(this, fill ushr 24 == 0xff && opacity >= 1f)
   OrbitEffects.setFill(this, fill)
   invalidateOutline()
   val gradient = OrbitEffects.gradientOf(this)
   background = when {
-    gradient != null -> OrbitBackground(fill, borderColor, borderWidth, radius, gradient)
-    fill == 0 && borderWidth == 0f -> null
+    fill == 0 && gradient == null && border.none -> null
+    gradient != null || !border.uniform -> OrbitBackground(fill, borderColor, border, radius, gradient)
     else -> GradientDrawable().apply {
       setColor(fill)
       cornerRadius = radius
-      if (borderWidth > 0f) setStroke(ceil(borderWidth).toInt(), borderColor)
+      if (!border.none) setStroke(ceil(border.top).toInt(), borderColor)
     }
   }
   alpha = opacity
@@ -115,8 +115,8 @@ class OrbitScroll(context: Context) : ScrollView(context), Framed {
     applyFrame(frame)
   }
 
-  override fun setLook(background: Int, borderColor: Int, borderWidth: Float, radius: Float, opacity: Float) =
-    applyLook(background, borderColor, borderWidth, radius, opacity)
+  override fun setLook(background: Int, borderColor: Int, border: OrbitSides, radius: Float, opacity: Float) =
+    applyLook(background, borderColor, border, radius, opacity)
 
   override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
     setMeasuredDimension(frame[2].toInt(), frame[3].toInt())
@@ -199,8 +199,8 @@ open class OrbitBox(context: Context) : ViewGroup(context), Framed {
     applyFrame(frame)
   }
 
-  override fun setLook(background: Int, borderColor: Int, borderWidth: Float, radius: Float, opacity: Float) {
-    applyLook(background, borderColor, borderWidth, radius, opacity)
+  override fun setLook(background: Int, borderColor: Int, border: OrbitSides, radius: Float, opacity: Float) {
+    applyLook(background, borderColor, border, radius, opacity)
     if (clips) invalidateOutline()
   }
 
@@ -671,8 +671,8 @@ class OrbitTextView(context: Context) : View(context), Framed {
     return margin + over
   }
 
-  override fun setLook(background: Int, borderColor: Int, borderWidth: Float, radius: Float, opacity: Float) =
-    applyLook(background, borderColor, borderWidth, radius, opacity)
+  override fun setLook(background: Int, borderColor: Int, border: OrbitSides, radius: Float, opacity: Float) =
+    applyLook(background, borderColor, border, radius, opacity)
 
   override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
     setMeasuredDimension(frame[2].toInt(), frame[3].toInt())

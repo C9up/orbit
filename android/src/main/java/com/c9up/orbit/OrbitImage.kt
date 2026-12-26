@@ -8,6 +8,7 @@ import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import android.graphics.Outline
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
@@ -253,9 +254,10 @@ class OrbitImage(context: Context) : View(context), Framed {
   private var decodedFor = Pair(0, 0)
   private var request = 0
   private var radius = 0f
-  private var borderWidth = 0f
+  private var border = OrbitSides(0f, 0f, 0f, 0f)
   private val paint = Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG)
-  private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+  private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+  private val borderPath = Path()
   private val drawMatrix = Matrix()
   private val shown = RectF()
 
@@ -322,12 +324,11 @@ class OrbitImage(context: Context) : View(context), Framed {
     invalidate()
   }
 
-  override fun setLook(background: Int, borderColor: Int, borderWidth: Float, radius: Float, opacity: Float) {
+  override fun setLook(background: Int, borderColor: Int, border: OrbitSides, radius: Float, opacity: Float) {
     OrbitEffects.setRadius(this, radius)
     this.radius = radius
-    this.borderWidth = borderWidth
-    stroke.color = borderColor
-    stroke.strokeWidth = borderWidth
+    this.border = border
+    borderPaint.color = borderColor
     this.background = if (background == 0) null else GradientDrawable().apply {
       setColor(background)
       cornerRadius = radius
@@ -409,10 +410,9 @@ class OrbitImage(context: Context) : View(context), Framed {
       canvas.drawBitmap(image.bitmap, drawMatrix, paint)
       canvas.restore()
     }
-    if (borderWidth > 0f) {
-      val inset = borderWidth / 2f
-      val r = max(min(radius, min(w, h) / 2f) - inset, 0f)
-      canvas.drawRoundRect(inset, inset, w - inset, h - inset, r, r, stroke)
+    if (!border.none) {
+      setBorderPath(borderPath, 0f, 0f, w, h, radius, border)
+      canvas.drawPath(borderPath, borderPaint)
     }
   }
 }

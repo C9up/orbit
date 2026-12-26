@@ -88,8 +88,8 @@ class OrbitVector(context: Context) : View(context), Framed {
     invalidate()
   }
 
-  override fun setLook(background: Int, borderColor: Int, borderWidth: Float, radius: Float, opacity: Float) {
-    applyLook(background, borderColor, borderWidth, radius, opacity)
+  override fun setLook(background: Int, borderColor: Int, border: OrbitSides, radius: Float, opacity: Float) {
+    applyLook(background, borderColor, border, radius, opacity)
   }
 
   override fun onDraw(canvas: Canvas) {

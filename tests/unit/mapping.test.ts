@@ -506,6 +506,14 @@ describe("the app's style table", () => {
 		});
 	});
 
+	it("draws no side of a border that has no style", () => {
+		const host = setup();
+		mount(html`<div class="h-3 border-none border-t-2"></div>`, { viewport });
+		const view = propsOf(host, "RCTView", (p) => p.height === 12);
+		expect(view.borderWidth).toBe(0);
+		expect(view.borderTopWidth).toBeUndefined();
+	});
+
 	it("applies the base layer: the border token, and the page's background and text on the root", () => {
 		const host = setup();
 		mount(html`<div class="h-3 border"></div><p>x</p>`, { viewport });
