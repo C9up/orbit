@@ -90,11 +90,23 @@ class OrbitInput(context: Context) : EditText(context), Framed {
 
   private fun isMultiline() = inputType and InputType.TYPE_TEXT_FLAG_MULTI_LINE != 0
 
-  /** Apply orbit-host's INPUT payload (JSON); sizes in dp, the font size in sp. */
+  /**
+   * Apply orbit-host's INPUT payload (JSON); sizes in dp, the font size in sp.
+   * Muted throughout: only what the user types is a change for JS, and Android
+   * sets the field's text again by itself when its input type changes.
+   */
   fun apply(json: String, density: Float) {
     if (json == lastJson) return
     lastJson = json
-    val p = JSONObject(json)
+    muted = true
+    try {
+      applyProps(JSONObject(json), density)
+    } finally {
+      muted = false
+    }
+  }
+
+  private fun applyProps(p: JSONObject, density: Float) {
     hint = p.optString("placeholder", "")
     if (p.has("placeholderColor")) setHintTextColor(p.getInt("placeholderColor"))
     if (p.has("color")) setTextColor(p.getInt("color"))
@@ -147,11 +159,7 @@ class OrbitInput(context: Context) : EditText(context), Framed {
     val next = p.optString("text", "")
     if (version > appliedVersion) {
       appliedVersion = version
-      if (next != text?.toString()) {
-        muted = true
-        setValue(next)
-        muted = false
-      }
+      if (next != text?.toString()) setValue(next)
     }
   }
 
