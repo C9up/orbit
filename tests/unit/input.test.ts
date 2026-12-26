@@ -58,6 +58,45 @@ describe("text fields", () => {
 		expect(password?.props).toMatchObject({ secure: true, editable: false });
 	});
 
+	it("follows attributes given as functions, as nebula's Input gives them", async () => {
+		const host = setup();
+		const type = signal("password");
+		const hint = signal("Password");
+		const off = signal(true);
+		mount(
+			html`<input type="${() => type()}" placeholder="${() => hint()}" aria-label="x" ?disabled="${() => off()}" />`,
+			{ viewport },
+		);
+		const { node } = field(host);
+		expect(node.props).toMatchObject({
+			secure: true,
+			placeholder: "Password",
+			editable: false,
+		});
+
+		type("email");
+		hint("Email");
+		off(false);
+		await Promise.resolve();
+		expect(field(host).node.props).toMatchObject({
+			secure: false,
+			keyboard: "email",
+			placeholder: "Email",
+			editable: true,
+		});
+	});
+
+	it("reads ?disabled, and leaves out an attribute whose value is undefined", () => {
+		const host = setup();
+		mount(
+			html`<div><input ?disabled=${true} /><input ?disabled=${false} /><input disabled=${undefined} /></div>`,
+			{ viewport },
+		);
+		expect(host.all("OrbitTextInput").map(([, n]) => n.props.editable)).toEqual(
+			[false, true, true],
+		);
+	});
+
 	it("bounds rows from data, so the host never builds a huge sample", () => {
 		const host = setup();
 		mount(

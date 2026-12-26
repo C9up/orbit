@@ -1426,6 +1426,19 @@ function attrValue(attr: TAttr, values: readonly unknown[]): unknown {
 		.join("");
 }
 
+/** An attribute's value now: a function is called, and an effect follows it. */
+function liveValue(attr: TAttr, values: readonly unknown[]): unknown {
+	const now = (i: number) => {
+		const v = values[i];
+		return isGetter(v) ? v() : v;
+	};
+	const [only] = attr.parts;
+	if (attr.parts.length === 1 && typeof only === "number") return now(only);
+	return attr.parts
+		.map((p) => (typeof p === "string" ? p : str(now(p))))
+		.join("");
+}
+
 const KEYBOARDS: { [type: string]: string } = {
 	email: "email",
 	number: "numeric",
@@ -1464,11 +1477,35 @@ function inputElement(
 ): NativeNode {
 	const raw = new Map<string, unknown>();
 	for (const attr of el.attrs) raw.set(attr.name, attrValue(attr, values));
-	const type = str(raw.get("type") ?? "text").toLowerCase();
 	const multiline = el.tag === "textarea";
-	const rowsAttr = Number(str(raw.get("rows")));
-	const maxLength = Number(str(raw.get("maxlength")));
-	const inputmode = str(raw.get("inputmode")).toLowerCase();
+	const live = (name: string) => {
+		const attr = el.attrs.find((a) => a.name === name);
+		return attr && liveValue(attr, values);
+	};
+	// What the attributes say, read together: a component gives them as
+	// functions (nebula's Input does, for its type too).
+	const said = () => {
+		const type = (str(live("type")) || "text").toLowerCase();
+		const rows = Number(str(live("rows")));
+		const maxLength = Number(str(live("maxlength")));
+		const inputmode = str(live("inputmode")).toLowerCase();
+		const disabled = live("disabled") ?? false;
+		return {
+			placeholder: str(live("placeholder")),
+			// Bounded: the host measures the field on one sample line per row.
+			rows:
+				Number.isFinite(rows) && rows > 0
+					? Math.min(Math.floor(rows) || 1, MAX_ROWS)
+					: multiline
+						? 2
+						: 1,
+			secure: type === "password",
+			keyboard: KEYBOARDS[inputmode] ?? KEYBOARDS[type] ?? "text",
+			maxLength: Number.isFinite(maxLength) && maxLength > 0 ? maxLength : 0,
+			editable: disabled === false && !live("?disabled"),
+			autocomplete: str(live("autocomplete")),
+		};
+	};
 	const node = new NativeNode("OrbitTextInput", {}, []);
 	const style = bindStyle(node, () => {
 		const c = s.computed();
@@ -1484,23 +1521,17 @@ function inputElement(
 	let version = 0;
 	node.props = {
 		...flatten(style),
-		placeholder: str(raw.get("placeholder")),
+		...untrack(said),
 		multiline,
-		// Bounded: the host measures the field on one sample line per row.
-		rows:
-			Number.isFinite(rowsAttr) && rowsAttr > 0
-				? Math.min(Math.floor(rowsAttr) || 1, MAX_ROWS)
-				: multiline
-					? 2
-					: 1,
-		secure: type === "password",
-		keyboard: KEYBOARDS[inputmode] ?? KEYBOARDS[type] ?? "text",
-		maxLength: Number.isFinite(maxLength) && maxLength > 0 ? maxLength : 0,
-		editable: !raw.has("disabled") || raw.get("disabled") === false,
-		autocomplete: str(raw.get("autocomplete")),
 		text: lastNative,
 		textVersion: version,
 	};
+	let mounted = false;
+	effect(() => {
+		const next = said();
+		if (mounted) node.setProps(next);
+		mounted = true;
+	});
 	if (isGetter(bound)) {
 		let first = true;
 		effect(() => {
@@ -1627,6 +1658,7 @@ function imgElement(
 	const node = new NativeNode("OrbitImage", {}, []);
 	const style = bindStyle(node, () => boxOf(s.computed(), ctx));
 	const src = raw.get("src");
+	const alt = raw.get("alt");
 	// An address written in the template is the developer's: a refusal throws.
 	// One that comes from data (a slot) is the content's: that image shows
 	// nothing and the refusal goes to `mount`'s `onError`, as a browser shows a
@@ -1654,8 +1686,16 @@ function imgElement(
 	node.props = {
 		...flatten(style),
 		src: source(initial),
-		alt: str(raw.get("alt")),
+		alt: str(isGetter(alt) ? untrack(alt) : alt),
 	};
+	if (isGetter(alt)) {
+		let mounted = false;
+		effect(() => {
+			const next = str(alt());
+			if (mounted) node.setProps({ alt: next });
+			mounted = true;
+		});
+	}
 	if (isGetter(src)) {
 		let first = true;
 		effect(() => {
