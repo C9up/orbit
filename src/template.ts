@@ -1895,6 +1895,16 @@ function svgElement(
 	return withMotion(withEvents(node, attrs), attrs);
 }
 
+/**
+ * `flex` or `grid`: a container, whatever its tag. A link, a label or a span
+ * laid out so holds items (an icon beside its text), as in CSS, not a text.
+ * Read once, as the other choices of a native node are.
+ */
+function isContainer(s: Styled): boolean {
+	const { flex, box } = untrack(s.computed);
+	return flex || box.display === "grid";
+}
+
 function element(
 	el: TElement,
 	values: readonly unknown[],
@@ -1924,7 +1934,7 @@ function elementNode(
 	if (el.tag === "img") return imgElement(el, values, attrs, s, ctx);
 	if (el.tag === "svg") return svgElement(el, values, ctx, attrs, s);
 	const own = TAG_TEXT[el.tag] ?? NO_STYLE;
-	if (TEXT_BLOCK.has(el.tag) || isInline(el)) {
+	if ((TEXT_BLOCK.has(el.tag) || isInline(el)) && !isContainer(s)) {
 		const node = new NativeNode(
 			"RCTText",
 			{},
@@ -1961,7 +1971,17 @@ function virtualText(
 		throw new E_ORBIT_BLOCK_IN_TEXT([el.tag]);
 	}
 	const attrs = readAttrs(el, values);
-	const s = styled(el.tag, attrs, ctx);
+	return textSpan(el, values, ctx, attrs, styled(el.tag, attrs, ctx));
+}
+
+/** An inline element, its style already read: a span of the text around it. */
+function textSpan(
+	el: TElement,
+	values: readonly unknown[],
+	ctx: Ctx,
+	attrs: Attrs,
+	s: Styled,
+): NativeNode {
 	const own = TAG_TEXT[el.tag] ?? NO_STYLE;
 	const node = new NativeNode(
 		"RCTVirtualText",
@@ -2107,8 +2127,15 @@ function viewChildren(
 		if (flexItems) flushRun();
 		if (n.kind === "el") {
 			if (isInline(n) && !flexItems && !isLink(n)) {
-				flushText();
-				run.push(virtualText(n, values, ctx));
+				const attrs = readAttrs(n, values);
+				const s = styled(n.tag, attrs, ctx);
+				if (isContainer(s)) {
+					flushRun();
+					out.push(attach(s, elementNode(n, values, ctx, attrs, s)));
+				} else {
+					flushText();
+					run.push(textSpan(n, values, ctx, attrs, s));
+				}
 			} else {
 				flushRun();
 				out.push(element(n, values, ctx));

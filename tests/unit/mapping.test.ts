@@ -422,6 +422,29 @@ describe("the app's style table", () => {
 		expect(named.gridTemplateRows).toBeUndefined();
 	});
 
+	it("lays a link, a label or a span out as a container when its class is flex (bug 043)", () => {
+		const icon = () =>
+			html`<svg viewBox="0 0 24 24" class="size-6"><path d="M0 0h24v24z"/></svg>`;
+		for (const template of [
+			html`<div><a href="/x" class="flex items-center font-semibold">${icon()}RADAR</a></div>`,
+			html`<div><a class="flex items-center font-semibold">${icon()}RADAR</a></div>`,
+			html`<div><label class="flex items-center font-semibold">${icon()}RADAR</label></div>`,
+			html`<div><span class="inline-flex items-center font-semibold">${icon()}RADAR</span></div>`,
+			html`<div>before <span class="flex items-center font-semibold">${icon()}RADAR</span></div>`,
+		]) {
+			const host = setup();
+			mount(template, { viewport });
+			expect(
+				propsOf(host, "RCTView", (p) => p.alignItems === "center"),
+			).toMatchObject({ flexDirection: "row" });
+			expect(host.all("OrbitVector")).toHaveLength(1);
+			// The text inside keeps the style of the element.
+			expect(
+				propsOf(host, "RCTText", (p) => p.fontWeight !== undefined),
+			).toMatchObject({ fontWeight: "600" });
+		}
+	});
+
 	it("composes the variables classes share: leading over text size, shrink in a flex row", () => {
 		const host = setup();
 		mount(
