@@ -12,6 +12,8 @@ vello = { path = "vendor/vello" }
 name = "orbit-desktop"
 version = "0.0.0"
 edition = "2021"
+# parley's and fontique's.
+rust-version = "1.96"
 license = "MIT"
 publish = false
 description = "Prototype: orbit's mount operations drawn in a desktop window (Hermes, winit, vello, parley)"

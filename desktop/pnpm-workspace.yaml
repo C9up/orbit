@@ -1,0 +1,9 @@
+# Its own workspace, not a member of a parent's: pnpm 11 and later read these
+# settings here, no longer in package.json.
+packages: []
+overrides:
+  "@c9up/chronos": "github:C9up/chronos#orbit-desktop"
+allowBuilds:
+  esbuild: true
+# atlas, from GitHub, takes chronos from GitHub too.
+blockExoticSubdeps: false

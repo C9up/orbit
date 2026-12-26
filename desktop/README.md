@@ -13,7 +13,7 @@ the published package, and changes nothing outside this folder.
 
 ## Try it
 
-Building needs Rust, Node 22, CMake, Ninja, a C++ compiler, and the `ream` CLI
+Building needs Rust 1.96 or later, Node 22, pnpm 10 or later, CMake, Ninja, a C++ compiler, and the `ream` CLI
 (or `REAM=/path/to/ream`) for the style table; on Linux, ICU's headers too
 (`libicu-dev`). Running needs none of them. On Windows (10 1903 or later), build
 from the "x64 Native Tools" prompt of Visual Studio, whose compiler Hermes
@@ -22,7 +22,7 @@ needs.
 ```sh
 pnpm install                             # in orbit's root, once
 cd desktop
-pnpm install --ignore-workspace
+pnpm install
 pnpm build:hermes                        # once, a few minutes
 pnpm build:demo                          # target/release/orbit-desktop
 pnpm demo                                # 10,000 messages

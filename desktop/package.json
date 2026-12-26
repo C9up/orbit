@@ -31,10 +31,5 @@
     "@c9up/atlas": "github:C9up/atlas#orbit-desktop",
     "@c9up/chronos": "github:C9up/chronos#orbit-desktop",
     "esbuild": "^0.27.0"
-  },
-  "pnpm": {
-    "overrides": {
-      "@c9up/chronos": "github:C9up/chronos#orbit-desktop"
-    }
   }
 }
