@@ -243,7 +243,7 @@ async fn serve(bus: Option<String>, mut asked: UnboundedReceiver<Order>, tell: T
 #[cfg(test)]
 mod tests {
     use std::io::{BufRead, BufReader};
-    use std::process::{Command, Stdio};
+    use std::process::{Child, Command, Stdio};
     use std::sync::mpsc::{channel, Receiver, Sender};
     use std::sync::Arc;
     use std::time::Duration;
@@ -286,22 +286,55 @@ mod tests {
         }
     }
 
+    /// A session bus of the test's own, without the machine's service files:
+    /// they would start the desktop's real notification service on it.
+    const BUS: &str = r#"<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:tmpdir=/tmp</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+"#;
+
+    /// Stopped with the test, failed or not.
+    struct Bus(Child, std::path::PathBuf);
+
+    impl Drop for Bus {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+            let _ = std::fs::remove_file(&self.1);
+        }
+    }
+
     fn next<T>(from: &Receiver<T>) -> T {
         from.recv_timeout(Duration::from_secs(10)).unwrap()
     }
 
     #[test]
     fn shows_replaces_closes_and_hears_the_clicks() {
+        let config = std::env::temp_dir().join(format!("orbit-bus-{}.conf", std::process::id()));
+        std::fs::write(&config, BUS).unwrap();
         let bus = Command::new("dbus-daemon")
-            .args(["--session", "--nofork", "--print-address"])
+            .arg("--config-file")
+            .arg(&config)
+            .args(["--nofork", "--print-address"])
             .stdout(Stdio::piped())
             .spawn();
-        let Ok(mut bus) = bus else {
+        let Ok(bus) = bus else {
+            let _ = std::fs::remove_file(&config);
             eprintln!("skipped: there is no dbus-daemon");
             return;
         };
+        let mut bus = Bus(bus, config);
         let mut address = String::new();
-        let mut out = BufReader::new(bus.stdout.take().unwrap());
+        let mut out = BufReader::new(bus.0.stdout.take().unwrap());
         out.read_line(&mut address).unwrap();
         let address = address.trim().to_owned();
 
@@ -379,7 +412,5 @@ mod tests {
         assert!(next(&said).starts_with("0 t3 "));
         system.close("a".to_owned());
         assert_eq!(next(&said), "close 7");
-        bus.kill().unwrap();
-        bus.wait().unwrap();
     }
 }
