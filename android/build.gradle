@@ -30,6 +30,11 @@ android {
     testOptions { unitTests.returnDefaultValues = true }
 }
 
+// As Java above: left out, it is the JDK that runs Gradle.
+kotlin {
+    compilerOptions { jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17 }
+}
+
 repositories {
     google()
     mavenCentral()
