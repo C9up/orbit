@@ -705,6 +705,15 @@ fn gesture_flags(props: &Map<String, Value>) -> u8 {
         .unwrap_or(0)
 }
 
+/// The haptic feedback a press on the node gives, 0 for none (see `gesture`).
+fn haptic_of(props: &Map<String, Value>) -> u8 {
+    props
+        .get("haptic")
+        .and_then(Value::as_u64)
+        .and_then(|n| u8::try_from(n).ok())
+        .unwrap_or(0)
+}
+
 fn effects_of(props: &Map<String, Value>) -> Effects {
     let length = |key: &str| props.get(key).and_then(num).unwrap_or(0.0);
     Effects {
@@ -1101,7 +1110,11 @@ impl Host {
                     }
                     if kind.is_layout() {
                         let flags = gesture_flags(&props);
-                        gesture::with(|g| g.set_node(tag, flags, kind == Kind::Scroll));
+                        let haptic = haptic_of(&props);
+                        gesture::with(|g| {
+                            g.set_node(tag, flags, kind == Kind::Scroll);
+                            g.set_haptic(tag, haptic);
+                        });
                     }
                     let taffy = if kind.is_layout() {
                         Some(
@@ -1136,6 +1149,10 @@ impl Host {
                             let flags = gesture_flags(&patch);
                             let scroll = node.kind == Kind::Scroll;
                             gesture::with(|g| g.set_node(tag, flags, scroll));
+                        }
+                        if patch.contains_key("haptic") {
+                            let haptic = haptic_of(&patch);
+                            gesture::with(|g| g.set_haptic(tag, haptic));
                         }
                         if let Some(t) = patch.get("text").and_then(Value::as_str) {
                             node.text = t.to_owned();
@@ -2457,6 +2474,14 @@ mod tests {
         assert_eq!(out.first(), Some(&gesture::CMD_PRESSED));
         assert_eq!(out[1..5], 905i32.to_le_bytes());
         assert!(out.windows(8).any(|w| w == b"topPress"));
+        // Its haptic feedback comes with the press, and goes with the prop.
+        let buzz = [&[gesture::CMD_HAPTIC][..], &905i32.to_le_bytes(), &[2]].concat();
+        let buzzes = |out: &[u8]| out.windows(6).any(|w| w == buzz);
+        assert!(!buzzes(&out));
+        commit(&mut host, r#"[["u",905,{"haptic":2}]]"#);
+        assert!(buzzes(&tap(907)));
+        commit(&mut host, r#"[["u",905,{"haptic":0}]]"#);
+        assert!(!buzzes(&tap(907)));
         // Its handler gone: nothing.
         commit(&mut host, r#"[["u",905,{"gestures":0}]]"#);
         assert!(tap(907).is_empty());

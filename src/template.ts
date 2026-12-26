@@ -49,6 +49,7 @@ import {
 	E_ORBIT_IMAGE_SOURCE,
 	E_ORBIT_INSECURE_IMAGE_URL,
 	E_ORBIT_INVALID_COLOR,
+	E_ORBIT_INVALID_HAPTIC,
 	E_ORBIT_INVALID_SCROLL_BINDING,
 	E_ORBIT_UNSUPPORTED_ELEMENT,
 } from "./errors.js";
@@ -880,6 +881,29 @@ const GESTURES: Record<
 	"@swipe": { flag: 8, native: "topSwipe", type: "swipe" },
 };
 
+/**
+ * What a `haptic` attribute may name, on an element with `@click` (or a link):
+ * the feedback its press gives. The host is told the place in this list, from
+ * 1; the codes are OrbitHaptic.kt's, the names `@c9up/orbit-haptics`'.
+ */
+const HAPTICS = [
+	"light",
+	"medium",
+	"heavy",
+	"selection",
+	"success",
+	"warning",
+	"error",
+];
+
+/** The code of a `haptic` attribute's value; 0, no feedback, when absent or empty. */
+function hapticCode(name: string | null): number {
+	if (name === null || name === "") return 0;
+	const code = HAPTICS.indexOf(name) + 1;
+	if (code === 0) throw new E_ORBIT_INVALID_HAPTIC([name, HAPTICS.join(", ")]);
+	return code;
+}
+
 const isGestureName = (name: string): name is GestureName =>
 	Object.hasOwn(GESTURES, name);
 
@@ -1303,7 +1327,19 @@ function withEvents(node: NativeNode, attrs: Attrs): NativeNode {
 		const [eventType, handler] = entry;
 		handler({ ...gestureData(payload), type: eventType });
 	};
+	if (attrs.attributes.has("haptic")) bindHaptic(node, attrs);
 	return node;
+}
+
+/** Keep the feedback a press gives equal to the element's `haptic` attribute. */
+function bindHaptic(node: NativeNode, attrs: Attrs): void {
+	let bound = false;
+	effect(() => {
+		const haptic = hapticCode(attributeOf(attrs, "haptic"));
+		if (bound) node.setProps({ haptic });
+		else node.props.haptic = haptic;
+		bound = true;
+	});
 }
 
 function withMotion(node: NativeNode, attrs: Attrs): NativeNode {

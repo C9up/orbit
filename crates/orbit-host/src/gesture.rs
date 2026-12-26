@@ -30,6 +30,9 @@ pub const CMD_PRESSED: u8 = 1;
 pub const CMD_CLAIM: u8 = 2;
 /// An event for JS: i32 tag, then the type and its JSON data, each i32 length + UTF-8.
 pub const CMD_EVENT: u8 = 3;
+/// A recognized press asks for a haptic feedback, before its event: i32 tag,
+/// u8 kind (the node's `haptic` prop, a code of OrbitHaptic.kt).
+pub const CMD_HAPTIC: u8 = 4;
 
 /// How far a finger moves (dp) before a press becomes a drag.
 const SLOP: f32 = 10.0;
@@ -46,6 +49,8 @@ const VELOCITY_WINDOW_NS: i64 = 100_000_000;
 struct NodeInfo {
     parent: i32,
     flags: u8,
+    /// The haptic feedback a press gives, 0 for none.
+    haptic: u8,
     scroll: bool,
 }
 
@@ -131,10 +136,17 @@ impl Gestures {
         let entry = self.nodes.entry(tag).or_insert(NodeInfo {
             parent: 0,
             flags: 0,
+            haptic: 0,
             scroll: false,
         });
         entry.flags = flags;
         entry.scroll = scroll;
+    }
+
+    pub fn set_haptic(&mut self, tag: i32, haptic: u8) {
+        if let Some(node) = self.nodes.get_mut(&tag) {
+            node.haptic = haptic;
+        }
     }
 
     pub fn set_parent(&mut self, tag: i32, parent: i32) {
@@ -294,6 +306,12 @@ impl Gestures {
                 }
                 feedback(out, active.owner, false, x, y);
                 if active.flags & PRESS != 0 {
+                    let haptic = self.nodes.get(&active.owner).map_or(0, |n| n.haptic);
+                    if haptic != 0 {
+                        out.push(CMD_HAPTIC);
+                        put_i32(out, active.owner);
+                        out.push(haptic);
+                    }
                     event(
                         out,
                         active.owner,
@@ -426,6 +444,10 @@ mod tests {
                     out.push((kind, tag, data));
                     i = at + 4 + len;
                 }
+                CMD_HAPTIC => {
+                    out.push(("haptic".into(), tag, buf[i + 5].to_string()));
+                    i += 6;
+                }
                 c => panic!("unknown command {c}"),
             }
         }
@@ -461,6 +483,43 @@ mod tests {
 
     fn kinds(cmds: &[(String, i32, String)]) -> Vec<&str> {
         cmds.iter().map(|(k, _, _)| k.as_str()).collect()
+    }
+
+    #[test]
+    fn a_press_asks_for_its_rows_haptic_before_its_event() {
+        let mut g = tree(PRESS, false);
+        g.set_haptic(5, 3);
+        let cmds = run(&mut g, &[(DOWN, 10.0, 10.0, 0), (UP, 12.0, 11.0, 80)]);
+        assert_eq!(
+            kinds(&cmds),
+            vec!["pressed", "pressed", "haptic", "topPress"]
+        );
+        assert_eq!(cmds[2], ("haptic".into(), 5, "3".into()));
+    }
+
+    #[test]
+    fn a_long_press_or_a_scroll_on_a_row_gives_no_press_haptic() {
+        let mut g = tree(PRESS | LONG_PRESS, true);
+        g.set_haptic(5, 3);
+        let held = run(
+            &mut g,
+            &[
+                (DOWN, 0.0, 0.0, 0),
+                (TICK, 0.0, 0.0, 600),
+                (UP, 0.0, 0.0, 700),
+            ],
+        );
+        assert!(kinds(&held).contains(&"topLongPress"));
+        assert!(!kinds(&held).contains(&"haptic"));
+        let scrolled = run(
+            &mut g,
+            &[
+                (DOWN, 0.0, 0.0, 0),
+                (MOVE, 0.0, 40.0, 50),
+                (UP, 0.0, 60.0, 90),
+            ],
+        );
+        assert!(!kinds(&scrolled).contains(&"haptic"));
     }
 
     #[test]

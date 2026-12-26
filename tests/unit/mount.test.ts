@@ -362,6 +362,35 @@ describe("gestures", () => {
 		expect(seen).toEqual([["dark", { type: "click", pageX: 5, locationX: 1 }]]);
 	});
 
+	it("tells the host which haptic feedback a press gives, as it changes", () => {
+		const host = setup();
+		const kind = signal("light");
+		const root = mount(
+			html`<div><div class="p-4" haptic=${() => kind()} @click=${() => {}}></div><div class="p-2" haptic="error" @click=${() => {}}></div><div class="p-1" haptic="error"></div></div>`,
+			{ viewport },
+		);
+		const haptic = (padding: number) =>
+			host.all("RCTView").find(([, n]) => n.props.padding === padding)?.[1]
+				.props.haptic;
+		expect(haptic(16)).toBe(1);
+		expect(haptic(8)).toBe(7);
+		// Nothing to press: nothing to feel.
+		expect(haptic(4)).toBeUndefined();
+		kind("heavy");
+		root.flush();
+		expect(haptic(16)).toBe(3);
+		kind("");
+		root.flush();
+		expect(haptic(16)).toBe(0);
+	});
+
+	it("refuses a haptic feedback it does not know", () => {
+		setup();
+		expect(() =>
+			mount(html`<div haptic="buzz" @click=${() => {}}></div>`, { viewport }),
+		).toThrow('haptic="buzz" is not a kind of feedback: light, medium');
+	});
+
 	it("ignores what it did not ask for, and data it cannot read", () => {
 		const { seen, deliver } = row("click");
 		deliver("topSwipe", '{"direction":"left"}');

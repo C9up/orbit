@@ -284,6 +284,11 @@ thread is busy, and JS receives the outcome when it can.
   took the touch over. A ripple, masked by the view's rounded box, starts
   where the finger is — at once, or after 100 ms inside a scroll view so a
   scroll that starts on a row does not flash it.
+  `haptic="light"` on the same element adds a haptic feedback to the press,
+  given on the UI thread: `light`, `medium`, `heavy`, `selection`, `success`,
+  `warning` or `error`, or a getter of one (empty for none). It follows the
+  user's touch feedback setting. `@c9up/orbit-haptics` gives one from code,
+  and answers the attribute in the browser.
 - `@longpress`: after 500 ms held; the release then fires no click.
 - `@pan`: once the finger moves past the slop, `{ phase, dx, dy, vx, vy }`
   (dp, dp/s) on `start`, each `move`, and `end` or `cancel`.

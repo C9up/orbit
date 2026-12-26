@@ -4,6 +4,7 @@ import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.RippleDrawable
+import android.os.Build
 import android.view.View
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -11,7 +12,8 @@ import java.util.WeakHashMap
 
 /**
  * Applies what orbit-host's gesture recognizer (Rust, on this UI thread)
- * decides: the press feedback, a ripple started here without waiting for JS;
+ * decides: the press feedback, a ripple started here without waiting for JS,
+ * and the haptic one of an element with a `haptic` attribute;
  * a gesture claimed by a view; and the events JS receives when it can.
  * Command codes match crates/orbit-host/src/gesture.rs.
  */
@@ -19,6 +21,7 @@ object OrbitPress {
   private const val CMD_PRESSED = 1
   private const val CMD_CLAIM = 2
   private const val CMD_EVENT = 3
+  private const val CMD_HAPTIC = 4
 
   private val masks = WeakHashMap<View, GradientDrawable>()
   private val pressed = intArrayOf(android.R.attr.state_pressed, android.R.attr.state_enabled)
@@ -53,6 +56,11 @@ object OrbitPress {
           } finally {
             android.os.Trace.endSection()
           }
+        }
+        CMD_HAPTIC -> {
+          val tag = buf.int
+          val constant = OrbitHaptic.constant(buf.get().toInt(), Build.VERSION.SDK_INT)
+          if (constant != null) OrbitHost.viewOf(tag)?.performHapticFeedback(constant)
         }
         else -> return claimed
       }

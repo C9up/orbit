@@ -72,6 +72,12 @@ export const E_ORBIT_INVALID_SCROLL_BINDING = createError(
 	"E_ORBIT_INVALID_SCROLL_BINDING",
 );
 
+/** A `haptic` attribute that names no kind of feedback. */
+export const E_ORBIT_INVALID_HAPTIC = createError<[string, string]>(
+	'[orbit] haptic="%s" is not a kind of feedback: %s',
+	"E_ORBIT_INVALID_HAPTIC",
+);
+
 /** A colour orbit cannot read (named colours other than `transparent`, `hsl()`…). */
 export const E_ORBIT_INVALID_COLOR = createError<[string]>(
 	'[orbit] cannot read the colour "%s"',
