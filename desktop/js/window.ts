@@ -12,6 +12,7 @@
  * own window, the first, ends the app, unless it has an icon by the clock
  * (tray.ts).
  */
+import { signal } from "@c9up/aurora/core";
 import type { TemplateResult } from "@c9up/aurora/renderer";
 import { afterCommit } from "../../src/commit.js";
 import { E_ORBIT_NOT_MOUNTED } from "../../src/errors.js";
@@ -30,6 +31,14 @@ export interface WindowOptions {
 	/** Whether the user can change its size: true when left out. */
 	resizable?: boolean;
 	/**
+	 * The system's title bar and borders: true when left out. Without them, the
+	 * app draws its own: an element with `data-window-drag` moves the window,
+	 * maximizes it when clicked twice. Its edges resize it still.
+	 */
+	frame?: boolean;
+	/** Above the windows of every app. */
+	alwaysOnTop?: boolean;
+	/**
 	 * Open it where the user left the window of this name, in the size they
 	 * gave it. The app's own always is.
 	 */
@@ -38,7 +47,18 @@ export interface WindowOptions {
 	onClose?: () => unknown;
 }
 
-export interface AppWindow {
+/** What the buttons of a title bar do. */
+interface Controls {
+	setFrame(on: boolean): void;
+	setAlwaysOnTop(on: boolean): void;
+	minimize(): void;
+	/** Fill the screen, or give it back its size. */
+	toggleMaximize(): void;
+	/** Read in a template, it follows the window. */
+	maximized(): boolean;
+}
+
+export interface AppWindow extends Controls {
 	/** Close it, without asking `onClose`. */
 	close(): void;
 	/** Bring it in front of the others, with the keyboard. */
@@ -53,6 +73,7 @@ interface NativeWindows {
 	focus(id: number): void;
 	title(id: number, title: string): void;
 	least(id: number, options: { [name: string]: unknown }): void;
+	do(id: number, deed: string, on?: boolean): void;
 }
 
 const native = () => nativeModule<NativeWindows>("OrbitWindows");
@@ -70,6 +91,10 @@ function listen(): void {
 	if (listening) return;
 	listening = true;
 	native().addListener("close", (id) => windows.get(Number(id))?.asked());
+	native().addListener("maximized", (payload) => {
+		const told: { id: number; on: boolean } = Object(payload);
+		filled.get(told.id)?.(told.on);
+	});
 	native().addListener("failed", (payload) => {
 		const failed: { id: number; message: string } = Object(payload);
 		report(new Error(`the window could not open: ${failed.message}`));
@@ -77,13 +102,38 @@ function listen(): void {
 	});
 }
 
-/** Show `content` in a window of its own, until it is closed. */
+/** Whether each window is maximized, once asked. */
+const filled = new Map<number, ReturnType<typeof signal<boolean>>>();
+
+function controls(id: number, there: () => boolean): Controls {
+	const act = (deed: string, on?: boolean) => {
+		if (there()) native().do(id, deed, on);
+	};
+	return {
+		setFrame: (on) => act("frame", on),
+		setAlwaysOnTop: (on) => act("onTop", on),
+		minimize: () => act("minimize"),
+		toggleMaximize: () => act("maximize"),
+		maximized: () => {
+			let is = filled.get(id);
+			if (!is) {
+				listen();
+				is = signal(false);
+				filled.set(id, is);
+				act("tell");
+			}
+			return is();
+		},
+	};
+}
+
+/** Show `content`, given the window, in it until it is closed. */
 export function openWindow(
-	content: () => TemplateResult,
+	content: (window: AppWindow) => TemplateResult,
 	options: WindowOptions = {},
 ): AppWindow {
 	const { title = "", minWidth = 0, minHeight = 0, resizable = true } = options;
-	const remember = options.remember ?? "";
+	const { frame = true, alwaysOnTop = false, remember = "" } = options;
 	const width = Math.max(options.width ?? 420, minWidth);
 	const height = Math.max(options.height ?? 420, minHeight);
 	const open = pageOpener();
@@ -91,10 +141,11 @@ export function openWindow(
 	listen();
 	last += 1;
 	const id = last;
-	const page = open(id, content, { width, height });
+	let page: ReturnType<typeof open> | undefined;
 	const close = () => {
 		if (!windows.delete(id)) return;
-		page.close();
+		filled.delete(id);
+		page?.close();
 		native().close(id);
 	};
 	windows.set(id, {
@@ -104,20 +155,8 @@ export function openWindow(
 		},
 	});
 	let shownTitle = title;
-	// With its content there: it never shows empty.
-	afterCommit(() => {
-		if (windows.has(id))
-			native().open(id, {
-				title: shownTitle,
-				width,
-				height,
-				minWidth,
-				minHeight,
-				resizable,
-				remember,
-			});
-	});
-	return {
+	const window: AppWindow = {
+		...controls(id, () => windows.has(id)),
 		close,
 		focus: () => {
 			if (windows.has(id)) native().focus(id);
@@ -130,10 +169,28 @@ export function openWindow(
 			return !windows.has(id);
 		},
 	};
+	page = open(id, () => content(window), { width, height });
+	// With its content there: it never shows empty.
+	afterCommit(() => {
+		if (windows.has(id))
+			native().open(id, {
+				title: shownTitle,
+				width,
+				height,
+				minWidth,
+				minHeight,
+				resizable,
+				frame,
+				alwaysOnTop,
+				remember,
+			});
+	});
+	return window;
 }
 
 /** The app's own window. */
 export const mainWindow = {
+	...controls(0, () => true),
 	/** Bring it to the front; open it again if it was closed. */
 	focus: (): void => native().focus(0),
 	/** As when the user closes it. */

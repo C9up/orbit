@@ -24,7 +24,7 @@ use winit::event::{
 };
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
 use winit::keyboard::{Key, ModifiersState, NamedKey};
-use winit::window::{CursorIcon, Window, WindowAttributes, WindowId};
+use winit::window::{CursorIcon, ResizeDirection, Window, WindowAttributes, WindowId, WindowLevel};
 
 use crate::access;
 use crate::field::{Clipboard, Command, Field, Pressed};
@@ -46,7 +46,7 @@ use crate::selection::Unit;
 use crate::spell;
 use crate::splash::{self, Splash};
 use crate::tray;
-use crate::windows::{self, Asked};
+use crate::windows::{self, Asked, Deed};
 
 /// How far one wheel notch scrolls, in dp (what Chromium does on Linux).
 const NOTCH: f32 = 53.0;
@@ -112,6 +112,7 @@ pub enum Post {
     Title(i32, String),
     /// The size a window cannot go under, in dp.
     Least(i32, (f64, f64)),
+    Do(i32, Deed),
     /// What is wrong in a field's text (spell.rs).
     Spelled(spell::Found),
     /// The app's menu bar, as menubar.rs reads it.
@@ -246,6 +247,8 @@ pub struct Options {
     pub uncapped: bool,
     /// Start in the icon by the clock, the window not open.
     pub hidden: bool,
+    /// With the system's title bar and borders.
+    pub frame: bool,
 }
 
 #[derive(Default)]
@@ -412,6 +415,16 @@ struct Win {
     remember: Option<String>,
     /// The size it cannot go under.
     least: (f64, f64),
+    resizable: bool,
+    /// It has the system's title bar and borders.
+    frame: bool,
+    on_top: bool,
+    /// As JS knows it.
+    maximized: bool,
+    /// The last press on what moves the window.
+    moved: Option<(Instant, (f32, f32))>,
+    /// It is held there, or by this edge, and the mouse has not moved yet.
+    holds: Option<((f32, f32), Option<ResizeDirection>)>,
     /// What the scene keeps of it while it looks at another.
     sight: Sight,
     cursor: (f32, f32),
@@ -457,6 +470,12 @@ impl Win {
             place: None,
             remember: None,
             least: (0.0, 0.0),
+            resizable: true,
+            frame: true,
+            on_top: false,
+            maximized: false,
+            moved: None,
+            holds: None,
             sight: Sight::of(id),
             cursor: AWAY,
             mouse_down: false,
@@ -590,6 +609,40 @@ struct Sweep {
     begun: bool,
 }
 
+/// How wide the edges that resize a window without a frame are, in dp, and how
+/// far from a corner they still resize both ways.
+const EDGE: f32 = 5.0;
+const CORNER: f32 = 14.0;
+
+fn edge_at((x, y): (f32, f32), (width, height): (f32, f32)) -> Option<ResizeDirection> {
+    use ResizeDirection::{East, North, NorthEast, NorthWest, South, SouthEast, SouthWest, West};
+    if x < 0.0 || y < 0.0 || x > width || y > height {
+        return None;
+    }
+    let near = |within: f32| {
+        (
+            x < within,
+            x > width - within,
+            y < within,
+            y > height - within,
+        )
+    };
+    let (left, right, top, bottom) = near(EDGE);
+    if !(left || right || top || bottom) {
+        return None;
+    }
+    Some(match near(CORNER) {
+        (true, _, true, _) => NorthWest,
+        (_, true, true, _) => NorthEast,
+        (true, _, _, true) => SouthWest,
+        (_, true, _, true) => SouthEast,
+        _ if left => West,
+        _ if right => East,
+        _ if top => North,
+        _ => South,
+    })
+}
+
 /// How far the mouse goes, held down, before it selects.
 const SWEEP_SLOP: f32 = 3.0;
 /// A drag out of what scrolls scrolls it: dp a second, for each dp out.
@@ -652,6 +705,7 @@ pub fn run(options: Options) -> Result<Report, String> {
         report: Report::default(),
         failure: None,
     };
+    app.win.frame = app.options.frame;
     if app.options.bench_frames == 0 {
         app.win.remember = Some(place::MAIN.to_owned());
     }
@@ -673,6 +727,8 @@ struct Look<'a> {
     /// It cannot go under it; 0 is none.
     least: (f64, f64),
     resizable: bool,
+    frame: bool,
+    on_top: bool,
     place: Option<Place>,
 }
 
@@ -697,7 +753,12 @@ fn named(attributes: WindowAttributes) -> WindowAttributes {
 /// The taskbar's icon, which is not the title bar's.
 #[cfg(windows)]
 fn named(attributes: WindowAttributes) -> WindowAttributes {
-    winit::platform::windows::WindowAttributesExtWindows::with_taskbar_icon(attributes, icon())
+    use winit::platform::windows::WindowAttributesExtWindows;
+    // Without the system's frame, still its shadow: nothing else sets the
+    // window apart from what is under it.
+    attributes
+        .with_taskbar_icon(icon())
+        .with_undecorated_shadow(true)
 }
 
 #[cfg(target_os = "macos")]
@@ -727,11 +788,21 @@ fn placed(attributes: WindowAttributes, place: Place) -> WindowAttributes {
     }
 }
 
+const fn level(on_top: bool) -> WindowLevel {
+    if on_top {
+        WindowLevel::AlwaysOnTop
+    } else {
+        WindowLevel::Normal
+    }
+}
+
 /// Make a window, with what tells a screen reader of it. Nothing draws in it.
 fn make(event_loop: &ActiveEventLoop, look: &Look) -> Result<Boot, String> {
     let attributes = Window::default_attributes()
         .with_title(look.title)
         .with_resizable(look.resizable)
+        .with_decorations(look.frame)
+        .with_window_level(level(look.on_top))
         .with_window_icon(icon())
         // Shown once a screen reader can see it.
         .with_visible(false)
@@ -1128,6 +1199,8 @@ impl App {
             size: place.map_or((asked.width, asked.height), |place| place.size),
             least: asked.least,
             resizable: asked.resizable,
+            frame: asked.frame,
+            on_top: asked.on_top,
             place,
         };
         let shown = make(event_loop, &look).and_then(|boot| {
@@ -1145,12 +1218,15 @@ impl App {
                 win.screen = Some(screen);
                 win.place = place;
                 win.remember = asked.remember;
+                (win.least, win.resizable) = (asked.least, asked.resizable);
+                (win.frame, win.on_top) = (asked.frame, asked.on_top);
                 self.others.push(win);
                 self.fresh = cfg!(windows).then(Instant::now);
                 // The window manager had the last word on the size.
                 let here = self.win.id;
                 self.enter_other(self.others.len() - 1);
                 self.tell_size();
+                self.tell_maximized(false);
                 self.redraw();
                 self.enter(here);
             }
@@ -1169,6 +1245,7 @@ impl App {
                 self.win.place = was.place;
                 self.win.remember = was.remember;
                 self.win.least = was.least;
+                (self.win.frame, self.win.on_top) = (was.frame, was.on_top);
                 self.win.sight = was.sight;
                 self.win.active = false;
                 self.let_go();
@@ -1237,6 +1314,8 @@ impl App {
             }),
             least: self.win.least,
             resizable: true,
+            frame: self.win.frame,
+            on_top: self.win.on_top,
             place,
         };
         let shown = make(event_loop, &look).and_then(|boot| gpu.show(boot, self.options.uncapped));
@@ -1247,6 +1326,7 @@ impl App {
         self.win.untold = true;
         self.fresh = cfg!(windows).then(Instant::now);
         self.tell_size();
+        self.tell_maximized(true);
         self.redraw();
     }
 
@@ -1488,6 +1568,8 @@ impl App {
             }),
             least: self.win.least,
             resizable: true,
+            frame: self.win.frame,
+            on_top: self.win.on_top,
             place,
         };
         match make(event_loop, &look) {
@@ -1696,13 +1778,117 @@ impl App {
         }
     }
 
+    fn do_with(&mut self, deed: Deed) {
+        let window = self.win.screen.as_ref().map(|screen| &screen.window);
+        match deed {
+            Deed::Frame(on) => {
+                self.win.frame = on;
+                if let Some(window) = window {
+                    window.set_decorations(on);
+                }
+            }
+            Deed::OnTop(on) => {
+                self.win.on_top = on;
+                if let Some(window) = window {
+                    window.set_window_level(level(on));
+                }
+            }
+            Deed::Minimize => {
+                if let Some(window) = window {
+                    window.set_minimized(true);
+                }
+            }
+            Deed::Maximize(on) => {
+                if let Some(window) = window {
+                    window.set_maximized(on.unwrap_or_else(|| !window.is_maximized()));
+                }
+            }
+            Deed::Tell => self.tell_maximized(true),
+        }
+    }
+
+    /// Tell JS whether the window is maximized: when that changed, or `anyway`.
+    fn tell_maximized(&mut self, anyway: bool) {
+        let Some(screen) = &self.win.screen else {
+            return;
+        };
+        let on = screen.window.is_maximized();
+        if anyway || self.win.maximized != on {
+            self.win.maximized = on;
+            windows::maximized(self.win.id, on);
+        }
+    }
+
+    /// The edge under the mouse that resizes a window without the system's
+    /// frame. A Mac's has the system's own.
+    fn edge(&self) -> Option<ResizeDirection> {
+        let win = &self.win;
+        if win.frame || !win.resizable || win.maximized || cfg!(target_os = "macos") {
+            return None;
+        }
+        let size = win.screen.as_ref()?.window.inner_size();
+        let size = size.to_logical::<f32>(self.scale());
+        let (x, y) = (win.cursor.0, win.cursor.1 + self.top());
+        edge_at((x, y), (size.width, size.height))
+    }
+
+    /// The left button goes down where it moves or resizes the window.
+    fn hold(&mut self) -> bool {
+        let at = self.win.cursor;
+        let edge = self.edge();
+        if edge.is_none() && !self.scene.drags_at(at.0, at.1) {
+            return false;
+        }
+        self.tell_down();
+        let last = self.win.moved.replace((Instant::now(), at));
+        let (within, apart) = DOUBLE_CLICK;
+        let again = last.is_some_and(|(when, from)| {
+            when.elapsed() < within && (at.0 - from.0).hypot(at.1 - from.1) < apart
+        });
+        if edge.is_none() && again && self.win.resizable {
+            self.win.moved = None;
+            self.do_with(Deed::Maximize(None));
+        } else {
+            self.win.holds = Some((at, edge));
+        }
+        true
+    }
+
+    /// The mouse moves with the window held: the system does the rest, until
+    /// the button is released. Not before: a release that comes before the
+    /// system takes over is lost, and the window sticks to the mouse.
+    fn haul(&mut self) -> bool {
+        let Some((from, edge)) = self.win.holds else {
+            return false;
+        };
+        let (x, y) = self.win.cursor;
+        if (x - from.0).hypot(y - from.1) < SWEEP_SLOP {
+            return true;
+        }
+        self.win.holds = None;
+        self.win.moved = None;
+        if let Some(screen) = &self.win.screen {
+            // A system that cannot leaves the window where it is.
+            let _ = match edge {
+                Some(edge) => screen.window.drag_resize_window(edge),
+                None => screen.window.drag_window(),
+            };
+        }
+        true
+    }
+
     /// The mouse's shape for what is under it.
     fn shape_cursor(&mut self) {
         let ours = self.win.menu.is_some() || self.win.cursor.1 < 0.0 || self.scene.grip.is_some();
-        let icon = if ours {
+        let (x, y) = self.win.cursor;
+        let icon = if let Some(edge) = self.edge().filter(|_| !self.win.mouse_down) {
+            edge.into()
+        } else if ours {
             CursorIcon::Default
         } else if let Some(shape) = self.shape {
             shape
+        } else if self.scene.drags_at(x, y) {
+            CursorIcon::Default
         } else if self.field_under().is_some() || self.text_under() {
             CursorIcon::Text
         } else {
@@ -2599,6 +2785,13 @@ impl App {
                         }
                     }
                 }
+                Post::Do(id, deed) => {
+                    let here = self.win.id;
+                    if self.enter(id) {
+                        self.do_with(deed);
+                    }
+                    self.enter(here);
+                }
                 Post::Spelled(found) => {
                     if let Some(field) = self.scene.field(found.tag) {
                         field.checked(found.text, found.wrong, found.more);
@@ -2835,6 +3028,7 @@ impl ApplicationHandler<()> for App {
             WindowEvent::RedrawRequested => self.frame(event_loop),
             WindowEvent::Resized(size) => {
                 self.win.note_place();
+                self.tell_maximized(false);
                 self.resized(size);
             }
             WindowEvent::Moved(_) => self.win.note_place(),
@@ -2847,6 +3041,9 @@ impl ApplicationHandler<()> for App {
                 let at = position.to_logical::<f32>(self.scale());
                 self.win.cursor = (at.x, at.y - self.top());
                 self.mouse = self.win.id;
+                if self.haul() {
+                    return;
+                }
                 if let Some(tag) = self.win.selecting {
                     return self.drag(tag);
                 }
@@ -2934,6 +3131,13 @@ impl ApplicationHandler<()> for App {
                     }
                     return;
                 }
+                if self.win.holds.take().is_some() {
+                    return;
+                }
+                if down && self.hold() {
+                    self.win.clicked = None;
+                    return;
+                }
                 if self.win.cursor.1 < 0.0 && down {
                     if let Some(title) = self.title_under() {
                         self.tell_down();
@@ -3009,6 +3213,7 @@ impl ApplicationHandler<()> for App {
                     self.win.selecting = None;
                     self.win.grip = None;
                     self.win.sweep = None;
+                    self.win.holds = None;
                     if std::mem::take(&mut self.win.mouse_down) {
                         self.touch(gesture::CANCEL);
                     }
@@ -3071,5 +3276,25 @@ impl ApplicationHandler<()> for App {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_edges_of_a_window_without_a_frame_resize_it() {
+        let at = |x, y| edge_at((x, y), (400.0, 300.0));
+        assert_eq!(at(200.0, 150.0), None);
+        assert_eq!(at(1.0, 150.0), Some(ResizeDirection::West));
+        assert_eq!(at(399.0, 150.0), Some(ResizeDirection::East));
+        assert_eq!(at(200.0, 2.0), Some(ResizeDirection::North));
+        assert_eq!(at(200.0, 299.0), Some(ResizeDirection::South));
+        // A corner is wider than an edge is thick.
+        assert_eq!(at(10.0, 1.0), Some(ResizeDirection::NorthWest));
+        assert_eq!(at(399.0, 290.0), Some(ResizeDirection::SouthEast));
+        assert_eq!(at(10.0, 10.0), None);
+        assert_eq!(edge_at(AWAY, (400.0, 300.0)), None);
     }
 }

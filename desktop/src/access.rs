@@ -32,6 +32,8 @@ pub struct Says {
     pub through: Option<bool>,
     /// `user-select`: whether the mouse selects the texts it holds.
     pub select: Option<bool>,
+    /// Held by it, the window moves.
+    pub drag: bool,
     /// The right button opens a menu of the app's.
     pub menu: bool,
     /// Floats above the app (`overlay()`).
@@ -107,6 +109,7 @@ impl Says {
             hidden: flag("hidden"),
             through: said["through"].as_bool(),
             select: said["select"].as_bool(),
+            drag: said["drag"] == true,
             menu: flag("menu"),
             layer: flag("layer"),
             modal: flag("modal"),

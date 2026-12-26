@@ -49,6 +49,7 @@ async function executableOf(app, icon, work) {
 		ORBIT_APP_UPDATES: app.updates ?? "",
 		ORBIT_APP_UPDATES_KEY: app.updatesKey ?? "",
 		ORBIT_APP_BACKGROUND: app.background,
+		ORBIT_APP_FRAME: app.frame ? "1" : "0",
 		ORBIT_APP_WIDTH: String(app.width),
 		ORBIT_APP_HEIGHT: String(app.height),
 		ORBIT_APP_ICON: shown,

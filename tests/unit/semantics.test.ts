@@ -33,9 +33,10 @@ describe("semantics", () => {
 			<a href="/x" class="block"><div></div></a>
 			<label for="name">Name</label>
 			<input id="name" />
+			<div data-window-drag><p>Moves the window</p></div>
 			<div><p>nothing to say</p></div>
 		</div>`);
-		expect(said()).toHaveLength(8);
+		expect(said()).toHaveLength(9);
 		expect(said()).toEqual(
 			expect.arrayContaining([
 				{ role: "presentation" },
@@ -46,6 +47,7 @@ describe("semantics", () => {
 				{ role: "link" },
 				{ for: "name" },
 				{ id: "name" },
+				{ drag: true },
 			]),
 		);
 	});

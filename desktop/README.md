@@ -264,6 +264,31 @@ An app with an id opens its own window where the user left it, in the size they
 gave it, maximized if it was; another window does with a name to `remember` it
 by. Wayland tells no app where its windows are: there, only the size is kept.
 
+### Without the system's frame
+
+```ts
+openWindow(
+	(note) => html`
+		<div data-window-drag class="flex h-9 items-center px-2">
+			<span class="flex-1">Note</span>
+			<button @click=${() => note.minimize()}>–</button>
+			<button @click=${() => note.toggleMaximize()}>${() => (note.maximized() ? "Restore" : "Maximize")}</button>
+			<button @click=${() => note.close()}>×</button>
+		</div>
+	`,
+	{ frame: false, alwaysOnTop: true },
+);
+```
+
+`frame: false` leaves the window without its title bar and borders, for the app to
+draw its own. An element with `data-window-drag` moves the window when it is held,
+and maximizes it when clicked twice; what in it can be pressed or typed in still
+is. The window's edges resize it. `mainWindow` has the same functions, and
+`setFrame()` and `setAlwaysOnTop()` as any window; `"frame": false` in
+`desktop.json` starts the app without a frame (`--no-frame` for a demo).
+
+Wayland lets no app put itself on top of the others.
+
 A packaged app runs once: launched again, it brings its window to the front, so
 that two never write to the same files.
 
@@ -588,7 +613,7 @@ rest is for it to list, and what it does not list is not in its executable:
 it cannot see, a `fetch` without `network` for one, fails when the app does it, with
 an error that names the feature. The demos and the tests are built with all.
 
-`assets`, a folder, `homepage`, `email` and `background` can be given too, and
+`assets`, a folder, `homepage`, `email`, `background` and `frame` can be given too, and
 [where updates are](#updates). The icon is a square
 PNG, 256 px at least and better 1024; each system's sizes are made from it. The
 `id` names the app's folders: changed, the app finds none of what it kept.
@@ -690,7 +715,7 @@ one on screen and is drawn again with more.
   dragged past the edge, the middle click's paste on Linux. `inputmode` and
   `autocomplete` do nothing.
 - AVIF, SVG files. Backdrop blur.
-- Windows without the system's frame, or always on top; a menu bar in another window than the app's own.
+- Windows that one can see through; a menu bar in another window than the app's own.
 - Outside the fields: extending the selection with the keyboard, the middle
   click's paste on Linux, and Ctrl+A over a lazy list's rows not built yet. A
   screen reader is not told what is selected.

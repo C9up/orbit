@@ -90,6 +90,8 @@ test("desktop.json is checked", () => {
 	assert.equal(app.description, said.name);
 	assert.deepEqual(app.files, []);
 	assert.deepEqual(app.features, []);
+	assert.equal(app.frame, true);
+	assert.equal(checked({ frame: false }).frame, false);
 	const opens = { features: ["picker"], files: APP.files };
 	assert.deepEqual(checked(opens).files, APP.files);
 	const kind = (more) => ({ files: [{ ...APP.files[0], ...more }] });
@@ -103,6 +105,7 @@ test("desktop.json is checked", () => {
 		[{ category: "Games" }, /category/],
 		[{ icon: "none.png" }, /there is no/],
 		[{ width: "420" }, /width/],
+		[{ frame: "no" }, /frame/],
 		[{ files: "txt" }, /a list/],
 		[kind({ extensions: [".txt"] }), /read as txt/],
 		[kind({ extensions: ["a", "a"] }), /twice/],

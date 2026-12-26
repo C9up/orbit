@@ -15,6 +15,17 @@ static EMIT: OnceLock<Emit> = OnceLock::new();
 
 pub struct Windows;
 
+/// What the app does with a window: `Post::Do`.
+pub enum Deed {
+    Frame(bool),
+    OnTop(bool),
+    Minimize,
+    /// Or give it back its size; none: whichever it is not.
+    Maximize(Option<bool>),
+    /// Say whether it is maximized: JS listens from now on.
+    Tell,
+}
+
 /// A window to open: `Post::Open`.
 pub struct Asked {
     /// The app's number for it, above 0.
@@ -25,6 +36,9 @@ pub struct Asked {
     /// The size it cannot go under; 0 is none.
     pub least: (f64, f64),
     pub resizable: bool,
+    /// With the system's title bar and borders.
+    pub frame: bool,
+    pub on_top: bool,
     /// The name its place is kept under, if it is.
     pub remember: Option<String>,
 }
@@ -51,6 +65,10 @@ pub fn failed(id: i32, why: &str) {
     emit("failed", json!({ "id": id, "message": why }));
 }
 
+pub fn maximized(id: i32, on: bool) {
+    emit("maximized", json!({ "id": id, "on": on }));
+}
+
 /// An item of the app's menus was chosen.
 pub fn chosen(id: i64) {
     emit("menu", json!(id));
@@ -59,7 +77,7 @@ pub fn chosen(id: i64) {
 impl Module for Windows {
     fn methods(&self) -> &'static [&'static str] {
         &[
-            "open", "close", "focus", "title", "menuBar", "least", "browse", "tray",
+            "open", "close", "focus", "title", "menuBar", "least", "browse", "tray", "do",
         ]
     }
 
@@ -97,6 +115,8 @@ impl Module for Windows {
                 height: more["height"].as_f64().unwrap_or(420.0),
                 least: least(),
                 resizable: more["resizable"].as_bool().unwrap_or(true),
+                frame: more["frame"].as_bool().unwrap_or(true),
+                on_top: more["alwaysOnTop"].as_bool().unwrap_or(false),
                 remember: more["remember"]
                     .as_str()
                     .filter(|name| !name.is_empty())
@@ -105,6 +125,18 @@ impl Module for Windows {
             1 => Post::Close(id),
             2 => Post::Raise(id),
             5 => Post::Least(id, least()),
+            8 => {
+                let on = args.get(2).and_then(Value::as_bool);
+                let deed = match more.as_str() {
+                    Some("frame") => Deed::Frame(on.unwrap_or(true)),
+                    Some("onTop") => Deed::OnTop(on.unwrap_or(true)),
+                    Some("minimize") => Deed::Minimize,
+                    Some("maximize") => Deed::Maximize(on),
+                    Some("tell") => Deed::Tell,
+                    _ => return Err("nothing a window does".to_owned()),
+                };
+                Post::Do(id, deed)
+            }
             _ => Post::Title(id, more.as_str().unwrap_or("").to_owned()),
         });
         Ok(Value::Null)

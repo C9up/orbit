@@ -26,6 +26,8 @@ export type Semantics = {
 	through?: boolean;
 	/** `user-select`: whether the mouse selects the texts it holds. */
 	select?: boolean;
+	/** `data-window-drag`: held by it, the window moves. */
+	drag?: true;
 	/** `@contextmenu`: it has a menu of its own. */
 	menu?: true;
 	/** It floats above the app: an `overlay()`. */
@@ -81,7 +83,8 @@ const ROLES: { [tag: string]: string } = {
 };
 
 /** The attributes read here, besides `role`, `id` and `tabindex`. */
-const READ = /^(aria-|role$|id$|tabindex$|disabled$|for$|href$)/;
+const READ =
+	/^(aria-|role$|id$|tabindex$|disabled$|for$|href$|data-window-drag$)/;
 
 /** What its style lets the mouse do. */
 interface Reach {
@@ -122,6 +125,7 @@ function semanticsOf(
 	if (through !== undefined) out.through = through;
 	if (select !== undefined) out.select = select;
 	if (menu) out.menu = true;
+	if (bool("data-window-drag")) out.drag = true;
 	if (bool("aria-modal")) out.modal = true;
 	const tabindex = read("tabindex");
 	if (tabindex !== null && Number.isInteger(Number(tabindex)))
