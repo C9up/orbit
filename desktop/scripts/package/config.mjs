@@ -61,11 +61,13 @@ const isLine = (value) =>
 export function config(path) {
 	const said = JSON.parse(readFileSync(path, "utf8"));
 	const bad = (why) => new Error(`${path}: ${why}`);
-	const known = [...TEXTS, ...OTHERS, ...NUMBERS, "files", "features"];
+	const known = [...TEXTS, ...OTHERS, ...NUMBERS, "files", "features", "frame"];
 	for (const [key, value] of Object.entries(said)) {
 		if (!known.includes(key)) throw bad(`“${key}” is not known`);
 		if (key === "files") checkKinds(value, bad);
-		else if (key === "features") checkFeatures(value, bad);
+		else if (key === "frame") {
+			if (typeof value !== "boolean") throw bad("“frame” must be true or false");
+		} else if (key === "features") checkFeatures(value, bad);
 		else if (NUMBERS.includes(key)) {
 			if (!(Number.isInteger(value) && value > 0 && value < 10000))
 				throw bad(`“${key}” must be a size in dp`);
@@ -112,6 +114,7 @@ export function config(path) {
 		width: 420,
 		height: 760,
 		description: said.name,
+		frame: true,
 		files: [],
 		features: [],
 		...said,

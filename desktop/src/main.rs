@@ -89,10 +89,12 @@ const APP_ID: Option<&str> = option_env!("ORBIT_APP_ID");
 
 /// The built-in app's name and the size of its window.
 const APP_NAME: Option<&str> = option_env!("ORBIT_APP_NAME");
+/// "0": without the system's title bar and borders.
+const APP_FRAME: Option<&str> = option_env!("ORBIT_APP_FRAME");
 const APP_WIDTH: Option<&str> = option_env!("ORBIT_APP_WIDTH");
 const APP_HEIGHT: Option<&str> = option_env!("ORBIT_APP_HEIGHT");
 
-const USAGE: &str = "usage: orbit-desktop [app.hbc] [file…] [--id=com.example.app] [--assets=DIR] [--title=T] [--width=420] [--height=760] [--bench=600] [--uncapped] [--hidden]";
+const USAGE: &str = "usage: orbit-desktop [app.hbc] [file…] [--id=com.example.app] [--assets=DIR] [--title=T] [--width=420] [--height=760] [--bench=600] [--uncapped] [--hidden] [--no-frame]";
 
 struct Args {
     /// Run this bytecode instead of the app built in.
@@ -123,6 +125,7 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Args, String> {
             bench_frames: 0,
             uncapped: false,
             hidden: false,
+            frame: APP_FRAME != Some("0"),
         },
     };
     for arg in args {
@@ -156,6 +159,7 @@ fn parse(args: impl Iterator<Item = OsString>) -> Result<Args, String> {
             "--bench" => window.bench_frames = value.parse().map_err(|_| bad())?,
             "--uncapped" => window.uncapped = true,
             "--hidden" => window.hidden = true,
+            "--no-frame" => window.frame = false,
             _ => return Err(bad()),
         }
     }

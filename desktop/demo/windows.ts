@@ -26,6 +26,32 @@ const stay = signal(true);
 
 const nameOf = (note: Note) => note.text().split("\n")[0] || `Note ${note.id}`;
 
+const CONTROL =
+	"size-8 items-center justify-center rounded text-slate-600 hover:bg-black/10";
+
+/** What the system's title bar does, for a window without it. */
+const TitleBar = component(
+	({ note, window }: { note: Note; window: AppWindow }) => {
+		const pinned = signal(false);
+		return html`
+		<div data-window-drag class="flex h-9 items-center gap-1 bg-amber-200 px-2">
+			<span class="flex-1 text-sm font-medium">${() => nameOf(note)}</span>
+			<button class=${CONTROL} aria-label="Keep on top" aria-pressed=${pinned} @click=${() => {
+				pinned(!pinned());
+				window.setAlwaysOnTop(pinned());
+			}}>${() => (pinned() ? "●" : "○")}</button>
+			<button class=${CONTROL} aria-label="Minimize" @click=${() => window.minimize()}>–</button>
+			<button class=${CONTROL} aria-label="Maximize" @click=${() => window.toggleMaximize()}>
+				<div class=${() => (window.maximized() ? "size-2.5 border-2 border-slate-600" : "size-3 border border-slate-600")}></div>
+			</button>
+			<button class=${CONTROL} aria-label="Close" @click=${() => {
+				if (!keep() || !note.text()) window.close();
+			}}>×</button>
+		</div>
+	`;
+	},
+);
+
 const Editor = component(({ note }: { note: Note }) => {
 	const ask = () => {
 		const close = overlay(
@@ -68,16 +94,20 @@ function show(note: Note): void {
 		note.window.focus();
 		return;
 	}
-	note.window = openWindow(() => html`${Editor({ note })}`, {
-		title: `Note ${note.id}`,
-		width: 360,
-		height: 300,
-		minWidth: 240,
-		minHeight: 180,
-		remember: "note",
-		// An empty one has nothing to lose; a written one can be kept open.
-		onClose: () => !keep() || !note.text(),
-	});
+	note.window = openWindow(
+		(window) => html`${TitleBar({ note, window })}${Editor({ note })}`,
+		{
+			title: `Note ${note.id}`,
+			frame: false,
+			width: 360,
+			height: 300,
+			minWidth: 240,
+			minHeight: 180,
+			remember: "note",
+			// An empty one has nothing to lose; a written one can be kept open.
+			onClose: () => !keep() || !note.text(),
+		},
+	);
 	focus(`note-${note.id}`);
 }
 

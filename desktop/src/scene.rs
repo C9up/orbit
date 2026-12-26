@@ -1002,6 +1002,26 @@ impl Scene {
         })
     }
 
+    /// Whether the mouse moves the window from there: `data-window-drag`, but
+    /// for what in it can be pressed.
+    pub fn drags_at(&self, x: f32, y: f32) -> bool {
+        for tag in self.path_at(x, y).iter().rev() {
+            let Some(view) = self.views.get(tag) else {
+                continue;
+            };
+            let Some(says) = &view.says else {
+                continue;
+            };
+            if says.drag {
+                return true;
+            }
+            if view.field.is_some() || says.press || says.keys || says.menu || says.control() {
+                return false;
+            }
+        }
+        false
+    }
+
     /// The scroll view the keyboard moves: the one around the focus, or the
     /// largest shown.
     pub fn scroll_view(&self) -> Option<i32> {
@@ -1749,6 +1769,24 @@ mod tests {
         scene.play(2.2);
         assert_eq!(show(&scene), (0.0, 40.0, 10.0));
         assert!(!scene.plays());
+    }
+
+    #[test]
+    fn what_drags_the_window_leaves_its_buttons_alone() {
+        let (mut host, mut scene) = (Host::default(), Scene::default());
+        commit(
+            &mut host,
+            &mut scene,
+            r#"[["c",1,"RCTView",{}],
+            ["c",2,"RCTView",{"height":40,"flexDirection":"row","semantics":{"drag":true}}],
+            ["c",3,"RCTView",{"width":40,"height":40}],
+            ["c",4,"RCTView",{"width":40,"height":40,"semantics":{"role":"button","disabled":true}}],
+            ["k",2,[3,4]],["k",1,[2]],["r",1]]"#,
+        );
+        assert!(scene.drags_at(20.0, 20.0));
+        assert!(!scene.drags_at(60.0, 20.0));
+        assert!(scene.drags_at(90.0, 20.0));
+        assert!(!scene.drags_at(20.0, 60.0));
     }
 
     #[test]
