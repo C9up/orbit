@@ -64,9 +64,36 @@ enum State {
     Panning,
 }
 
+/// Who hears each kind of gesture of a touch: the nearest node at or above
+/// it that asked for that kind, so a row's press leaves a swipe to the screen
+/// around it, as events that bubble do in a browser.
+#[derive(Clone, Copy, Default)]
+struct Owners {
+    /// The nearest node with a press or a long press, and its flags: one
+    /// node, so that holding a button does not long press the card around it.
+    tap: Option<(i32, u8)>,
+    pan: Option<i32>,
+    swipe: Option<i32>,
+}
+
+impl Owners {
+    fn is_empty(&self) -> bool {
+        self.tap.is_none() && self.pan.is_none() && self.swipe.is_none()
+    }
+
+    fn tap_for(&self, kind: u8) -> Option<i32> {
+        self.tap.filter(|(_, flags)| flags & kind != 0).map(|t| t.0)
+    }
+
+    fn forget(&mut self, tag: i32) {
+        self.tap = self.tap.filter(|t| t.0 != tag);
+        self.pan = self.pan.filter(|t| *t != tag);
+        self.swipe = self.swipe.filter(|t| *t != tag);
+    }
+}
+
 struct Active {
-    owner: i32,
-    flags: u8,
+    owners: Owners,
     in_scroll: bool,
     start: (f32, f32, i64),
     samples: VecDeque<(i64, f32, f32)>,
@@ -157,15 +184,18 @@ impl Gestures {
 
     pub fn remove(&mut self, tag: i32) {
         self.nodes.remove(&tag);
-        if self.active.as_ref().map(|a| a.owner) == Some(tag) {
-            self.active = None;
+        if let Some(active) = self.active.as_mut() {
+            active.owners.forget(tag);
+            if active.owners.is_empty() {
+                self.active = None;
+            }
         }
     }
 
-    /// The nearest node at or above `hit` that asked for a gesture, its flags,
-    /// and whether a scroll view holds it.
-    fn owner_of(&self, hit: i32) -> Option<(i32, u8, bool)> {
-        let mut owner: Option<(i32, u8)> = None;
+    /// Who hears a touch on `hit`, and whether it is in a scroll view: one
+    /// above the owner, or between the owner and the touch.
+    fn owners_of(&self, hit: i32) -> (Owners, bool) {
+        let mut owners = Owners::default();
         let mut in_scroll = false;
         let mut tag = hit;
         // The depth bound stops a cycle a bad tree would make.
@@ -173,18 +203,23 @@ impl Gestures {
             let Some(info) = self.nodes.get(&tag) else {
                 break;
             };
-            if owner.is_none() && info.flags != 0 {
-                owner = Some((tag, info.flags));
-            } else if owner.is_some() && info.scroll {
-                in_scroll = true;
-                break;
+            let taps = info.flags & (PRESS | LONG_PRESS);
+            if taps != 0 {
+                owners.tap = owners.tap.or(Some((tag, taps)));
             }
+            if info.flags & PAN != 0 {
+                owners.pan = owners.pan.or(Some(tag));
+            }
+            if info.flags & SWIPE != 0 {
+                owners.swipe = owners.swipe.or(Some(tag));
+            }
+            in_scroll |= info.scroll;
             if info.parent == 0 {
                 break;
             }
             tag = info.parent;
         }
-        owner.map(|(tag, flags)| (tag, flags, in_scroll))
+        (owners, in_scroll)
     }
 
     // ---- recognition
@@ -195,20 +230,20 @@ impl Gestures {
         match action {
             DOWN => {
                 self.end(out, x, y);
-                let Some((owner, flags, in_scroll)) = self.owner_of(hit) else {
+                let (owners, in_scroll) = self.owners_of(hit);
+                if owners.is_empty() {
                     return;
-                };
+                }
                 let mut active = Active {
-                    owner,
-                    flags,
+                    owners,
                     in_scroll,
                     start: (x, y, now),
                     samples: VecDeque::from([(now, x, y)]),
                     state: State::Pending,
                     feedback_shown: false,
                 };
-                if flags & (PRESS | LONG_PRESS) != 0 && !in_scroll {
-                    feedback(out, owner, true, x, y);
+                if let Some((tag, _)) = owners.tap.filter(|_| !in_scroll) {
+                    feedback(out, tag, true, x, y);
                     active.feedback_shown = true;
                 }
                 self.active = Some(active);
@@ -228,16 +263,18 @@ impl Gestures {
             return;
         }
         let (x, y, start) = active.start;
-        let feedback_wanted = active.flags & (PRESS | LONG_PRESS) != 0;
-        if feedback_wanted && !active.feedback_shown && now - start >= FEEDBACK_DELAY_NS {
-            feedback(out, active.owner, true, x, y);
+        let Some((tag, _)) = active.owners.tap else {
+            return;
+        };
+        if !active.feedback_shown && now - start >= FEEDBACK_DELAY_NS {
+            feedback(out, tag, true, x, y);
             active.feedback_shown = true;
         }
-        if active.flags & LONG_PRESS != 0 && now - start >= LONG_PRESS_NS {
+        if active.owners.tap_for(LONG_PRESS).is_some() && now - start >= LONG_PRESS_NS {
             active.state = State::LongPressed;
             event(
                 out,
-                active.owner,
+                tag,
                 "topLongPress",
                 &serde_json::json!({ "pageX": x, "pageY": y }),
             );
@@ -251,41 +288,42 @@ impl Gestures {
         active.sample(now, x, y);
         let (sx, sy, _) = active.start;
         let (dx, dy) = (x - sx, y - sy);
-        let owner = active.owner;
-        let pans = active.flags & PAN != 0;
+        let pan = active.owners.pan;
         match active.state {
             State::Pending if dx.hypot(dy) > SLOP => {
                 // Along a scroll view's axis, the scroll view wins; across
                 // it, or outside one, a pan or a swipe claims the gesture.
-                let wants_pan = active.flags & (PAN | SWIPE) != 0;
-                if !(wants_pan && (!active.in_scroll || dx.abs() > dy.abs())) {
+                let claims = !active.in_scroll || dx.abs() > dy.abs();
+                let Some(claimer) = pan.or(active.owners.swipe).filter(|_| claims) else {
                     self.end(out, x, y);
                     return;
+                };
+                if let Some((tag, _)) = active.owners.tap.filter(|_| active.feedback_shown) {
+                    feedback(out, tag, false, x, y);
                 }
-                if active.feedback_shown {
-                    feedback(out, owner, false, x, y);
-                    active.feedback_shown = false;
-                }
+                active.feedback_shown = false;
                 active.state = State::Panning;
                 out.push(CMD_CLAIM);
-                put_i32(out, owner);
-                if pans {
+                put_i32(out, claimer);
+                if let Some(tag) = pan {
                     event(
                         out,
-                        owner,
+                        tag,
                         "topPan",
                         &pan_data("start", (sx, sy), dx, dy, 0.0, 0.0),
                     );
                 }
             }
-            State::Panning if pans => {
-                let (vx, vy) = velocity(&active.samples);
-                event(
-                    out,
-                    owner,
-                    "topPan",
-                    &pan_data("move", (x, y), dx, dy, vx, vy),
-                );
+            State::Panning => {
+                if let Some(tag) = pan {
+                    let (vx, vy) = velocity(&active.samples);
+                    event(
+                        out,
+                        tag,
+                        "topPan",
+                        &pan_data("move", (x, y), dx, dy, vx, vy),
+                    );
+                }
             }
             _ => {}
         }
@@ -300,38 +338,40 @@ impl Gestures {
         let (dx, dy) = (x - sx, y - sy);
         match active.state {
             State::Pending => {
+                let Some((tag, _)) = active.owners.tap else {
+                    return;
+                };
                 // A tap shorter than the feedback delay still flashes it.
-                if !active.feedback_shown && active.flags & (PRESS | LONG_PRESS) != 0 {
-                    feedback(out, active.owner, true, sx, sy);
+                if !active.feedback_shown {
+                    feedback(out, tag, true, sx, sy);
                 }
-                feedback(out, active.owner, false, x, y);
-                if active.flags & PRESS != 0 {
-                    let haptic = self.nodes.get(&active.owner).map_or(0, |n| n.haptic);
+                feedback(out, tag, false, x, y);
+                if active.owners.tap_for(PRESS).is_some() {
+                    let haptic = self.nodes.get(&tag).map_or(0, |n| n.haptic);
                     if haptic != 0 {
                         out.push(CMD_HAPTIC);
-                        put_i32(out, active.owner);
+                        put_i32(out, tag);
                         out.push(haptic);
                     }
                     event(
                         out,
-                        active.owner,
+                        tag,
                         "topPress",
                         &serde_json::json!({ "pageX": x, "pageY": y }),
                     );
                 }
             }
-            State::LongPressed => feedback(out, active.owner, false, x, y),
+            State::LongPressed => {
+                if let Some((tag, _)) = active.owners.tap {
+                    feedback(out, tag, false, x, y);
+                }
+            }
             State::Panning => {
                 let (vx, vy) = velocity(&active.samples);
-                if active.flags & PAN != 0 {
-                    event(
-                        out,
-                        active.owner,
-                        "topPan",
-                        &pan_data("end", (x, y), dx, dy, vx, vy),
-                    );
+                if let Some(tag) = active.owners.pan {
+                    event(out, tag, "topPan", &pan_data("end", (x, y), dx, dy, vx, vy));
                 }
-                if active.flags & SWIPE != 0 {
+                if let Some(tag) = active.owners.swipe {
                     let horizontal = vx.abs() >= vy.abs();
                     let speed = if horizontal { vx.abs() } else { vy.abs() };
                     if speed >= SWIPE_SPEED {
@@ -343,7 +383,7 @@ impl Gestures {
                         };
                         event(
                             out,
-                            active.owner,
+                            tag,
                             "topSwipe",
                             &serde_json::json!({
                                 "direction": direction,
@@ -364,14 +404,14 @@ impl Gestures {
         let Some(active) = self.active.take() else {
             return;
         };
-        if active.feedback_shown {
-            feedback(out, active.owner, false, x, y);
+        if let Some((tag, _)) = active.owners.tap.filter(|_| active.feedback_shown) {
+            feedback(out, tag, false, x, y);
         }
-        if active.state == State::Panning && active.flags & PAN != 0 {
+        if let Some(tag) = active.owners.pan.filter(|_| active.state == State::Panning) {
             let (sx, sy, _) = active.start;
             event(
                 out,
-                active.owner,
+                tag,
                 "topPan",
                 &pan_data("cancel", (x, y), x - sx, y - sy, 0.0, 0.0),
             );
@@ -707,6 +747,64 @@ mod tests {
         assert_eq!(page(&pan[2].2), (150.0, 210.0), "move: where it is now");
         assert_eq!(page(&pan[3].2), (160.0, 212.0));
         assert!(pan[2].2.contains(r#""dx":50.0"#), "{}", pan[2].2);
+    }
+
+    #[test]
+    fn a_swipe_that_starts_on_a_pressable_reaches_the_parent_that_listens() {
+        let swipe = [
+            (DOWN, 100.0, 10.0, 0),
+            (MOVE, 60.0, 12.0, 16),
+            (UP, 0.0, 15.0, 48),
+        ];
+        let mut g = tree(PRESS, false);
+        g.set_node(3, SWIPE, false);
+        let cmds = run(&mut g, &swipe);
+        assert_eq!(
+            kinds(&cmds),
+            vec!["pressed", "pressed", "claim", "topSwipe"]
+        );
+        assert_eq!((cmds[1].1, cmds[3].1), (5, 3));
+        // The press still goes to the row, and to it alone.
+        let cmds = run(&mut g, &[(DOWN, 10.0, 10.0, 0), (UP, 10.0, 10.0, 40)]);
+        assert_eq!(kinds(&cmds), vec!["pressed", "pressed", "topPress"]);
+        assert!(cmds.iter().all(|c| c.1 == 5));
+        // A pan inside and a swipe outside each hear their own.
+        g.set_node(5, PAN, false);
+        let cmds = run(&mut g, &swipe);
+        assert_eq!(kinds(&cmds), vec!["claim", "topPan", "topPan", "topSwipe"]);
+        assert_eq!((cmds[2].1, cmds[3].1), (5, 3));
+    }
+
+    #[test]
+    fn a_scroll_view_inside_a_swiped_screen_still_scrolls() {
+        // Screen (1, swipe) > scroll view (3) > row (5, press) > text (7).
+        let mut g = tree(PRESS, false);
+        g.set_node(1, SWIPE, false);
+        g.set_node(3, 0, true);
+        let down = [
+            (DOWN, 10.0, 100.0, 0),
+            (MOVE, 12.0, 60.0, 16),
+            (UP, 12.0, 0.0, 40),
+        ];
+        assert!(run(&mut g, &down).is_empty());
+        let across = [
+            (DOWN, 100.0, 10.0, 0),
+            (MOVE, 60.0, 12.0, 16),
+            (UP, 0.0, 12.0, 40),
+        ];
+        assert_eq!(kinds(&run(&mut g, &across)), vec!["claim", "topSwipe"]);
+    }
+
+    #[test]
+    fn a_swipe_outlives_the_pressed_row_it_started_on() {
+        let mut g = tree(PRESS, false);
+        g.set_node(3, SWIPE, false);
+        run(&mut g, &[(DOWN, 100.0, 10.0, 0), (MOVE, 60.0, 10.0, 16)]);
+        g.remove(5);
+        assert_eq!(
+            kinds(&run(&mut g, &[(UP, 0.0, 10.0, 48)])),
+            vec!["topSwipe"]
+        );
     }
 
     #[test]
