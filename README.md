@@ -56,8 +56,8 @@ mount(Counter({}), { viewport: Dimensions.get("window") });
 | `each(…, { lazy })` | only the rows in the nearest scroll view's viewport, plus a margin, exist (see below) |
 | `svg` | a vector view: paths, basic shapes and `g`, drawn by the host (see below) |
 
-Both read `placeholder`, `maxlength`, `autocomplete`, `inputmode` and
-`disabled`; `input` reads `type` for the keyboard and for a password field,
+Both read `placeholder`, `maxlength`, `autocomplete`, `inputmode`,
+`disabled` and `readonly`; `input` reads `type` for the keyboard and for a password field,
 `textarea` reads `rows`. The root lays out inside the safe area: the status bar, the navigation
 buttons, a display cutout and the open keyboard are kept clear of content.
 

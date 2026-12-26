@@ -144,7 +144,14 @@ class OrbitInput(context: Context) : EditText(context), Framed {
       imeOptions = EditorInfo.IME_ACTION_SEND
     }
     val max = p.optInt("maxLength", 0)
-    filters = if (max > 0) arrayOf(MaxLength(max, ::restartKeyboard)) else arrayOf()
+    val readOnly = p.optBoolean("readOnly", false)
+    filters = when {
+      readOnly -> arrayOf(ReadOnly { muted })
+      max > 0 -> arrayOf(MaxLength(max, ::restartKeyboard))
+      else -> arrayOf()
+    }
+    // Focused all the same, so its text can be selected and copied.
+    showSoftInputOnFocus = !readOnly
     val editable = p.optBoolean("editable", true)
     isEnabled = editable
     isFocusableInTouchMode = editable
@@ -216,6 +223,12 @@ class OrbitInput(context: Context) : EditText(context), Framed {
       MeasureSpec.makeMeasureSpec(frame[2].toInt(), MeasureSpec.EXACTLY),
       MeasureSpec.makeMeasureSpec(frame[3].toInt(), MeasureSpec.EXACTLY))
   }
+}
+
+/** `readonly` as in HTML: only the app, `muted` while it writes, changes the text. */
+internal class ReadOnly(private val muted: () -> Boolean) : InputFilter {
+  override fun filter(source: CharSequence, start: Int, end: Int, dest: Spanned, dstart: Int, dend: Int): CharSequence? =
+    if (muted()) null else dest.subSequence(dstart, dend)
 }
 
 /**

@@ -841,6 +841,7 @@ fn encode_input(props: &Map<String, Value>, layout: &taffy::Layout) -> Vec<u8> {
         "keyboard",
         "maxLength",
         "editable",
+        "readOnly",
         "autocomplete",
         "text",
         "textVersion",

@@ -1490,6 +1490,7 @@ function inputElement(
 		const maxLength = Number(str(live("maxlength")));
 		const inputmode = str(live("inputmode")).toLowerCase();
 		const disabled = live("disabled") ?? false;
+		const readOnly = live("readonly") ?? false;
 		return {
 			placeholder: str(live("placeholder")),
 			// Bounded: the host measures the field on one sample line per row.
@@ -1503,6 +1504,7 @@ function inputElement(
 			keyboard: KEYBOARDS[inputmode] ?? KEYBOARDS[type] ?? "text",
 			maxLength: Number.isFinite(maxLength) && maxLength > 0 ? maxLength : 0,
 			editable: disabled === false && !live("?disabled"),
+			readOnly: readOnly !== false || Boolean(live("?readonly")),
 			autocomplete: str(live("autocomplete")),
 		};
 	};

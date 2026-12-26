@@ -86,6 +86,17 @@ describe("text fields", () => {
 		});
 	});
 
+	it("reads readonly, which leaves the field enabled", () => {
+		const host = setup();
+		mount(
+			html`<div><input readonly /><input ?readonly=${true} /><input ?readonly=${false} /><input /></div>`,
+			{ viewport },
+		);
+		const props = host.all("OrbitTextInput").map(([, n]) => n.props);
+		expect(props.map((p) => p.readOnly)).toEqual([true, true, false, false]);
+		expect(props.map((p) => p.editable)).toEqual([true, true, true, true]);
+	});
+
 	it("reads ?disabled, and leaves out an attribute whose value is undefined", () => {
 		const host = setup();
 		mount(
