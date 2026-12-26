@@ -335,10 +335,9 @@ function endPiece(piece: Piece): void {
 
 /** A template or a list of them, none a component's: rebuilt in place when it can. */
 function templatesOf(value: unknown): readonly TemplateResult[] | null {
-	const list = Array.isArray(value) ? value : [value];
-	for (const item of list)
-		if (!isTemplateResult(item) || readComponentLifecycle(item)) return null;
-	return list as readonly TemplateResult[];
+	const list: readonly unknown[] = Array.isArray(value) ? value : [value];
+	if (!list.every(isTemplateResult)) return null;
+	return list.some((item) => readComponentLifecycle(item)) ? null : list;
 }
 
 /**
@@ -445,7 +444,9 @@ interface Live {
 const liveValues = new WeakMap<TemplateResult, unknown[]>();
 
 /** Text values read through a cell: they join the text around them. */
-const liveText = new WeakSet<() => unknown>();
+const liveText = new WeakSet<object>();
+const isLiveText = (v: unknown): v is () => unknown =>
+	typeof v === "function" && liveText.has(v);
 
 /** Non-blank text: a blank one may decide whether a text run exists. */
 const isText = (v: unknown) => isPrimitive(v) && /\S/.test(str(v));
@@ -468,8 +469,12 @@ function liveTemplate(result: TemplateResult): Live {
 		if ((use === "text" || use === "gesture") && isHandler(value)) {
 			const cell = signal(bindTemplateContext(result, value));
 			cells.push(cell);
-			return (...args: unknown[]): unknown =>
-				Reflect.apply(cell() as (...a: unknown[]) => unknown, undefined, args);
+			return (...args: unknown[]): unknown => {
+				const handler: unknown = cell();
+				return typeof handler === "function"
+					? Reflect.apply(handler, undefined, args)
+					: undefined;
+			};
 		}
 		cells.push(null);
 		return bindTemplateContext(result, value);
@@ -1920,11 +1925,10 @@ class PendingText {
 			this.text += str(v);
 			return true;
 		}
-		if (typeof v !== "function" || !liveText.has(v as () => unknown))
-			return false;
+		if (!isLiveText(v)) return false;
 		this.parts ??= [];
 		if (this.text) this.parts.push(this.text);
-		this.parts.push(v as () => unknown);
+		this.parts.push(v);
 		this.text = "";
 		return true;
 	}

@@ -97,7 +97,7 @@ class Body {
 	}
 
 	async arrayBuffer(): Promise<ArrayBuffer> {
-		return dataBytes(await this.#consume()).buffer as ArrayBuffer;
+		return dataBytes(await this.#consume()).buffer;
 	}
 
 	async bytes(): Promise<Uint8Array> {
@@ -183,11 +183,7 @@ export class StandardRequest extends Body {
 			throw new TypeError(`'${method}' HTTP method is unsupported.`);
 		}
 		if (NORMALIZED.has(method.toUpperCase())) method = method.toUpperCase();
-		const headers = new StandardHeaders(
-			(init.headers ?? from?.headers) as ConstructorParameters<
-				typeof StandardHeaders
-			>[0],
-		);
+		const headers = new StandardHeaders(init.headers ?? from?.headers);
 		let extracted: Extracted = { data: null, form: null, type: null };
 		if (init.body !== undefined && init.body !== null) {
 			if (method === "GET" || method === "HEAD") {
@@ -267,9 +263,7 @@ export class StandardResponse extends Body {
 				`Failed to construct 'Response': The status provided (${status}) is outside the range [200, 599].`,
 			);
 		}
-		const headers = new StandardHeaders(
-			init.headers as ConstructorParameters<typeof StandardHeaders>[0],
-		);
+		const headers = new StandardHeaders(init.headers);
 		let source: Source = null;
 		if (meta !== undefined) {
 			source = meta.source;
@@ -341,9 +335,7 @@ export class StandardResponse extends Body {
 		const text = JSON.stringify(data);
 		if (text === undefined)
 			throw new TypeError("Value is not JSON serializable");
-		const headers = new StandardHeaders(
-			init.headers as ConstructorParameters<typeof StandardHeaders>[0],
-		);
+		const headers = new StandardHeaders(init.headers);
 		if (!headers.has("content-type"))
 			headers.set("content-type", "application/json");
 		return new StandardResponse(text, { ...init, headers });

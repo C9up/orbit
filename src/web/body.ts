@@ -19,19 +19,8 @@ export interface Extracted {
 	type: string | null;
 }
 
-const encoder = (): { encode(text: string): Uint8Array } =>
-	new (
-		Reflect.get(globalThis, "TextEncoder") as new () => {
-			encode(text: string): Uint8Array;
-		}
-	)();
-
-const decoder = (): { decode(input: Uint8Array): string } =>
-	new (
-		Reflect.get(globalThis, "TextDecoder") as new () => {
-			decode(input: Uint8Array): string;
-		}
-	)();
+const encoder = () => new TextEncoder();
+const decoder = () => new TextDecoder();
 
 function isSearchParams(value: unknown): boolean {
 	if (value instanceof StandardURLSearchParams) return true;
@@ -89,7 +78,7 @@ export function extractBody(body: unknown): Extracted {
 	if (isFormData(body))
 		return { data: null, form: formParts(body), type: null };
 	if (isBlob(body)) {
-		const blob = body as StandardBlob;
+		const blob = body;
 		return {
 			data: { bytes: StandardBlob.bytesOf(blob).slice() },
 			form: null,
@@ -143,7 +132,7 @@ export function dataText(data: Data | null): string {
 	return decoder().decode(data.bytes);
 }
 
-export function dataBytes(data: Data | null): Uint8Array {
+export function dataBytes(data: Data | null): Uint8Array<ArrayBuffer> {
 	if (data === null) return new Uint8Array(0);
 	return "text" in data ? encoder().encode(data.text) : data.bytes.slice();
 }

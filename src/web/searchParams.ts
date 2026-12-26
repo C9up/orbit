@@ -4,9 +4,11 @@
  * standard parses and serializes it.
  */
 
+import { pairsOf } from "./pairs.js";
+
 type Init =
 	| string
-	| Iterable<readonly [string, string]>
+	| Iterable<Iterable<string>>
 	| Record<string, string>
 	| StandardURLSearchParams;
 
@@ -28,10 +30,7 @@ function decode(text: string): string {
 				bytes.push(Number.parseInt(hex, 16));
 		}
 	}
-	const Decoder = Reflect.get(globalThis, "TextDecoder") as new () => {
-		decode(input: Uint8Array): string;
-	};
-	return new Decoder().decode(new Uint8Array(bytes));
+	return new TextDecoder().decode(new Uint8Array(bytes));
 }
 
 /** The urlencoded serializer: `*-._` and alphanumerics kept, space as `+`. */
@@ -64,21 +63,10 @@ export class StandardURLSearchParams {
 		} else if (init instanceof StandardURLSearchParams) {
 			this.#list = init.#list.map(([k, v]) => [k, v]);
 		} else if (typeof init === "object" && init !== null) {
-			if (Symbol.iterator in init) {
-				for (const pair of init as Iterable<readonly [string, string]>) {
-					const entry = [...pair];
-					if (entry.length !== 2) {
-						throw new TypeError(
-							"Failed to construct 'URLSearchParams': Each query pair must be an iterable [name, value] tuple",
-						);
-					}
-					this.#list.push([String(entry[0]), String(entry[1])]);
-				}
-			} else {
-				for (const key of Object.keys(init)) {
-					this.#list.push([key, String((init as Record<string, string>)[key])]);
-				}
-			}
+			this.#list = pairsOf(
+				init,
+				"Failed to construct 'URLSearchParams': Each query pair must be an iterable [name, value] tuple",
+			);
 		} else if (init !== undefined && init !== null) {
 			this.#parse(String(init));
 		}

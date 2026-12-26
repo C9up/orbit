@@ -167,8 +167,7 @@ type Stop = { c: Rgba; at: number };
 
 function interpolate(stops: Stop[], space: Space): Stop[] {
 	const out: Stop[] = [];
-	for (let i = 0; i < stops.length; i++) {
-		const a = stops[i] as Stop;
+	for (const [i, a] of stops.entries()) {
 		out.push(a);
 		const b = stops[i + 1];
 		if (!b || b.at <= a.at || same(a.c, b.c)) continue;
@@ -212,16 +211,18 @@ function tint(stops: Stop[]): Stop[] {
 
 /** The part of the gradient line between 0 and 1, which is all the box shows. */
 function clip(stops: Stop[], space: Space): Stop[] {
+	const first = stops[0];
+	const last = stops[stops.length - 1];
+	if (first === undefined || last === undefined) return stops;
+	if (first.at >= 0 && last.at <= 1) return stops;
 	const at = (x: number): Rgba => {
 		const after = stops.findIndex((s) => s.at >= x);
-		if (after <= 0) return (stops[after < 0 ? stops.length - 1 : 0] as Stop).c;
-		const a = stops[after - 1] as Stop;
-		const b = stops[after] as Stop;
+		const a = stops[after - 1];
+		const b = stops[after];
+		if (b === undefined) return last.c;
+		if (a === undefined) return first.c;
 		return mix(a.c, b.c, (x - a.at) / (b.at - a.at), space);
 	};
-	const first = stops[0] as Stop;
-	const last = stops[stops.length - 1] as Stop;
-	if (first.at >= 0 && last.at <= 1) return stops;
 	const inside = stops.filter((s) => s.at > 0 && s.at < 1);
 	return [{ c: at(0), at: 0 }, ...inside, { c: at(1), at: 1 }];
 }
@@ -247,12 +248,9 @@ function mix(a: Rgba, b: Rgba, t: number, space: Space): Rgba {
 		const c = (pa[1] * a[3] + (pb[1] * b[3] - pa[1] * a[3]) * t) / alpha;
 		return fromSpace([l, c, pa[2] + dh * t], alpha, space);
 	}
-	const v = [0, 1, 2].map(
-		(i) =>
-			((pa[i] ?? 0) * a[3] + ((pb[i] ?? 0) * b[3] - (pa[i] ?? 0) * a[3]) * t) /
-			alpha,
-	) as [number, number, number];
-	return fromSpace(v, alpha, space);
+	const v = (i: 0 | 1 | 2) =>
+		(pa[i] * a[3] + (pb[i] * b[3] - pa[i] * a[3]) * t) / alpha;
+	return fromSpace([v(0), v(1), v(2)], alpha, space);
 }
 
 function toSpace(c: Rgba, space: Space): [number, number, number] {

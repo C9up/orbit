@@ -103,19 +103,18 @@ export function installWebApis(): string[] {
 	}
 	if (installTextDecoder()) installed.push("TextDecoder");
 	if (installStandardUrl()) installed.push("URL");
-	const crypto = Reflect.get(globalThis, "crypto") as
-		| { getRandomValues?: unknown; randomUUID?: unknown }
-		| undefined;
-	if (crypto === undefined) {
+	const crypto: unknown = Reflect.get(globalThis, "crypto");
+	if (typeof crypto !== "object" || crypto === null) {
 		Reflect.set(globalThis, "crypto", { ...standardCrypto });
 		installed.push("crypto");
 	} else {
-		if (typeof crypto.getRandomValues !== "function") {
-			crypto.getRandomValues = standardCrypto.getRandomValues;
+		const { getRandomValues, randomUUID } = standardCrypto;
+		if (typeof Reflect.get(crypto, "getRandomValues") !== "function") {
+			Object.assign(crypto, { getRandomValues });
 			installed.push("crypto.getRandomValues");
 		}
-		if (typeof crypto.randomUUID !== "function") {
-			crypto.randomUUID = standardCrypto.randomUUID;
+		if (typeof Reflect.get(crypto, "randomUUID") !== "function") {
+			Object.assign(crypto, { randomUUID });
 			installed.push("crypto.randomUUID");
 		}
 	}
@@ -138,6 +137,10 @@ function failsAsTheWebDoes(
 		codec(invalid);
 		return false;
 	} catch (error) {
-		return (error as { name?: unknown }).name === "InvalidCharacterError";
+		return (
+			typeof error === "object" &&
+			error !== null &&
+			Reflect.get(error, "name") === "InvalidCharacterError"
+		);
 	}
 }

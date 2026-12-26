@@ -20,20 +20,23 @@ const INTEGER_ARRAYS = [
 	"BigInt64Array",
 	"BigUint64Array",
 ]
-	.map((name) => Reflect.get(globalThis, name) as unknown)
+	.map((name): unknown => Reflect.get(globalThis, name))
 	.filter(
 		(Type): Type is abstract new (...args: never[]) => unknown =>
 			typeof Type === "function",
 	);
 
 export function getRandomValues<T extends ArrayBufferView | null>(array: T): T {
-	if (!INTEGER_ARRAYS.some((Type) => array instanceof Type)) {
+	if (
+		!ArrayBuffer.isView(array) ||
+		!INTEGER_ARRAYS.some((Type) => array instanceof Type)
+	) {
 		throw domException(
 			"Failed to execute 'getRandomValues' on 'Crypto': The provided ArrayBufferView is of type that is not an integer array type.",
 			"TypeMismatchError",
 		);
 	}
-	const view = array as ArrayBufferView;
+	const view: ArrayBufferView = array;
 	if (view.byteLength > 65536) {
 		throw domException(
 			`Failed to execute 'getRandomValues' on 'Crypto': The ArrayBufferView's byte length (${view.byteLength}) exceeds the number of bytes of entropy available via this API (65536).`,

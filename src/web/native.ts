@@ -96,11 +96,19 @@ export function useNativeWeb(native: NativeWeb | undefined): void {
 	if (native !== undefined) listen(native);
 }
 
+/** What `OrbitWeb` emits: each event names the request or socket it is for. */
+function isWebEvent(payload: unknown): payload is DataEvent & ResponseEvent {
+	return (
+		typeof payload === "object" &&
+		payload !== null &&
+		typeof Reflect.get(payload, "id") === "number"
+	);
+}
+
 function listen(native: NativeWeb): void {
 	for (const event of EVENTS) {
 		native.addListener(event, (payload) => {
-			const data = payload as DataEvent & ResponseEvent;
-			handlers.get(data.id)?.(event, data);
+			if (isWebEvent(payload)) handlers.get(payload.id)?.(event, payload);
 		});
 	}
 }

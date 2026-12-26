@@ -5,7 +5,7 @@
  * the bytes never cross into JavaScript (orbit-camera's `appendPicture`).
  */
 
-import { isBlob, type StandardBlob, StandardFile } from "./blob.js";
+import { isBlob, StandardFile } from "./blob.js";
 
 /** A file of the phone by its `file://` or `content://` URI. */
 export interface FilePart {
@@ -28,7 +28,7 @@ export function isFilePart(value: unknown): value is FilePart {
 function entryValue(raw: unknown, filename?: string): FormValue {
 	if (isFilePart(raw)) return raw;
 	if (isBlob(raw)) {
-		const blob = raw as StandardBlob;
+		const blob = raw;
 		if (filename === undefined && blob instanceof StandardFile) return blob;
 		const named =
 			filename ?? (blob instanceof StandardFile ? blob.name : "blob");

@@ -42,13 +42,8 @@ export class StandardDOMException extends Error {
 }
 
 /** The platform's `DOMException` when it has one, ours otherwise. */
-export const DOMExceptionClass: typeof StandardDOMException =
-	typeof Reflect.get(globalThis, "DOMException") === "function"
-		? (Reflect.get(
-				globalThis,
-				"DOMException",
-			) as unknown as typeof StandardDOMException)
-		: StandardDOMException;
+export const DOMExceptionClass: new (message?: string, name?: string) => Error =
+	typeof DOMException === "function" ? DOMException : StandardDOMException;
 
 export function domException(message: string, name: string): Error {
 	return new DOMExceptionClass(message, name);

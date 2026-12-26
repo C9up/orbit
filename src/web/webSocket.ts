@@ -164,7 +164,7 @@ export class StandardWebSocket extends StandardEventTarget {
 			return;
 		}
 		let bytes: Uint8Array;
-		if (isBlob(data)) bytes = StandardBlob.bytesOf(data as StandardBlob);
+		if (isBlob(data)) bytes = StandardBlob.bytesOf(data);
 		else if (data instanceof ArrayBuffer) bytes = new Uint8Array(data);
 		else if (ArrayBuffer.isView(data))
 			bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
@@ -183,13 +183,7 @@ export class StandardWebSocket extends StandardEventTarget {
 			);
 		}
 		const text = reason === undefined ? "" : String(reason);
-		if (
-			new (
-				Reflect.get(globalThis, "TextEncoder") as new () => {
-					encode(t: string): Uint8Array;
-				}
-			)().encode(text).length > 123
-		) {
+		if (new TextEncoder().encode(text).length > 123) {
 			throw domException(
 				"Failed to execute 'close' on 'WebSocket': The message must not be greater than 123 bytes.",
 				"SyntaxError",

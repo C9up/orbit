@@ -85,7 +85,11 @@ function followSystemScheme(): void {
  * the activity, so there is nothing to stop: the next activity shows it again.
  */
 function installStopSurface(): void {
-	const global = globalThis as { RN$stopSurface?: (surfaceId: number) => void };
+	// `Date` is there so that the compiler accepts `globalThis`.
+	const global: {
+		Date: DateConstructor;
+		RN$stopSurface?: (surfaceId: number) => void;
+	} = globalThis;
 	global.RN$stopSurface ??= () => {};
 }
 

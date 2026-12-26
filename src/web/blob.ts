@@ -5,12 +5,7 @@
 
 type Part = string | ArrayBuffer | ArrayBufferView | StandardBlob;
 
-const encoder = (): { encode(text: string): Uint8Array } =>
-	new (
-		Reflect.get(globalThis, "TextEncoder") as new () => {
-			encode(text: string): Uint8Array;
-		}
-	)();
+const encoder = () => new TextEncoder();
 
 function bytesOf(part: Part): Uint8Array {
 	if (typeof part === "string") return encoder().encode(part);
@@ -77,10 +72,7 @@ export class StandardBlob {
 	}
 
 	async text(): Promise<string> {
-		const Decoder = Reflect.get(globalThis, "TextDecoder") as new () => {
-			decode(input: Uint8Array): string;
-		};
-		return new Decoder().decode(this.#bytes);
+		return new TextDecoder().decode(this.#bytes);
 	}
 
 	get [Symbol.toStringTag](): string {

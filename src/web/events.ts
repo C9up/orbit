@@ -257,7 +257,7 @@ export class StandardEventTarget {
 		// The `on<type>` attribute runs in the order it was set, among the
 		// listeners; set as an own property here, it runs first.
 		if (typeof handler === "function")
-			invoke(this, handler as (event: StandardEvent) => unknown, event);
+			invoke(this, (e) => Reflect.apply(handler, this, [e]), event);
 		for (const entry of list) {
 			if (StandardEvent.stoppedNow(event)) break;
 			if (entry.removed) continue;

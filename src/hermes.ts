@@ -13,13 +13,16 @@
 
 import { installWebApis } from "./web/install.js";
 
+/** `Date` is there so that the compiler accepts `globalThis` as one. */
 interface HostPrimitives {
+	Date: DateConstructor;
 	/** Level 0 debug to 3 error, the formatted text, then the values logged. */
 	__jshostLog?: (level: number, text: string, ...values: unknown[]) => void;
 	__jshostNow?: () => number;
+	HermesInternal?: RejectionTracker;
 }
 
-const host = globalThis as unknown as HostPrimitives;
+const host: HostPrimitives = globalThis;
 
 function describe(value: unknown, depth: number, seen: Set<unknown>): string {
 	if (typeof value === "string")
@@ -94,7 +97,7 @@ export function format(args: unknown[]): string {
 /** Android's log priorities, as the host takes them: 0 debug, 1 info, 2 warn, 3 error. */
 function makeConsole(
 	log: (level: number, text: string, ...values: unknown[]) => void,
-): Console {
+) {
 	const counts = new Map<string, number>();
 	const timers = new Map<string, number>();
 	let indent = "";
@@ -157,7 +160,7 @@ function makeConsole(
 			indent = indent.slice(2);
 		},
 	};
-	return out as unknown as Console;
+	return out;
 }
 
 if (typeof host.__jshostLog === "function") {
@@ -210,10 +213,7 @@ interface RejectionTracker {
 
 // A promise rejected with no handler is reported, as a browser's console
 // does, instead of passing in silence.
-const hermes = Reflect.get(globalThis, "HermesInternal") as
-	| RejectionTracker
-	| undefined;
-hermes?.enablePromiseRejectionTracker?.({
+host.HermesInternal?.enablePromiseRejectionTracker?.({
 	allRejections: true,
 	onUnhandled: (_id, error) => console.error("Uncaught (in promise)", error),
 	onHandled: () => {},

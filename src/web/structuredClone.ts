@@ -19,6 +19,26 @@ const ERRORS: { [name: string]: ErrorConstructor } = {
 	URIError,
 };
 
+/** The built-ins cloned by their tag, which holds for a value of another realm too. */
+interface Tagged {
+	"[object ArrayBuffer]": ArrayBuffer;
+	"[object Array]": unknown[];
+	"[object DataView]": DataView;
+	"[object Date]": Date;
+	"[object Error]": Error;
+	"[object Map]": Map<unknown, unknown>;
+	"[object RegExp]": RegExp;
+	"[object Set]": Set<unknown>;
+}
+
+function is<K extends keyof Tagged>(
+	value: unknown,
+	name: K,
+	tag: string = Object.prototype.toString.call(value),
+): value is Tagged[K] {
+	return tag === name;
+}
+
 function uncloneable(value: unknown): Error {
 	return domException(
 		`Failed to execute 'structuredClone': ${String(typeof value === "symbol" ? value.toString() : value)} could not be cloned.`,
@@ -47,6 +67,12 @@ export function structuredClone<T>(
 		throw new TypeError("structuredClone requires 1 argument");
 	const seen = new Map<unknown, unknown>();
 
+	const cloneBuffer = (buffer: ArrayBufferLike): ArrayBuffer => {
+		const copy = clone(buffer);
+		if (!is(copy, "[object ArrayBuffer]")) throw uncloneable(buffer);
+		return copy;
+	};
+
 	const clone = (input: unknown): unknown => {
 		if (typeof input === "symbol" || typeof input === "function")
 			throw uncloneable(input);
@@ -63,72 +89,65 @@ export function structuredClone<T>(
 				out = Object(input.valueOf());
 				seen.set(input, out);
 				return out;
-			case "[object Date]":
-				out = new Date((input as Date).getTime());
-				seen.set(input, out);
-				return out;
-			case "[object RegExp]": {
-				const re = input as RegExp;
-				out = new RegExp(re.source, re.flags);
-				seen.set(input, out);
-				return out;
+		}
+		if (is(input, "[object Date]", tag)) {
+			out = new Date(input.getTime());
+			seen.set(input, out);
+			return out;
+		}
+		if (is(input, "[object RegExp]", tag)) {
+			out = new RegExp(input.source, input.flags);
+			seen.set(input, out);
+			return out;
+		}
+		if (is(input, "[object ArrayBuffer]", tag)) {
+			out = input.slice(0);
+			seen.set(input, out);
+			return out;
+		}
+		if (is(input, "[object DataView]", tag)) {
+			const buffer = cloneBuffer(input.buffer);
+			out = new DataView(buffer, input.byteOffset, input.byteLength);
+			seen.set(input, out);
+			return out;
+		}
+		if (is(input, "[object Map]", tag)) {
+			const map = new Map();
+			seen.set(input, map);
+			for (const [k, v] of input) map.set(clone(k), clone(v));
+			return map;
+		}
+		if (is(input, "[object Set]", tag)) {
+			const set = new Set();
+			seen.set(input, set);
+			for (const v of input) set.add(clone(v));
+			return set;
+		}
+		if (is(input, "[object Error]", tag)) {
+			// Own names only: `constructor` or `__proto__` is no error type.
+			const Type =
+				(Object.hasOwn(ERRORS, input.name) ? ERRORS[input.name] : undefined) ??
+				Error;
+			const copy = new Type(input.message);
+			seen.set(input, copy);
+			if (input.stack !== undefined) copy.stack = input.stack;
+			if ("cause" in input) Object.assign(copy, { cause: clone(input.cause) });
+			return copy;
+		}
+		if (is(input, "[object Array]", tag)) {
+			const array: unknown[] = new Array(input.length);
+			seen.set(input, array);
+			for (const key of Object.keys(input)) {
+				define(array, key, clone(Reflect.get(input, key)));
 			}
-			case "[object ArrayBuffer]":
-				out = (input as ArrayBuffer).slice(0);
-				seen.set(input, out);
-				return out;
-			case "[object DataView]": {
-				const view = input as DataView;
-				const buffer = clone(view.buffer) as ArrayBuffer;
-				out = new DataView(buffer, view.byteOffset, view.byteLength);
-				seen.set(input, out);
-				return out;
-			}
-			case "[object Map]": {
-				const map = new Map();
-				seen.set(input, map);
-				for (const [k, v] of input as Map<unknown, unknown>)
-					map.set(clone(k), clone(v));
-				return map;
-			}
-			case "[object Set]": {
-				const set = new Set();
-				seen.set(input, set);
-				for (const v of input as Set<unknown>) set.add(clone(v));
-				return set;
-			}
-			case "[object Error]": {
-				const error = input as Error;
-				// Own names only: `constructor` or `__proto__` is no error type.
-				const Type = Object.hasOwn(ERRORS, error.name)
-					? (ERRORS[error.name] as ErrorConstructor)
-					: Error;
-				const copy = new Type(error.message);
-				seen.set(input, copy);
-				if (error.stack !== undefined) copy.stack = error.stack;
-				if ("cause" in error)
-					Object.assign(copy, { cause: clone(error.cause) });
-				return copy;
-			}
-			case "[object Array]": {
-				const source = input as unknown[];
-				const array: unknown[] = new Array(source.length);
-				seen.set(input, array);
-				for (const key of Object.keys(source)) {
-					define(array, key, clone(Reflect.get(source, key)));
-				}
-				return array;
-			}
+			return array;
 		}
 		if (ArrayBuffer.isView(input)) {
-			const view = input as unknown as {
-				buffer: ArrayBuffer;
-				byteOffset: number;
-				length: number;
-				constructor: new (b: ArrayBuffer, o: number, l: number) => unknown;
-			};
-			const buffer = clone(view.buffer) as ArrayBuffer;
-			out = new view.constructor(buffer, view.byteOffset, view.length);
+			const buffer = cloneBuffer(input.buffer);
+			const Type: unknown = input.constructor;
+			if (typeof Type !== "function") throw uncloneable(input);
+			const length: unknown = Reflect.get(input, "length");
+			out = Reflect.construct(Type, [buffer, input.byteOffset, length]);
 			seen.set(input, out);
 			return out;
 		}

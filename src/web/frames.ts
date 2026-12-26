@@ -5,12 +5,14 @@
  * clock. A callback asked during a frame runs at the next one.
  */
 
+/** `Date` is there so that the compiler accepts `globalThis` as one. */
 interface FrameHost {
-	__jshostRequestFrame(): void;
+	Date: DateConstructor;
+	__jshostRequestFrame?: () => void;
 	__jshostFrame?: (time: number) => void;
 }
 
-const host = globalThis as unknown as FrameHost;
+const host: FrameHost = globalThis;
 let next = 1;
 let pending = new Map<number, (time: number) => void>();
 let requested = false;
@@ -36,6 +38,8 @@ export function requestAnimationFrame(
 			"Failed to execute 'requestAnimationFrame' on 'Window': The callback provided as parameter 1 is not a function.",
 		);
 	}
+	if (host.__jshostRequestFrame === undefined)
+		throw new TypeError("requestAnimationFrame needs orbit's host");
 	const id = next++;
 	pending.set(id, callback);
 	if (!requested) {

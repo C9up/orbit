@@ -6,10 +6,7 @@
  * it did on React Native.
  */
 
-type Init =
-	| StandardHeaders
-	| Iterable<readonly [string, string]>
-	| Record<string, string>;
+import { pairsOf } from "./pairs.js";
 
 const TOKEN = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 
@@ -38,24 +35,17 @@ function value(key: string, raw: string): string {
 export class StandardHeaders {
 	#map = new Map<string, string[]>();
 
-	constructor(init?: Init) {
+	/** `init`: headers, pairs or a record; anything else throws a `TypeError`. */
+	constructor(init?: unknown) {
 		if (init === undefined || init === null) return;
 		if (init instanceof StandardHeaders) {
 			for (const [k, list] of init.#map) this.#map.set(k, [...list]);
-		} else if (typeof init === "object" && Symbol.iterator in init) {
-			for (const pair of init as Iterable<readonly [string, string]>) {
-				const entry = [...pair];
-				if (entry.length !== 2) {
-					throw new TypeError(
-						"Failed to construct 'Headers': Each header pair must be an iterable [name, value] tuple",
-					);
-				}
-				this.append(String(entry[0]), String(entry[1]));
-			}
 		} else if (typeof init === "object") {
-			for (const key of Object.keys(init)) {
-				this.append(key, String((init as Record<string, string>)[key]));
-			}
+			const pairs = pairsOf(
+				init,
+				"Failed to construct 'Headers': Each header pair must be an iterable [name, value] tuple",
+			);
+			for (const [k, v] of pairs) this.append(k, v);
 		} else {
 			throw new TypeError(
 				"Failed to construct 'Headers': The provided value is not of type 'HeadersInit'",
@@ -130,5 +120,5 @@ export class StandardHeaders {
 /** Any headers the caller gave (ours, the platform's, pairs or a record) as a list of pairs. */
 export function headerPairs(init: unknown): Array<[string, string]> {
 	if (init === undefined || init === null) return [];
-	return [...new StandardHeaders(init as Init)];
+	return [...new StandardHeaders(init)];
 }

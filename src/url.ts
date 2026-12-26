@@ -156,7 +156,7 @@ function resolve(reference: string, base: Parts): Parts | null {
 const SearchParamsBase: typeof URLSearchParams =
 	typeof Reflect.get(globalThis, "URLSearchParams") === "function"
 		? URLSearchParams
-		: (StandardURLSearchParams as unknown as typeof URLSearchParams);
+		: StandardURLSearchParams;
 
 /** A query whose changes reach the URL it belongs to, as WHATWG's does. */
 class LinkedSearchParams extends SearchParamsBase {

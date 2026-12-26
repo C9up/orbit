@@ -399,37 +399,38 @@ const PSEUDO: { [name: string]: StyleCondition } = {
 const ATTRIBUTE =
 	/^\[\s*([\w-]+)\s*(?:([*^$~|]?)=\s*(?:"([^"]*)"|'([^']*)'|([^\]\s"']+))\s*)?\]/;
 
+const isOperator = (op: string): op is "*" | "^" | "$" | "~" | "|" =>
+	op.length === 1 && "*^$~|".includes(op);
+
 /** `svg`, `[data-slot="x"]`, `.a:checked`: one compound, or null past what orbit reads. */
 function compound(text: string): Compound | null {
 	let rest = text;
 	let tag: string | null = null;
 	const head = /^(\*|[a-zA-Z][\w-]*)/.exec(rest);
 	if (head) {
-		tag = head[1] === "*" ? null : (head[1] as string).toLowerCase();
+		tag = head[0] === "*" ? null : head[0].toLowerCase();
 		rest = rest.slice(head[0].length);
 	}
 	const when: StyleCondition[] = [];
 	while (rest !== "") {
 		const attr = ATTRIBUTE.exec(rest);
 		if (attr) {
-			const [all, name, op, dq, sq, bare] = attr as unknown as string[];
+			const [all, name, op, dq, sq, bare] = attr;
+			if (name === undefined) return null;
 			const value = dq ?? sq ?? bare;
-			if (value === undefined)
-				when.push({ attribute: name as string, equals: null });
+			if (value === undefined) when.push({ attribute: name, equals: null });
 			else if (op === "" || op === undefined)
-				when.push({ attribute: name as string, equals: value });
-			else
-				when.push({
-					attribute: name as string,
-					operator: op as "*" | "^" | "$" | "~" | "|",
-					value,
-				});
-			rest = rest.slice((all as string).length);
+				when.push({ attribute: name, equals: value });
+			else if (isOperator(op))
+				when.push({ attribute: name, operator: op, value });
+			else return null;
+			rest = rest.slice(all.length);
 			continue;
 		}
 		const other = /^([.:])([\w-]+)/.exec(rest);
 		if (!other) return null;
-		const [all, kind, name] = other as unknown as [string, string, string];
+		const [all, kind, name] = other;
+		if (name === undefined) return null;
 		if (kind === ".") when.push({ class: name });
 		// A state orbit does not follow (`:focus-visible`) never holds, as in `hits`.
 		else when.push(PSEUDO[name] ?? { state: name });
@@ -861,14 +862,17 @@ function trackList(
 		const rep = /^repeat\((.*)\)$/.exec(part);
 		if (rep && template) {
 			const [count = "", ...rest] = split(rep[1] ?? "", ",");
-			const tracks = split(rest.join(","), " ").map((t) => track(t, fontSize));
-			if (!tracks.length || tracks.some((t) => t === undefined))
-				return undefined;
+			const tracks: Track[] = [];
+			for (const text of split(rest.join(","), " ")) {
+				const t = track(text, fontSize);
+				if (t === undefined) return undefined;
+				tracks.push(t);
+			}
+			if (!tracks.length) return undefined;
 			const n = Number(count);
 			if (count === "auto-fill" || count === "auto-fit")
-				out.push({ repeat: count, tracks: tracks as Track[] });
-			else if (Number.isInteger(n) && n > 0)
-				out.push({ repeat: n, tracks: tracks as Track[] });
+				out.push({ repeat: count, tracks });
+			else if (Number.isInteger(n) && n > 0) out.push({ repeat: n, tracks });
 			else return undefined;
 			continue;
 		}
