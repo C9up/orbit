@@ -347,9 +347,12 @@ object OrbitHost {
           (views[tag] as? Framed)?.setLook(background, borderColor, border, radius * density, opacity)
         }
         OP_TEXT -> {
-          val bytes = ByteArray(buf.int)
+          // The insets of its box, then its runs: none for an empty text.
+          val bytes = ByteArray(buf.int - 16)
+          val insets = FloatArray(4) { buf.float * density }
           buf.get(bytes)
-          (views[tag] as? OrbitTextView)?.setText(OrbitText.take(bytes, metrics))
+          val text = if (bytes.isEmpty()) null else OrbitText.take(bytes, metrics)
+          (views[tag] as? OrbitTextView)?.setText(text, insets)
         }
         OP_INPUT -> {
           val bytes = ByteArray(buf.int)

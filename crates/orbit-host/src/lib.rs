@@ -811,6 +811,23 @@ fn encode_input_sample(props: &Map<String, Value>) -> Vec<u8> {
     out
 }
 
+/// A text's mount payload: how far its box holds it from its left, top, right
+/// and bottom edges (border and padding, dp), then its runs; none when empty.
+fn encode_text_box(runs: &[u8], layout: &taffy::Layout) -> Vec<u8> {
+    let (b, p) = (layout.border, layout.padding);
+    let mut out = Vec::with_capacity(16 + runs.len());
+    for inset in [
+        b.left + p.left,
+        b.top + p.top,
+        b.right + p.right,
+        b.bottom + p.bottom,
+    ] {
+        put_f32(&mut out, inset);
+    }
+    out.extend_from_slice(runs);
+    out
+}
+
 /// A text field's mount payload: its props as JSON, plus the padding taffy
 /// placed around its text (the platform field insets its text by it).
 fn encode_input(props: &Map<String, Value>, layout: &taffy::Layout) -> Vec<u8> {
@@ -902,6 +919,10 @@ impl Host {
             path: HashSet::from([tag]),
         };
         self.collect_runs(&node.children, &base, &mut runs, 0, &mut walk)?;
+        // No text, no line: 0 dp tall, as in CSS.
+        if runs.iter().all(|(_, text)| text.is_empty()) {
+            return Ok(Vec::new());
+        }
         let mut out = Vec::new();
         out.push(base.align.unwrap_or(0));
         put_f32(&mut out, base.line_height.unwrap_or(0.0));
@@ -1297,7 +1318,7 @@ impl Host {
                             let Some(tag) = tag else {
                                 return Size::ZERO;
                             };
-                            let Some(encoded) = spans.get(&tag) else {
+                            let Some(encoded) = spans.get(&tag).filter(|s| !s.is_empty()) else {
                                 return Size::ZERO;
                             };
                             let max_width = known.width.unwrap_or(match available.width {
@@ -1490,7 +1511,8 @@ impl Host {
                     mounted.text = encoded;
                 }
             } else if node.kind == Kind::Text {
-                let encoded = self.spans.get(&tag).cloned().unwrap_or_default();
+                let encoded =
+                    encode_text_box(self.spans.get(&tag).map_or(&[], Vec::as_slice), layout);
                 if encoded != mounted.text {
                     attrs.push(OP_TEXT);
                     put_i32(&mut attrs, tag);
@@ -2222,6 +2244,51 @@ mod tests {
         assert!(host.spans[&3].ends_with(b"un\ndeux"));
         commit(&mut host, r#"[["u",3,{"maxHeight":8}]]"#);
         assert_eq!(height(&host), 8.0);
+    }
+
+    #[test]
+    fn a_text_is_sent_with_the_insets_of_its_box() {
+        let mut host = Host::default();
+        host.set_viewport(300.0, 600.0);
+        let insets = |buf: &[u8]| -> Vec<f32> {
+            let at = buf
+                .windows(5)
+                .position(|w| w[0] == OP_TEXT && w[1..5] == 3i32.to_le_bytes())
+                .expect("text op")
+                + 9;
+            buf[at..at + 16]
+                .chunks(4)
+                .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+                .collect()
+        };
+        let (first, _) = commit(
+            &mut host,
+            r#"[["c",1,"RCTView",{}],
+                ["c",3,"RCTText",{"paddingHorizontal":20,"paddingTop":4,"borderLeftWidth":2}],
+                ["c",5,"RCTRawText",{"text":"hello"}],["k",3,[5]],["k",1,[3]],["r",1]]"#,
+        );
+        assert_eq!(insets(&first), vec![22.0, 4.0, 20.0, 0.0]);
+        // The same text, moved inside its box.
+        let (second, _) = commit(&mut host, r#"[["u",3,{"paddingTop":8}]]"#);
+        assert_eq!(insets(&second), vec![22.0, 8.0, 20.0, 0.0]);
+    }
+
+    #[test]
+    fn a_text_with_nothing_in_it_takes_no_line() {
+        let mut host = Host::default();
+        host.set_viewport(300.0, 600.0);
+        let height = |host: &Host| host.frames(&[3])[0].expect("frame")[3];
+        commit(
+            &mut host,
+            r#"[["c",1,"RCTView",{}],["c",3,"RCTText",{}],["c",5,"RCTRawText",{"text":""}],
+                ["k",3,[5]],["k",1,[3]],["r",1]]"#,
+        );
+        assert_eq!(height(&host), 0.0);
+        commit(&mut host, r#"[["u",5,{"text":"Required"}]]"#);
+        assert_eq!(height(&host), 16.0);
+        // Its padding stays, as in CSS.
+        commit(&mut host, r#"[["u",3,{"padding":3}],["u",5,{"text":""}]]"#);
+        assert_eq!(height(&host), 6.0);
     }
 
     #[test]

@@ -628,6 +628,9 @@ class OrbitTextView(context: Context) : View(context), Framed {
   val frame = FloatArray(4)
   private var text: OrbitText? = null
 
+  /** Border and padding, px: left, top, right, bottom. The text is laid out inside them. */
+  private var insets = FloatArray(4)
+
   /**
    * Built when first drawn, and only for a text `drawLine` cannot draw. A
    * commit sets a new text before its frame: laid out then, it was laid out
@@ -635,8 +638,9 @@ class OrbitTextView(context: Context) : View(context), Framed {
    */
   private var laid: StaticLayout? = null
 
-  fun setText(value: OrbitText) {
+  fun setText(value: OrbitText?, insets: FloatArray) {
     text = value
+    this.insets = insets
     laid = null
     invalidate()
     OrbitInk.changed(this)
@@ -650,21 +654,25 @@ class OrbitTextView(context: Context) : View(context), Framed {
     invalidate()
   }
 
+  private fun textWidth() = ceil(max(frame[2] - insets[0] - insets[2], 0f)).toInt()
+
   /**
    * How far the glyphs may reach past the box, in px (OrbitInk): half an em
-   * for accents, descenders and italics, plus lines wider or taller than it.
+   * for accents, descenders and italics, plus lines wider or taller than the
+   * room inside its insets.
    */
   internal fun inkOverflow(): Float {
     val text = text ?: return 0f
-    val width = ceil(frame[2]).toInt()
+    val width = textWidth()
+    val height = frame[3] - insets[1] - insets[3]
     val margin = text.largest / 2f
     if (text.oneLineAt(width)) {
       val m = text.metrics
-      return margin + max(m.descent - m.ascent - frame[3], 0f)
+      return margin + max(m.descent - m.ascent - height, 0f)
     }
     // Laid out now rather than when first drawn: the same layout, once.
     val laid = laid ?: text.layout(width).also { laid = it }
-    var over = max(laid.height - frame[3], 0f)
+    var over = max(laid.height - height, 0f)
     for (i in 0 until laid.lineCount) {
       over = max(over, max(-laid.getLineLeft(i), laid.getLineRight(i) - width))
     }
@@ -680,7 +688,8 @@ class OrbitTextView(context: Context) : View(context), Framed {
 
   override fun onDraw(canvas: Canvas) {
     val text = text ?: return
-    val width = ceil(frame[2]).toInt()
+    val width = textWidth()
+    canvas.translate(insets[0], insets[1])
     if (text.oneLineAt(width)) {
       text.drawLine(canvas, width)
       return
