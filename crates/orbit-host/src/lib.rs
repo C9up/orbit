@@ -113,6 +113,9 @@ struct TextStyle {
     italic: Option<bool>,
     line_height: Option<f32>,
     align: Option<u8>,
+    /// The family: one of the app's `@font-face`, or a system one
+    /// (`sans-serif`, `serif`, `monospace`).
+    family: Option<String>,
 }
 
 impl TextStyle {
@@ -124,6 +127,7 @@ impl TextStyle {
             italic: self.italic.or(base.italic),
             line_height: self.line_height.or(base.line_height),
             align: self.align.or(base.align),
+            family: self.family.clone().or_else(|| base.family.clone()),
         }
     }
 }
@@ -754,7 +758,19 @@ fn text_style_of(props: &Map<String, Value>) -> TextStyle {
                 "right" => 2,
                 _ => 0,
             }),
+        family: props
+            .get("fontFamily")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
     }
+}
+
+/// A run's family, after its flags: its length in bytes, then UTF-8; empty
+/// for the platform's default.
+fn put_family(out: &mut Vec<u8>, style: &TextStyle) {
+    let family = style.family.as_deref().unwrap_or("");
+    put_i32(out, family.len() as i32);
+    out.extend_from_slice(family.as_bytes());
 }
 
 // ---------------------------------------------------------------- encoding
@@ -806,6 +822,7 @@ fn encode_input_sample(props: &Map<String, Value>) -> Vec<u8> {
     put_f32(&mut out, style.size.unwrap_or(14.0));
     let flags = run_flags(&style);
     put_i32(&mut out, flags);
+    put_family(&mut out, &style);
     put_i32(&mut out, sample.len() as i32);
     out.extend_from_slice(sample.as_bytes());
     out
@@ -849,6 +866,7 @@ fn encode_input(props: &Map<String, Value>, layout: &taffy::Layout) -> Vec<u8> {
         "color",
         "fontWeight",
         "fontStyle",
+        "fontFamily",
         "textAlign",
     ] {
         if let Some(v) = props.get(key) {
@@ -933,6 +951,7 @@ impl Host {
             put_f32(&mut out, style.size.unwrap_or(14.0));
             let flags = run_flags(&style);
             put_i32(&mut out, flags);
+            put_family(&mut out, &style);
             put_i32(&mut out, text.len() as i32);
             out.extend_from_slice(text.as_bytes());
         }
@@ -1906,6 +1925,32 @@ mod tests {
         out
     }
 
+    /// The payloads of a mount buffer's text ops, in order.
+    fn text_payloads(buf: &[u8]) -> Vec<Vec<u8>> {
+        let i32_at =
+            |i: usize| i32::from_le_bytes([buf[i], buf[i + 1], buf[i + 2], buf[i + 3]]) as usize;
+        let mut out = Vec::new();
+        let mut i = 0;
+        for code in codes(buf) {
+            i += 5;
+            let len = match code {
+                OP_CREATE => 1,
+                OP_DELETE | OP_ROOT => 0,
+                OP_CHILDREN => 4 + 4 * i32_at(i),
+                OP_FRAME => 16,
+                OP_VIEW_STYLE => 32,
+                OP_EFFECTS => 25,
+                OP_GRADIENT => 4 + 2 + 4 + 8 * i32_at(i + 6),
+                _ => 4 + i32_at(i),
+            };
+            if code == OP_TEXT {
+                out.push(buf[i + 4..i + len].to_vec());
+            }
+            i += len;
+        }
+        out
+    }
+
     fn commit(host: &mut Host, ops: &str) -> (Vec<u8>, CommitInfo) {
         let mut out = Vec::new();
         let info = host.commit(ops.as_bytes(), &mut out).expect("commit");
@@ -2767,7 +2812,10 @@ mod tests {
                 ["c",5,"RCTRawText",{"text":"hello world"}],["c",7,"RCTText",{"fontSize":12,"width":40,"paddingHorizontal":3}],
                 ["c",9,"RCTRawText",{"text":"a long sentence that wraps"}],["k",3,[5]],["k",7,[9]],["k",1,[3,7]],["r",1]]"#,
                 &[3, 7],
-                vec![Some([0.0, 0.0, 268.0, 32.0]), Some([0.0, 32.0, 40.0, 16.0])],
+                // Without a measurer the host takes 7 px per byte of the
+                // encoded runs: 268 before each run carried its family (4
+                // bytes more, 28 px).
+                vec![Some([0.0, 0.0, 296.0, 32.0]), Some([0.0, 32.0, 40.0, 16.0])],
             ),
             // scroll view: content child grows past the frame
             (
@@ -2784,6 +2832,48 @@ mod tests {
         for (i, (ops, tags, expected)) in scenes.iter().enumerate() {
             assert_eq!(&layout_of(ops, tags), expected, "scene {i}");
         }
+    }
+
+    /// A text's family, inherited and overridden, goes with each run after
+    /// its flags; the default is an empty name. An input takes it in its JSON.
+    #[test]
+    fn carries_the_font_family_in_each_run() {
+        let mut host = Host::default();
+        host.set_viewport(300.0, 600.0);
+        let (batch, _) = commit(
+            &mut host,
+            r#"[["c",1,"RCTView",{}],["c",3,"RCTText",{"fontSize":12,"fontFamily":"Atkinson"}],
+            ["c",5,"RCTRawText",{"text":"a"}],["c",7,"RCTText",{"fontFamily":"monospace"}],
+            ["c",9,"RCTRawText",{"text":"b"}],["c",11,"RCTText",{}],["c",13,"RCTRawText",{"text":"c"}],
+            ["c",15,"OrbitTextInput",{"fontFamily":"Atkinson","text":""}],
+            ["k",7,[9]],["k",3,[5,7]],["k",11,[13]],["k",1,[3,11,15]],["r",1]]"#,
+        );
+        let families = |payload: &[u8]| {
+            // The box's insets, 4 f32, then:
+            // align u8, lineHeight f32, runs i32; a run: color, size, flags,
+            // family (len + bytes), text (len + bytes).
+            let int =
+                |at: usize| i32::from_le_bytes(payload[at..at + 4].try_into().unwrap()) as usize;
+            let mut at = 16 + 5;
+            let runs = int(at);
+            at += 4;
+            let mut out = Vec::new();
+            for _ in 0..runs {
+                at += 12;
+                let len = int(at);
+                out.push(String::from_utf8(payload[at + 4..at + 4 + len].to_vec()).unwrap());
+                at += 4 + len;
+                at += 4 + int(at);
+            }
+            out
+        };
+        let texts: Vec<Vec<String>> = text_payloads(&batch).iter().map(|p| families(p)).collect();
+        assert!(
+            texts.contains(&vec!["Atkinson".to_string(), "monospace".to_string()]),
+            "{texts:?}"
+        );
+        assert!(texts.contains(&vec![String::new()]), "{texts:?}");
+        assert!(String::from_utf8_lossy(&batch).contains(r#""fontFamily":"Atkinson""#));
     }
 
     /// A chain of `depth` nested views, `extra` ops appended before the root.

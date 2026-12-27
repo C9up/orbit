@@ -134,7 +134,14 @@ class OrbitInput(context: Context) : EditText(context), Framed {
     // shows it in clear.
     // After the type: a password type sets a monospace typeface, which HTML
     // does not.
-    setTypeface(Typeface.DEFAULT, (if (bold) Typeface.BOLD else 0) or (if (italic) Typeface.ITALIC else 0))
+    // The app's own family (OrbitFonts) at the field's weight, else the default.
+    val family = p.optString("fontFamily")
+    val own = if (family.isEmpty()) null else OrbitFonts.typeface(family, weight.toIntOrNull() ?: if (bold) 700 else 400, italic)
+    if (own != null) {
+      typeface = own
+    } else {
+      setTypeface(Typeface.DEFAULT, (if (bold) Typeface.BOLD else 0) or (if (italic) Typeface.ITALIC else 0))
+    }
     val rows = p.optInt("rows", 1).coerceIn(1, MAX_ROWS)
     if (multiline) {
       minLines = rows

@@ -69,6 +69,21 @@ export interface StyleTable {
 	properties: { [name: string]: { initial: string | null; inherits: boolean } };
 	rules: StyleRule[];
 	inert: string[];
+	/**
+	 * The app's `@font-face`s whose file `ream android:*` found in
+	 * `mobile.assets`: a `font-family` picks the first of its list declared here.
+	 */
+	fonts?: FontFace[];
+}
+
+/** An `@font-face` of the app's stylesheet. */
+export interface FontFace {
+	family: string;
+	/** Its weight range: `[400, 400]` for one weight. */
+	weight?: [number, number];
+	italic?: boolean;
+	/** Its file in the APK's assets. */
+	src?: string;
 }
 
 /** What the resolver reads of an element: all reactive reads. */
@@ -118,6 +133,8 @@ interface Indexed {
 
 let selfRules = new Map<string, Indexed[]>();
 let elementRules = new Map<string, Indexed[]>();
+/** The app's font families, by their name in lower case. */
+let families = new Map<string, string>();
 let relatedRules = new Map<string, Indexed[]>();
 let known = new Set<string>();
 let properties: StyleTable["properties"] = {};
@@ -169,7 +186,10 @@ export function isStyleTable(v: unknown): v is StyleTable {
 		isObject(v.properties) &&
 		Array.isArray(v.rules) &&
 		v.rules.every(isRule) &&
-		Array.isArray(v.inert)
+		Array.isArray(v.inert) &&
+		(v.fonts === undefined ||
+			(Array.isArray(v.fonts) &&
+				v.fonts.every((f) => isObject(f) && typeof f.family === "string")))
 	);
 }
 
@@ -185,6 +205,9 @@ export function useStyles(table: unknown): void {
 	computedCache.clear();
 	known = new Set(table.inert);
 	properties = table.properties;
+	families = new Map(
+		(table.fonts ?? []).map((f) => [f.family.toLowerCase(), f.family]),
+	);
 	hasRules = table.rules.some((rule) => (rule.when ?? []).some(usesHas));
 	positionRules = table.rules.some((rule) =>
 		[...(rule.when ?? []), ...targetWhen(rule)].some(usesPosition),
@@ -698,6 +721,42 @@ function arithmetic(expr: string): string | null {
 	const q = sum();
 	if (!q || pos !== tokens.length) return null;
 	return `${Math.round(q.n * 10000) / 10000}${q.unit}`;
+}
+
+/** The CSS keywords a font-family list ends with, as the phone names them. */
+const GENERIC_FAMILIES: { [name: string]: string } = {
+	"sans-serif": "sans-serif",
+	"ui-sans-serif": "sans-serif",
+	"system-ui": "sans-serif",
+	serif: "serif",
+	"ui-serif": "serif",
+	monospace: "monospace",
+	"ui-monospace": "monospace",
+};
+
+/**
+ * What a `font-family` list draws with, as a browser picks it: the first
+ * family the app declares (`@font-face`) or the first generic one; a list
+ * of fonts the phone does not have falls back to its default. Null for
+ * `inherit` and the like: the parent's family stays.
+ */
+function fontFamily(list: string): string | null {
+	const names = split(list, ",").map((n) =>
+		n.replace(/^(["'])(.*)\1$/, "$2").trim(),
+	);
+	if (
+		names.length === 1 &&
+		/^(inherit|unset|revert(-layer)?)$/.test(names[0] ?? "")
+	)
+		return null;
+	for (const name of names) {
+		const lower = name.toLowerCase();
+		const own = families.get(lower);
+		if (own !== undefined) return own;
+		const generic = GENERIC_FAMILIES[lower];
+		if (generic !== undefined) return generic;
+	}
+	return "sans-serif";
 }
 
 /** Split at top-level commas or spaces. */
@@ -1280,9 +1339,11 @@ function apply(
 		case "font-style":
 			set("fontStyle", v);
 			return;
-		case "font-family":
-			if (/mono/.test(v)) out.fontFamily = "monospace";
+		case "font-family": {
+			const family = fontFamily(v);
+			if (family) out.fontFamily = family;
 			return;
+		}
 		case "line-height": {
 			// Unitless: a multiple of the font size, kept so it follows a size set later.
 			if (/^\d*\.?\d+$/.test(v)) set("lineHeight", `${v}x`);

@@ -773,6 +773,72 @@ describe("styles and colours from data", () => {
 		expect(boxes.at(-1)?.display).not.toBe("none");
 	});
 
+	it("draws a font-family in the app's own family first, else a generic one", () => {
+		useStyles({
+			version: 1,
+			properties: {},
+			inert: [],
+			fonts: [
+				{
+					family: "Atkinson Next",
+					weight: [200, 800],
+					italic: false,
+					src: "orbit-fonts/a.ttf",
+				},
+			],
+			rules: [
+				{
+					element: "html",
+					specificity: 1,
+					declarations: [
+						["font-family", '"Atkinson Next", system-ui, sans-serif'],
+					],
+				},
+				...(
+					[
+						["font-mono", "ui-monospace, SFMono-Regular, Menlo, monospace"],
+						["font-serif", "ui-serif, Georgia, serif"],
+						["font-elsewhere", '"Segoe UI", Roboto'],
+						["font-case", "atkinson next, serif"],
+						["font-inherit", "inherit"],
+					] as const
+				).map(([cls, value]) => ({
+					class: cls,
+					specificity: 10,
+					declarations: [["font-family", value]],
+				})),
+			],
+		} as never);
+		const host = setup();
+		mount(
+			html`<div><p>a</p><p class="font-mono">b</p><p class="font-serif">c</p><p class="font-elsewhere">d</p><p class="font-case">e</p><p class="font-inherit">f</p></div>`,
+			{ viewport },
+		);
+		const families = host.all("RCTText").map(([, n]) => n.props.fontFamily);
+		expect(families).toEqual([
+			// The root's html rule, inherited.
+			"Atkinson Next",
+			"monospace",
+			"serif",
+			// Fonts the phone does not have: its default, as a browser falls back.
+			"sans-serif",
+			// Family names match whatever their case.
+			"Atkinson Next",
+			"Atkinson Next",
+		]);
+		expect(
+			codeOf(() =>
+				useStyles({
+					version: 1,
+					properties: {},
+					inert: [],
+					rules: [],
+					fonts: [{}],
+				}),
+			),
+		).toBe("E_ORBIT_STYLE_TABLE");
+	});
+
 	it("bounds what it keeps per commit and per unknown class", () => {
 		useStyles({ version: 1, properties: {}, inert: [], rules: [] } as never);
 		setup();

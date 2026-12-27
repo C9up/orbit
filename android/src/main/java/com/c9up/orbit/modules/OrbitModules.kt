@@ -1,5 +1,7 @@
 package com.c9up.orbit.modules
 
+import com.c9up.orbit.OrbitFonts
+
 import android.app.Activity
 import android.app.Application
 import android.content.Intent
@@ -69,6 +71,7 @@ object OrbitModules {
   fun start(app: Application) {
     if (context != null) return
     context = OrbitContext(app.applicationContext)
+    OrbitFonts.start(app.assets)
     app.registerActivityLifecycleCallbacks(Follow)
   }
 

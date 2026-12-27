@@ -16,7 +16,7 @@ import android.text.style.AbsoluteSizeSpan
 import android.text.style.ForegroundColorSpan
 import android.text.style.LineHeightSpan
 import android.text.style.StyleSpan
-import android.text.style.TypefaceSpan
+import android.text.style.MetricAffectingSpan
 import android.util.DisplayMetrics
 import android.util.TypedValue
 import android.view.MotionEvent
@@ -561,12 +561,17 @@ class OrbitText private constructor(
       }
       val lineHeight = buf.float
       val runs = buf.int
-      class Run(val color: Int, val size: Float, val flags: Int, val text: String)
-      val all = List(runs) {
-        val color = buf.int; val size = buf.float; val flags = buf.int
+      // family: the app's own (OrbitFonts) or a system one; empty: the default.
+      class Run(val color: Int, val size: Float, val flags: Int, val family: String, val text: String)
+      val string = {
         val raw = ByteArray(buf.int)
         buf.get(raw)
-        Run(color, size, flags, String(raw, Charsets.UTF_8))
+        String(raw, Charsets.UTF_8)
+      }
+      val all = List(runs) {
+        val color = buf.int; val size = buf.float; val flags = buf.int
+        val family = string()
+        Run(color, size, flags, family, string())
       }
       val paint = TextPaint(TextPaint.ANTI_ALIAS_FLAG)
       all.firstOrNull()?.let {
@@ -579,6 +584,10 @@ class OrbitText private constructor(
       fun typeface(run: Run): Typeface? {
         val italic = run.flags and 2 != 0
         val weight = run.flags shr 4
+        if (run.family.isNotEmpty()) {
+          val w = if (weight > 0) weight else if (run.flags and 1 != 0) 700 else 400
+          return OrbitFonts.typeface(run.family, w, italic)
+        }
         return if (Build.VERSION.SDK_INT >= 28 && weight > 0) {
           // The exact weight (font-medium is 500), as the web draws it.
           if (weight != 400 || italic) Typeface.create(Typeface.DEFAULT, weight, italic) else null
@@ -588,12 +597,15 @@ class OrbitText private constructor(
       }
       // A bold or italic run without an exact weight (or before API 28) goes
       // through StyleSpan, which can fake either: left to the StaticLayout path.
-      val styled = { run: Run -> !(Build.VERSION.SDK_INT >= 28 && run.flags shr 4 > 0) && run.flags and 3 != 0 }
+      // A run of a named family has its typeface at its weight and style.
+      val styled = { run: Run ->
+        run.family.isEmpty() && !(Build.VERSION.SDK_INT >= 28 && run.flags shr 4 > 0) && run.flags and 3 != 0
+      }
       // One style throughout: a template's interpolations ("Row ${i}") arrive
       // as runs of the same style, one a piece.
       val first = all.firstOrNull()
       val plain = first?.takeIf { run ->
-        !styled(run) && all.all { it.color == run.color && it.size == run.size && it.flags == run.flags }
+        !styled(run) && all.all { it.color == run.color && it.size == run.size && it.flags == run.flags && it.family == run.family }
       }?.let { run ->
         typeface(run)?.let { paint.typeface = it }
         if (all.size == 1) run.text else all.joinToString("") { it.text }
@@ -607,9 +619,8 @@ class OrbitText private constructor(
           out.setSpan(AbsoluteSizeSpan(sp(run.size).toInt()), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
           out.setSpan(ForegroundColorSpan(run.color), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
           val italic = run.flags and 2 != 0
-          val weight = run.flags shr 4
-          if (Build.VERSION.SDK_INT >= 28 && weight > 0) {
-            typeface(run)?.let { out.setSpan(TypefaceSpan(it), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
+          if (!styled(run)) {
+            typeface(run)?.let { out.setSpan(OrbitTypeface(it), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
           } else {
             val style = (if (run.flags and 1 != 0) Typeface.BOLD else 0) or (if (italic) Typeface.ITALIC else 0)
             if (style != 0) out.setSpan(StyleSpan(style), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
@@ -699,3 +710,17 @@ class OrbitTextView(context: Context) : View(context), Framed {
   }
 }
 
+
+/**
+ * A run's typeface, on every API level: TypefaceSpan takes a Typeface only
+ * from API 28, and the app's own families (OrbitFonts) exist below it.
+ */
+private class OrbitTypeface(private val typeface: Typeface) : MetricAffectingSpan() {
+  override fun updateDrawState(paint: TextPaint) {
+    paint.typeface = typeface
+  }
+
+  override fun updateMeasureState(paint: TextPaint) {
+    paint.typeface = typeface
+  }
+}

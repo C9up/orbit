@@ -186,6 +186,7 @@ object OrbitHost {
   /** `animate`: tick animations into views on vsync (view host); the self-drawn host ticks them while drawing. */
   fun attach(activity: Activity, animate: Boolean = true): View {
     resources = activity.applicationContext.resources
+    OrbitFonts.start(activity.applicationContext.assets)
     density = activity.resources.displayMetrics.density
     init()
     OrbitModules.attach(activity)
