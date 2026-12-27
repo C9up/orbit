@@ -12,6 +12,7 @@ import android.view.ViewGroup
 import com.c9up.orbit.modules.OrbitModules
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 
 /**
@@ -54,6 +55,21 @@ object OrbitHost {
 
   @JvmStatic external fun nativeTick(nowNs: Long, scrollTags: IntArray, scrollY: FloatArray): ByteArray
 
+  @JvmStatic external fun nativeMotionSet(tag: Int, value: Double)
+
+  /** Values fed from native code for the next vsync, by motion value tag: the latest wins. */
+  private val fed = ConcurrentHashMap<Int, Double>()
+
+  /**
+   * Set the motion value `tag` at the next vsync, from any thread, without
+   * JS: what a native source (a sensor, @c9up/orbit-sensors) drives a view
+   * with. Called by name, so keep its name and signature.
+   */
+  @JvmStatic
+  fun motionFeed(tag: Int, value: Double) {
+    fed[tag] = value
+  }
+
   private const val PROP_OPACITY = 0
   private const val PROP_TRANSLATE_X = 1
   private const val PROP_TRANSLATE_Y = 2
@@ -69,6 +85,9 @@ object OrbitHost {
       val tags = IntArray(scrolls.size) { scrolls[it].tag as Int }
       val ys = FloatArray(scrolls.size) { scrolls[it].scrollY / density }
       root?.let { OrbitPress.apply(it, nativeGestureTick(frameTimeNanos)) }
+      if (fed.isNotEmpty()) {
+        for (tag in fed.keys) fed.remove(tag)?.let { nativeMotionSet(tag, it) }
+      }
       val out = nativeTick(frameTimeNanos, tags, ys)
       val buf = ByteBuffer.wrap(out, 1, out.size - 1).order(ByteOrder.LITTLE_ENDIAN)
       while (buf.remaining() >= 9) {

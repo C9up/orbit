@@ -593,3 +593,8 @@ extern "C" JNIEXPORT jbyteArray JNICALL Java_com_c9up_orbit_OrbitHost_nativeTick
   orbit_buf_free(out);
   return orbit::jni::bytes(env, records.data(), records.size());
 }
+
+// UI thread, before a tick: a motion value fed from native code (OrbitHost.motionFeed).
+extern "C" JNIEXPORT void JNICALL Java_com_c9up_orbit_OrbitHost_nativeMotionSet(JNIEnv*, jclass, jint tag, jdouble value) {
+  orbit_motion_set(static_cast<int32_t>(tag), value);
+}
