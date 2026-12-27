@@ -256,10 +256,11 @@ function parse(strings: TemplateStringsArray): TNode[] {
 		} else {
 			let end = s.indexOf("<", i + 1);
 			if (end < 0) end = s.length;
-			// CSS-like whitespace: runs collapse; edges are trimmed later, at block boundaries.
+			// CSS-like whitespace: runs collapse; edges are trimmed later, at
+			// block boundaries. A space between two inline elements stays
+			// (`<b>a</b> <i>b</i>` reads "a b").
 			const collapsed = s.slice(i, end).replace(/\s+/g, " ");
-			if (collapsed.trim())
-				top().children.push({ kind: "text", parts: splitParts(collapsed) });
+			top().children.push({ kind: "text", parts: splitParts(collapsed) });
 			i = end;
 		}
 	}
@@ -271,7 +272,8 @@ function parse(strings: TemplateStringsArray): TNode[] {
 const isBlock = (n: TNode | undefined) =>
 	n === undefined || (n.kind === "el" && !isInline(n));
 
-// A space next to a block boundary renders nothing in CSS; next to inline content it stays.
+// A space next to a block boundary renders nothing in CSS; next to inline
+// content it stays. A text left empty is dropped.
 function trimAtBlocks(children: TNode[]): void {
 	children.forEach((n, i) => {
 		if (n.kind === "el") {
@@ -287,6 +289,10 @@ function trimAtBlocks(children: TNode[]): void {
 			n.parts[lastIndex] = last.trimEnd();
 		n.parts = n.parts.filter((p) => p !== "");
 	});
+	let kept = 0;
+	for (const n of children)
+		if (n.kind === "el" || n.parts.length > 0) children[kept++] = n;
+	children.length = kept;
 }
 
 // ─── Values ──────────────────────────────────────────────────────

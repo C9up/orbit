@@ -67,6 +67,22 @@ describe("mount", () => {
 		);
 	});
 
+	it("keeps the space between two inline elements, as CSS draws it", () => {
+		const host = setup();
+		mount(
+			html`<div>
+				<p>a <strong>b</strong> <code>c</code>
+					<em>d</em></p>
+				<p> <span>e</span> </p>
+			</div>`,
+			{ viewport },
+		);
+		const [first, second] = host.all("RCTText").map(([tag]) => host.text(tag));
+		expect(first).toBe("a b c d");
+		// Next to a block boundary a space renders nothing.
+		expect(second).toBe("e");
+	});
+
 	it("patches only the raw text a signal feeds", async () => {
 		const host = setup();
 		const count = signal(0);
