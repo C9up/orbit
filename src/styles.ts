@@ -814,15 +814,11 @@ function length(v: string, fontSize: number): number | string | undefined {
  * `{ min, max }` for `minmax()` and `{ fit }` for `fit-content()`.
  */
 export type Track =
-	| number
-	| string
-	| { min: Track; max: Track }
-	| { fit: number | string };
+	number | string | { min: Track; max: Track } | { fit: number | string };
 
 /** A template's entry: a track, or `repeat()` of tracks. */
 export type TemplateTrack =
-	| Track
-	| { repeat: number | "auto-fill" | "auto-fit"; tracks: Track[] };
+	Track | { repeat: number | "auto-fill" | "auto-fit"; tracks: Track[] };
 
 /** One track (`1fr`, `minmax(0, 1fr)`, `12rem` once resolved), or undefined. */
 function track(v: string, fontSize: number): Track | undefined {

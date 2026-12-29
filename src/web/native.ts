@@ -8,9 +8,7 @@ import { nativeModule } from "../modules.js";
 
 /** A request body as it crosses to the native side. */
 export type BodySpec =
-	| { text: string }
-	| { base64: string }
-	| { form: FormPartSpec[] };
+	{ text: string } | { base64: string } | { form: FormPartSpec[] };
 
 export type FormPartSpec =
 	| { name: string; value: string }
