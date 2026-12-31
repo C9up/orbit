@@ -116,6 +116,7 @@ struct TextStyle {
     /// The family: one of the app's `@font-face`, or a system one
     /// (`sans-serif`, `serif`, `monospace`).
     family: Option<String>,
+    letter_spacing: Option<f32>,
 }
 
 impl TextStyle {
@@ -128,6 +129,7 @@ impl TextStyle {
             line_height: self.line_height.or(base.line_height),
             align: self.align.or(base.align),
             family: self.family.clone().or_else(|| base.family.clone()),
+            letter_spacing: self.letter_spacing.or(base.letter_spacing),
         }
     }
 }
@@ -762,6 +764,7 @@ fn text_style_of(props: &Map<String, Value>) -> TextStyle {
             .get("fontFamily")
             .and_then(Value::as_str)
             .map(str::to_owned),
+        letter_spacing: props.get("letterSpacing").and_then(num),
     }
 }
 
@@ -823,6 +826,7 @@ fn encode_input_sample(props: &Map<String, Value>) -> Vec<u8> {
     let flags = run_flags(&style);
     put_i32(&mut out, flags);
     put_family(&mut out, &style);
+    put_f32(&mut out, style.letter_spacing.unwrap_or(0.0));
     put_i32(&mut out, sample.len() as i32);
     out.extend_from_slice(sample.as_bytes());
     out
@@ -952,6 +956,7 @@ impl Host {
             let flags = run_flags(&style);
             put_i32(&mut out, flags);
             put_family(&mut out, &style);
+            put_f32(&mut out, style.letter_spacing.unwrap_or(0.0));
             put_i32(&mut out, text.len() as i32);
             out.extend_from_slice(text.as_bytes());
         }
@@ -1359,8 +1364,8 @@ impl Host {
                                             f32::from_bits(packed as u32),
                                         )
                                     }
-                                    // Desktop tests: 7 dp per byte, 16 dp per line.
-                                    None => ((encoded.len() as f32 * 7.0).min(width), 16.0),
+                                    // Desktop tests: 11 dp per byte, 16 dp per line.
+                                    None => ((encoded.len() as f32 * 11.0).min(width), 16.0),
                                 }
                             };
                             // One platform call per text in the common case: its natural
@@ -2812,10 +2817,9 @@ mod tests {
                 ["c",5,"RCTRawText",{"text":"hello world"}],["c",7,"RCTText",{"fontSize":12,"width":40,"paddingHorizontal":3}],
                 ["c",9,"RCTRawText",{"text":"a long sentence that wraps"}],["k",3,[5]],["k",7,[9]],["k",1,[3,7]],["r",1]]"#,
                 &[3, 7],
-                // Without a measurer the host takes 7 px per byte of the
-                // encoded runs: 268 before each run carried its family (4
-                // bytes more, 28 px).
-                vec![Some([0.0, 0.0, 296.0, 32.0]), Some([0.0, 32.0, 40.0, 16.0])],
+                // Without a measurer the host takes 11 px per byte of the
+                // encoded runs, including family and letter spacing.
+                vec![Some([0.0, 0.0, 300.0, 32.0]), Some([0.0, 32.0, 40.0, 16.0])],
             ),
             // scroll view: content child grows past the frame
             (
@@ -2851,7 +2855,7 @@ mod tests {
         let families = |payload: &[u8]| {
             // The box's insets, 4 f32, then:
             // align u8, lineHeight f32, runs i32; a run: color, size, flags,
-            // family (len + bytes), text (len + bytes).
+            // family (len + bytes), letter spacing, text (len + bytes).
             let int =
                 |at: usize| i32::from_le_bytes(payload[at..at + 4].try_into().unwrap()) as usize;
             let mut at = 16 + 5;
@@ -2863,6 +2867,7 @@ mod tests {
                 let len = int(at);
                 out.push(String::from_utf8(payload[at + 4..at + 4 + len].to_vec()).unwrap());
                 at += 4 + len;
+                at += 4;
                 at += 4 + int(at);
             }
             out
@@ -2874,6 +2879,42 @@ mod tests {
         );
         assert!(texts.contains(&vec![String::new()]), "{texts:?}");
         assert!(String::from_utf8_lossy(&batch).contains(r#""fontFamily":"Atkinson""#));
+    }
+
+    #[test]
+    fn carries_letter_spacing_inherited_and_overridden_per_run() {
+        let mut host = Host::default();
+        host.set_viewport(300.0, 600.0);
+        let (batch, _) = commit(
+            &mut host,
+            r#"[["c",1,"RCTView",{}],["c",3,"RCTText",{"fontSize":13,"letterSpacing":1.82}],
+            ["c",5,"RCTRawText",{"text":"RA"}],["c",7,"RCTText",{"letterSpacing":0.5}],
+            ["c",9,"RCTRawText",{"text":"DAR"}],["c",11,"OrbitTextInput",{"fontSize":13,"letterSpacing":1.82,"text":"RADAR"}],
+            ["k",7,[9]],["k",3,[5,7]],["k",1,[3,11]],["r",1]]"#,
+        );
+        let spacings = |payload: &[u8]| {
+            let int =
+                |at: usize| i32::from_le_bytes(payload[at..at + 4].try_into().unwrap()) as usize;
+            let mut at = 16 + 5;
+            let runs = int(at);
+            at += 4;
+            let mut out = Vec::new();
+            for _ in 0..runs {
+                at += 12;
+                let family = int(at);
+                at += 4 + family;
+                out.push(f32::from_le_bytes(payload[at..at + 4].try_into().unwrap()));
+                at += 4;
+                at += 4 + int(at);
+            }
+            out
+        };
+        let texts: Vec<Vec<f32>> = text_payloads(&batch).iter().map(|p| spacings(p)).collect();
+        assert!(texts.contains(&vec![1.82, 0.5]), "{texts:?}");
+
+        let input = host.encode_text(11).unwrap();
+        let input_spacing = f32::from_le_bytes(input[25..29].try_into().unwrap());
+        assert_eq!(input_spacing, 1.82);
     }
 
     /// A chain of `depth` nested views, `extra` ops appended before the root.

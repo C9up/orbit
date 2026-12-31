@@ -562,7 +562,7 @@ class OrbitText private constructor(
       val lineHeight = buf.float
       val runs = buf.int
       // family: the app's own (OrbitFonts) or a system one; empty: the default.
-      class Run(val color: Int, val size: Float, val flags: Int, val family: String, val text: String)
+      class Run(val color: Int, val size: Float, val flags: Int, val family: String, val letterSpacing: Float, val text: String)
       val string = {
         val raw = ByteArray(buf.int)
         buf.get(raw)
@@ -571,13 +571,14 @@ class OrbitText private constructor(
       val all = List(runs) {
         val color = buf.int; val size = buf.float; val flags = buf.int
         val family = string()
-        Run(color, size, flags, family, string())
+        Run(color, size, flags, family, buf.float, string())
       }
       val paint = TextPaint(TextPaint.ANTI_ALIAS_FLAG)
       all.firstOrNull()?.let {
         // The size the span sets: whole px.
         paint.textSize = sp(it.size).toInt().toFloat()
         paint.color = it.color
+        paint.letterSpacing = if (it.size != 0f) sp(it.letterSpacing) / sp(it.size) else 0f
       }
       val lineHeightPx = if (lineHeight > 0f) Math.round(sp(lineHeight)) else 0
       // The typeface a run's span sets; null: the paint's default.
@@ -605,7 +606,7 @@ class OrbitText private constructor(
       // as runs of the same style, one a piece.
       val first = all.firstOrNull()
       val plain = first?.takeIf { run ->
-        !styled(run) && all.all { it.color == run.color && it.size == run.size && it.flags == run.flags && it.family == run.family }
+        !styled(run) && all.all { it.color == run.color && it.size == run.size && it.flags == run.flags && it.family == run.family && it.letterSpacing == run.letterSpacing }
       }?.let { run ->
         typeface(run)?.let { paint.typeface = it }
         if (all.size == 1) run.text else all.joinToString("") { it.text }
@@ -618,6 +619,9 @@ class OrbitText private constructor(
           val end = out.length
           out.setSpan(AbsoluteSizeSpan(sp(run.size).toInt()), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
           out.setSpan(ForegroundColorSpan(run.color), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+          if (run.size != 0f && run.letterSpacing != 0f) {
+            out.setSpan(LetterSpacing(sp(run.letterSpacing) / sp(run.size)), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+          }
           val italic = run.flags and 2 != 0
           if (!styled(run)) {
             typeface(run)?.let { out.setSpan(OrbitTypeface(it), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
@@ -632,6 +636,16 @@ class OrbitText private constructor(
         out
       }
     }
+  }
+}
+
+private class LetterSpacing(private val em: Float) : android.text.style.MetricAffectingSpan() {
+  override fun updateMeasureState(textPaint: TextPaint) {
+    textPaint.letterSpacing = em
+  }
+
+  override fun updateDrawState(textPaint: TextPaint) {
+    textPaint.letterSpacing = em
   }
 }
 
