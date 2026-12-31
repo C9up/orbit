@@ -112,6 +112,10 @@ class OrbitInput(context: Context) : EditText(context), Framed {
     if (p.has("color")) setTextColor(p.getInt("color"))
     // sp: the user's font size, as the texts measured by OrbitText.decode.
     setTextSize(TypedValue.COMPLEX_UNIT_SP, p.optDouble("fontSize", 14.0).toFloat())
+    // CSS px scaled as the size is, in em of that size: as OrbitText measured it.
+    letterSpacing = p.optDouble("letterSpacing", 0.0).toFloat().let {
+      if (it == 0f) 0f else em(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, it, resources.displayMetrics), textSize)
+    }
     val weight = p.optString("fontWeight", "400")
     val bold = weight == "bold" || (weight.toIntOrNull() ?: 400) >= 600
     val italic = p.optString("fontStyle") == "italic"

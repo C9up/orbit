@@ -871,6 +871,7 @@ fn encode_input(props: &Map<String, Value>, layout: &taffy::Layout) -> Vec<u8> {
         "fontWeight",
         "fontStyle",
         "fontFamily",
+        "letterSpacing",
         "textAlign",
     ] {
         if let Some(v) = props.get(key) {
@@ -1364,8 +1365,8 @@ impl Host {
                                             f32::from_bits(packed as u32),
                                         )
                                     }
-                                    // Desktop tests: 11 dp per byte, 16 dp per line.
-                                    None => ((encoded.len() as f32 * 11.0).min(width), 16.0),
+                                    // Desktop tests: 7 dp per byte, 16 dp per line.
+                                    None => ((encoded.len() as f32 * 7.0).min(width), 16.0),
                                 }
                             };
                             // One platform call per text in the common case: its natural
@@ -2817,8 +2818,10 @@ mod tests {
                 ["c",5,"RCTRawText",{"text":"hello world"}],["c",7,"RCTText",{"fontSize":12,"width":40,"paddingHorizontal":3}],
                 ["c",9,"RCTRawText",{"text":"a long sentence that wraps"}],["k",3,[5]],["k",7,[9]],["k",1,[3,7]],["r",1]]"#,
                 &[3, 7],
-                // Without a measurer the host takes 11 px per byte of the
-                // encoded runs, including family and letter spacing.
+                // Without a measurer the host takes 7 px per byte of the
+                // encoded runs: 268 before each run carried its family and
+                // its letter spacing (8 bytes more, 56 px), past the 300 px
+                // the text has.
                 vec![Some([0.0, 0.0, 300.0, 32.0]), Some([0.0, 32.0, 40.0, 16.0])],
             ),
             // scroll view: content child grows past the frame

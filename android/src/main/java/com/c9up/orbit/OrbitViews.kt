@@ -578,7 +578,7 @@ class OrbitText private constructor(
         // The size the span sets: whole px.
         paint.textSize = sp(it.size).toInt().toFloat()
         paint.color = it.color
-        paint.letterSpacing = if (it.size != 0f) sp(it.letterSpacing) / sp(it.size) else 0f
+        paint.letterSpacing = em(it.letterSpacing, paint.textSize)
       }
       val lineHeightPx = if (lineHeight > 0f) Math.round(sp(lineHeight)) else 0
       // The typeface a run's span sets; null: the paint's default.
@@ -619,8 +619,11 @@ class OrbitText private constructor(
           val end = out.length
           out.setSpan(AbsoluteSizeSpan(sp(run.size).toInt()), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
           out.setSpan(ForegroundColorSpan(run.color), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
-          if (run.size != 0f && run.letterSpacing != 0f) {
-            out.setSpan(LetterSpacing(sp(run.letterSpacing) / sp(run.size)), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+          // Every run that differs from the paint's (the first run's), a
+          // run without spacing included: the paint's own would apply.
+          if (run.letterSpacing != first?.letterSpacing) {
+            val em = em(run.letterSpacing, sp(run.size).toInt().toFloat())
+            out.setSpan(LetterSpacing(em), start, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
           }
           val italic = run.flags and 2 != 0
           if (!styled(run)) {
@@ -638,6 +641,13 @@ class OrbitText private constructor(
     }
   }
 }
+
+/**
+ * CSS letter spacing (px, already scaled to the user's font size as the text
+ * is) in em of the size the paint draws at, as `Paint.letterSpacing` takes it.
+ */
+internal fun em(spacingPx: Float, textSizePx: Float): Float =
+  if (textSizePx > 0f) spacingPx / textSizePx else 0f
 
 private class LetterSpacing(private val em: Float) : android.text.style.MetricAffectingSpan() {
   override fun updateMeasureState(textPaint: TextPaint) {
