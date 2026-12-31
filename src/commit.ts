@@ -32,6 +32,8 @@ export interface OrbitReport {
 	diffUs: number;
 	measures: number;
 	nodes: number;
+	/** The layout ran: false when the batch only changed how nodes are drawn. */
+	laidOut?: boolean;
 	opsBytes: number;
 	/** What the host left out of this commit, coded (`E_ORBIT_SVG_VALUE: …`, `E_ORBIT_NATIVE: …`). */
 	warnings?: string[];

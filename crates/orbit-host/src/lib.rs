@@ -239,6 +239,11 @@ struct Mounted {
     children: Vec<i32>,
 }
 
+/// Props the layout reads besides the node's taffy style.
+const FITTED_PROPS: [&str; 9] = [
+    "inline", "width", "height", "overflow", "table", "colspan", "nowrap", "display", "position",
+];
+
 #[derive(Default, Debug)]
 pub struct CommitInfo {
     pub deleted: Vec<i32>,
@@ -247,6 +252,8 @@ pub struct CommitInfo {
     pub diff_us: u128,
     pub measures: u32,
     pub nodes: usize,
+    /// The layout ran: false when the batch only changed how nodes are drawn.
+    pub laid_out: bool,
     /// Values of drawings left out, coded (`E_ORBIT_SVG_VALUE: …`).
     pub warnings: Vec<String>,
 }
@@ -268,6 +275,8 @@ pub struct Host {
     lines: HashSet<i32>,
     viewport: (f32, f32),
     measure: Option<MeasureFn>,
+    /// The frames no longer follow the tree: the next commit lays it out.
+    layout_dirty: bool,
 }
 
 impl Default for Host {
@@ -286,6 +295,7 @@ impl Default for Host {
             lines: HashSet::new(),
             viewport: (400.0, 800.0),
             measure: None,
+            layout_dirty: true,
         }
     }
 }
@@ -1513,6 +1523,9 @@ impl Host {
     pub fn commit(&mut self, ops_json: &[u8], out: &mut Vec<u8>) -> Result<CommitInfo, String> {
         let mut info = CommitInfo::default();
         let t0 = Instant::now();
+        // Whether this batch needs a layout. The host's own flag stays up until
+        // the end: a batch refused on the way leaves one due.
+        let mut layout_dirty = std::mem::replace(&mut self.layout_dirty, true);
         let ops: Vec<Value> = serde_json::from_slice(ops_json).map_err(|e| e.to_string())?;
         let mut text_dirty: HashSet<i32> = HashSet::new();
         let mut touched: Vec<i32> = Vec::new();
@@ -1520,6 +1533,9 @@ impl Host {
             let Some(arr) = op.as_array() else { continue };
             let code = arr.first().and_then(Value::as_str).unwrap_or("");
             let tag = arr.get(1).and_then(Value::as_i64).unwrap_or(0) as i32;
+            if matches!(code, "c" | "k" | "r" | "m") {
+                layout_dirty = true;
+            }
             match code {
                 "c" => {
                     let kind = Kind::of(arr.get(2).and_then(Value::as_str).unwrap_or("RCTView"));
@@ -1595,11 +1611,34 @@ impl Host {
                         if let (Kind::Vector, Some(v)) = (node.kind, patch.get("vector")) {
                             node.vector = vector::encode(v, &mut info.warnings);
                         }
-                        node.props.extend(patch);
+                        // What the fitting passes (fit_contents, fit_tables)
+                        // read from the props themselves: a cell's width, a
+                        // span, `fit-content`, lays out again whatever the style.
+                        if patch.keys().any(|key| FITTED_PROPS.contains(&key.as_str())) {
+                            layout_dirty = true;
+                        }
+                        // A null takes the prop off: kept, it would read as a
+                        // zero where an absent one is `auto` (`left`).
+                        for (key, value) in patch {
+                            if value.is_null() {
+                                node.props.remove(&key);
+                            } else {
+                                node.props.insert(key, value);
+                            }
+                        }
                         if let Some(id) = node.taffy {
-                            self.tree
-                                .set_style(id, style_for(node.kind, &node.props))
-                                .map_err(|e| e.to_string())?;
+                            let mut style = style_for(node.kind, &node.props);
+                            let current = self.tree.style(id).map_err(|e| e.to_string())?;
+                            if self.root == Some(tag) {
+                                // The root is as large as the viewport, whatever it says.
+                                style.size = current.size;
+                            }
+                            // What only changes how the node is drawn leaves its
+                            // style as it was: nothing to lay out again.
+                            if *current != style {
+                                self.tree.set_style(id, style).map_err(|e| e.to_string())?;
+                                layout_dirty = true;
+                            }
                         }
                         touched.push(tag);
                     }
@@ -1660,7 +1699,8 @@ impl Host {
                 _ => {}
             }
         }
-        text_dirty.extend(self.owning_texts(&touched));
+        let owners = self.owning_texts(&touched);
+        text_dirty.extend(owners.iter().copied());
         for text in text_dirty {
             let (encoded, elements) = self.encode_text(text)?;
             if elements.is_empty() {
@@ -1670,6 +1710,7 @@ impl Host {
             }
             if self.spans.get(&text) != Some(&encoded) {
                 self.spans.insert(text, encoded);
+                layout_dirty = true;
                 if let Some(id) = self.nodes.get(&text).and_then(|n| n.taffy) {
                     self.tree.mark_dirty(id).map_err(|e| e.to_string())?;
                 }
@@ -1683,37 +1724,53 @@ impl Host {
         let Some(root_id) = self.nodes.get(&root).and_then(|n| n.taffy) else {
             return Ok(info);
         };
-        self.check_depth(root_id)?;
-        self.fit_contents()?;
+
         let t1 = Instant::now();
-        let mut root_style = self.tree.style(root_id).map_err(|e| e.to_string())?.clone();
-        root_style.size = Size {
+        let size = Size {
             width: Dimension::length(self.viewport.0),
             height: Dimension::length(self.viewport.1),
         };
-        self.tree
-            .set_style(root_id, root_style)
-            .map_err(|e| e.to_string())?;
-        let inputs: HashSet<i32> = self
-            .nodes
-            .iter()
-            .filter(|(_, n)| n.kind == Kind::TextInput)
-            .map(|(t, _)| *t)
-            .collect();
-        info.measures = self.fit_tables(&inputs)?;
-        let room = Size {
-            width: AvailableSpace::Definite(self.viewport.0),
-            height: AvailableSpace::Definite(self.viewport.1),
-        };
-        info.measures += self.lay_out(root_id, room, &inputs)?;
-        info.layout_us = t1.elapsed().as_micros();
+        let root_style = self.tree.style(root_id).map_err(|e| e.to_string())?;
+        if root_style.size != size {
+            let mut style = root_style.clone();
+            style.size = size;
+            self.tree
+                .set_style(root_id, style)
+                .map_err(|e| e.to_string())?;
+            layout_dirty = true;
+        }
+        info.laid_out = layout_dirty;
+        if layout_dirty {
+            self.check_depth(root_id)?;
+            self.fit_contents()?;
+            let inputs: HashSet<i32> = self
+                .nodes
+                .iter()
+                .filter(|(_, n)| n.kind == Kind::TextInput)
+                .map(|(t, _)| *t)
+                .collect();
+            info.measures = self.fit_tables(&inputs)?;
+            let room = Size {
+                width: AvailableSpace::Definite(self.viewport.0),
+                height: AvailableSpace::Definite(self.viewport.1),
+            };
+            info.measures += self.lay_out(root_id, room, &inputs)?;
+            info.layout_us = t1.elapsed().as_micros();
+        }
 
         let t2 = Instant::now();
+        // With the tree and its frames as they were, only the nodes this batch
+        // touched can show anything new, and the texts holding a touched span:
+        // a span's look goes out with its text.
+        let mut stack = if layout_dirty {
+            vec![root]
+        } else {
+            touched.into_iter().chain(owners).collect()
+        };
         // Each node once: a node listed twice, or a cycle a bad batch made,
         // would otherwise be walked again and again.
         let mut reachable: Vec<i32> = Vec::new();
         let mut reachable_set: HashSet<i32> = HashSet::new();
-        let mut stack = vec![root];
         while let Some(tag) = stack.pop() {
             let Some(node) = self.nodes.get(&tag) else {
                 continue;
@@ -1722,7 +1779,9 @@ impl Host {
                 continue;
             }
             reachable.push(tag);
-            stack.extend(node.children.iter().rev());
+            if layout_dirty {
+                stack.extend(node.children.iter().rev());
+            }
         }
         let mut creates = Vec::new();
         let mut attrs = Vec::new();
@@ -1908,7 +1967,7 @@ impl Host {
             .nodes
             .keys()
             .copied()
-            .filter(|t| !reachable_set.contains(t))
+            .filter(|t| layout_dirty && !reachable_set.contains(t))
             .collect();
         for tag in gone {
             if let Some(node) = self.nodes.remove(&tag) {
@@ -1929,6 +1988,7 @@ impl Host {
         }
         info.nodes = self.nodes.len();
         info.diff_us = t2.elapsed().as_micros();
+        self.layout_dirty = false;
         Ok(info)
     }
 }
@@ -2018,6 +2078,7 @@ fn info_json(info: &CommitInfo, ops_bytes: usize) -> String {
         "diffUs": info.diff_us as u64,
         "measures": info.measures,
         "nodes": info.nodes,
+        "laidOut": info.laid_out,
         "opsBytes": ops_bytes,
         "warnings": info.warnings,
     })
@@ -2534,6 +2595,99 @@ mod tests {
             .commit(ops.as_bytes(), &mut Vec::new())
             .unwrap_err();
         assert!(error.starts_with("E_ORBIT_TREE_TOO_DEEP: "), "{error}");
+    }
+
+    /// A header (3) over a body (5), each holding a text.
+    const SCREEN: &str = r#"[["c",1,"RCTView",{}],["c",3,"RCTView",{"height":64}],["c",5,"RCTView",{"height":100}],["c",7,"RCTText",{}],["c",9,"RCTRawText",{"text":"title"}],["k",7,[9]],["k",3,[7]],["k",1,[3,5]],["r",1]]"#;
+
+    #[test]
+    fn a_draw_only_prop_redraws_its_node_without_a_layout() {
+        let mut host = Host::default();
+        host.set_viewport(300.0, 600.0);
+        let (_, info) = commit(&mut host, SCREEN);
+        assert!(info.laid_out);
+        for patch in [
+            r##"{"backgroundColor":-65536}"##,
+            r#"{"borderColor":-65536}"#,
+            r#"{"borderRadius":8}"#,
+            r#"{"opacity":0.5}"#,
+        ] {
+            // The header, a text, and the root, whose size is the viewport's.
+            for tag in [3, 7, 1] {
+                let (out, info) = commit(&mut host, &format!(r#"[["u",{tag},{patch}]]"#));
+                assert!(!info.laid_out, "{tag} {patch}");
+                assert_eq!((info.layout_us, info.measures), (0, 0));
+                assert_eq!(codes(&out), [OP_VIEW_STYLE], "{tag} {patch}");
+                assert!(info.deleted.is_empty());
+                assert_eq!(info.nodes, 5);
+            }
+        }
+        // The same value again: nothing to say.
+        let (out, _) = commit(&mut host, r#"[["u",3,{"opacity":0.5}]]"#);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn a_layout_only_prop_moves_frames_and_rebuilds_nothing() {
+        let mut host = Host::default();
+        host.set_viewport(300.0, 600.0);
+        commit(&mut host, SCREEN);
+        let (out, info) = commit(&mut host, r#"[["u",3,{"height":100}]]"#);
+        assert!(info.laid_out);
+        // The header's own frame and the body's, moved down: no view made.
+        assert_eq!(codes(&out), [OP_FRAME, OP_FRAME]);
+        assert_eq!(info.measures, 0, "the text is not measured again");
+        assert_eq!(host.frames(&[5])[0], Some([0.0, 100.0, 300.0, 100.0]));
+    }
+
+    #[test]
+    fn what_a_layout_reads_still_runs_one() {
+        let mut host = Host::default();
+        host.set_viewport(300.0, 600.0);
+        commit(&mut host, SCREEN);
+        for ops in [
+            r#"[["u",9,{"text":"longer title"}]]"#,
+            r#"[["u",7,{"fontSize":30}]]"#,
+            r#"[["c",11,"RCTView",{}],["k",5,[11]]]"#,
+            r#"[["k",5,[]]]"#,
+            r#"[["m",0]]"#,
+        ] {
+            assert!(commit(&mut host, ops).1.laid_out, "{ops}");
+            assert!(!commit(&mut host, "[]").1.laid_out, "after {ops}");
+        }
+        host.set_viewport(200.0, 600.0);
+        assert!(commit(&mut host, "[]").1.laid_out);
+        assert_eq!(host.frames(&[5])[0].map(|f| f[2]), Some(200.0));
+    }
+
+    #[test]
+    fn a_refused_batch_leaves_a_layout_due() {
+        let mut host = Host::default();
+        host.set_viewport(300.0, 600.0);
+        commit(&mut host, SCREEN);
+        // Applied up to the span that lists its own text, then refused.
+        let refused = r#"[["u",3,{"height":100,"opacity":0.5}],["c",13,"RCTVirtualText",{}],["k",7,[13]],["k",13,[7]]]"#;
+        assert!(host.commit(refused.as_bytes(), &mut Vec::new()).is_err());
+        let (out, info) = commit(&mut host, r#"[["k",7,[9]]]"#);
+        assert!(info.laid_out);
+        assert!(codes(&out).contains(&OP_VIEW_STYLE));
+        assert_eq!(host.frames(&[5])[0].map(|f| f[1]), Some(100.0));
+    }
+
+    #[test]
+    fn a_prop_taken_off_is_absent_again() {
+        let mut host = Host::default();
+        host.set_viewport(300.0, 600.0);
+        commit(
+            &mut host,
+            r#"[["c",1,"RCTView",{}],["c",3,"RCTView",{"position":"absolute","left":10,"right":0,"width":50,"columnGap":8,"gap":5}],["k",1,[3]],["r",1]]"#,
+        );
+        assert_eq!(host.frames(&[3])[0].map(|f| f[0]), Some(10.0));
+        // Without a left, the right side places it.
+        commit(&mut host, r#"[["u",3,{"left":null,"columnGap":null}]]"#);
+        assert_eq!(host.frames(&[3])[0].map(|f| f[0]), Some(250.0));
+        let style = style_of(&host.nodes[&3].props);
+        assert_eq!(style.gap.width, LengthPercentage::length(5.0));
     }
 
     #[test]

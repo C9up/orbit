@@ -107,6 +107,12 @@ import { report, setErrorListener } from "./report.js";
 import { bindSemantics, type Semantics } from "./semantics.js";
 import { Stack } from "./stack.js";
 import {
+	motionOf,
+	readStyle,
+	type StyleObject,
+	withBox,
+} from "./styleObject.js";
+import {
 	type Computed,
 	colorScheme,
 	computeStyle,
@@ -1253,6 +1259,8 @@ type Attrs = {
 	className: string | (() => string);
 	gestures: Map<GestureName, GestureHandler>;
 	motion: MotionStyle | null;
+	/** `style=${{ … }}`, an object. */
+	style: StyleObject | null;
 	scrollY: MotionValue | null;
 	keys: KeyHandlers | null;
 	focusing: FocusHandlers | null;
@@ -1273,6 +1281,7 @@ function readAttrs(el: TElement, values: readonly unknown[]): Attrs {
 		className: "",
 		gestures: new Map(),
 		motion: null,
+		style: null,
 		scrollY: null,
 		keys: null,
 		focusing: null,
@@ -1300,6 +1309,14 @@ function readAttrs(el: TElement, values: readonly unknown[]): Attrs {
 					})
 					.join("");
 			attrs.className = reactive ? compute : compute();
+		} else if (
+			attr.name === "style" &&
+			attr.parts.length === 1 &&
+			typeof attr.parts[0] === "number" &&
+			readStyle(values[attr.parts[0]]) !== null
+		) {
+			// `style=${{ … }}`: each value bound to its property (styleObject.ts).
+			attrs.style = readStyle(values[attr.parts[0]]);
 		} else if (attr.name === "style" || attr.name === ".style") {
 			attrs.inline = () =>
 				attr.parts
@@ -1497,7 +1514,16 @@ function styled(
 	const computed = memo(() => computeStyle(el, ctx.text()));
 	holder.computed = computed;
 	if (states) states.cursor = () => computed().cursor;
-	return { el, computed };
+	const own = attrs.style?.box ?? [];
+	if (own.length === 0) return { el, computed };
+	// Over the classes, whose style is not computed again when a value changes.
+	return {
+		el,
+		computed: memo(() => {
+			const c = computed();
+			return { ...c, box: withBox(c.box, own) };
+		}),
+	};
 }
 
 /**
@@ -1971,10 +1997,26 @@ function withSemantics(
 	return node;
 }
 
-function withMotion(node: NativeNode, attrs: Attrs): NativeNode {
-	const { motion } = attrs;
-	if (motion) afterCommit(() => bindMotion(node.tag, motion));
+function withMotion(node: NativeNode, attrs: Attrs, s: Styled): NativeNode {
+	const { motion, style } = attrs;
+	const own = style?.motion ?? [];
+	if (motion === null && own.length === 0) return node;
+	const bound = {
+		...motionOf(
+			own,
+			(key) => motionAtRest(key, s),
+			(end) => collecting?.push(end),
+		),
+		...motion,
+	};
+	afterCommit(() => bindMotion(node.tag, bound));
 	return node;
+}
+
+/** What a motion property is worth when nothing sets it: the classes' opacity, else itself unmoved. */
+function motionAtRest(key: string, s: Styled): number {
+	if (key === "opacity") return Number(s.computed().box.opacity ?? 1);
+	return key === "scale" || key === "visible" ? 1 : 0;
 }
 
 // A scrolling element: RCTScrollView (the viewport) around a content view
@@ -2015,7 +2057,7 @@ function scrollElement(
 	node.props = flatten(bindStyle(node, () => split(s.computed()).outer));
 	const { scrollY } = attrs;
 	if (scrollY) afterCommit(() => bindScrollY(node.tag, scrollY));
-	return withMotion(withSemantics(node, el, attrs, s), attrs);
+	return withMotion(withSemantics(node, el, attrs, s), attrs, s);
 }
 
 // On the web a scrolling element's padding, gap and flow lay out its content;
@@ -2246,7 +2288,7 @@ function inputElement(
 			call(raw.get("@keydown"), fieldEvent("keydown", value, "Enter"));
 		}
 	};
-	return withMotion(withSemantics(node, el, attrs, s), attrs);
+	return withMotion(withSemantics(node, el, attrs, s), attrs, s);
 }
 
 // ─── Checkboxes and radio buttons ────────────────────────────────
@@ -2393,7 +2435,7 @@ function toggleElement(
 		pressed?.(event);
 	});
 	withSemantics(node, { ...el, tag: type }, attrs, s);
-	return withMotion(withEvents(node, attrs), attrs);
+	return withMotion(withEvents(node, attrs), attrs, s);
 }
 
 /** How far each key takes a range, in steps of a tenth or of its own. */
@@ -2615,7 +2657,7 @@ function rangeElement(
 		},
 	};
 	withSemantics(node, { ...el, tag: "range" }, attrs, s);
-	return withMotion(withEvents(node, attrs), attrs);
+	return withMotion(withEvents(node, attrs), attrs, s);
 }
 
 const percent = (share: number): string => `${Math.round(share * 1e4) / 100}%`;
@@ -3012,7 +3054,7 @@ function selectElement(
 	};
 	node.select = true;
 	withSemantics(node, el, attrs, s);
-	return withMotion(withEvents(node, attrs), attrs);
+	return withMotion(withEvents(node, attrs), attrs, s);
 }
 
 interface OpenList {
@@ -3297,7 +3339,7 @@ function imgElement(
 		});
 	}
 	withSemantics(node, el, attrs, s);
-	return withMotion(withEvents(node, attrs), attrs);
+	return withMotion(withEvents(node, attrs), attrs, s);
 }
 
 // ─── SVG ─────────────────────────────────────────────────────────
@@ -3488,7 +3530,7 @@ function svgElement(
 	});
 	node.props = { ...flatten({ ...sized, ...box }), vector: initial };
 	withSemantics(node, el, attrs, s);
-	return withMotion(withEvents(node, attrs), attrs);
+	return withMotion(withEvents(node, attrs), attrs, s);
 }
 
 /**
@@ -3566,7 +3608,7 @@ function elementNode(
 		);
 		withEvents(withSemantics(node, el, attrs, s), attrs);
 		if (el.tag === "label") labelPress(node, attrs);
-		return node;
+		return withMotion(node, attrs, s);
 	}
 	if (first.scroll) return scrollElement(el, values, ctx, attrs, s);
 	const inside = childCtx(s, ctx, own);
@@ -3600,7 +3642,7 @@ function elementNode(
 	withSemantics(node, el, attrs, s);
 	withEvents(node, attrs);
 	if (el.tag === "label") labelPress(node, attrs);
-	return withMotion(node, attrs);
+	return withMotion(node, attrs, s);
 }
 
 const LINE: Style = Object.freeze({
@@ -4090,6 +4132,7 @@ function pageNode(
 			className: "",
 			gestures: new Map(),
 			motion: null,
+			style: null,
 			scrollY: null,
 			keys: null,
 			focusing: null,

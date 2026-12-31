@@ -51,6 +51,7 @@ mount(Counter({}), { viewport: Dimensions.get("window") });
 | `@click=${fn}` | a press, recognized natively: fires on release if the finger stayed put; a ripple shows at once |
 | `@longpress`, `@pan`, `@swipe` | recognized natively too (see Gestures) |
 | `motion=${{ opacity, translateX, translateY, scale, visible }}` | UI-thread animation (aurora's `MotionValue`, the same one the browser animates; `visible` hides at or below 0.5, laid out but not drawn or touchable) |
+| `style=${{ … }}` | aurora's style object: each value costs the phase it touches (see below) |
 | `scroll-y=${value}` | the scroll offset feeds a `MotionValue` |
 | `input`, `textarea` | the platform's text field (`EditText`): typing never waits for JS |
 | `@input`, `@change`, `@focus`, `@blur`, Enter as `@keydown` | the field's events, `event.target.value` carrying the text |
@@ -285,6 +286,33 @@ row with that key, built or not, in the list that the element `id` holds.
 On the maintainer's phone, a conversation of 10 000 messages of varying
 length mounts in about 70 ms (30 messages: about 40 ms, the same rows built)
 and scrolls without a dropped frame.
+
+## Style objects
+
+`style=${{ … }}` binds each value to one property, and the property says what a
+change costs. The list and the rules are aurora's (see its README, *Style
+objects*); on a phone:
+
+| Properties | A change |
+|---|---|
+| `opacity`, `translateX`, `translateY`, `scale`, `visible` | is applied by the host on its next frame: no commit, no layout. Given a `MotionValue`, an animation or a scroll drives it on the UI thread, whatever JS does |
+| `backgroundColor`, `borderColor`, `borderRadius` | patches the node and redraws its view: no layout |
+| `width`, `height`, `padding`, `margin`, `gap`, `top`… | lays out again and moves the views whose frame changed: no node is built |
+
+```js
+html`<div style=${{
+  opacity: y.interpolate([0, 200], [1, 0.2]),
+  translateY: y.interpolate([0, 200], [0, -12]),
+  height: () => (open() ? 120 : 64),
+}}>…</div>
+<div class="flex-1 overflow-y-auto" scroll-y=${y}>…</div>`
+```
+
+The values go over the classes; `null` gives the property back to them. A
+colour is one orbit reads (`#rrggbb`, `rgb()`, `transparent`). A span inside a
+text has no view of its own: a style object does nothing on it. Each commit's
+report says whether the layout ran (`laidOut`), whatever changed the props: a
+class that only changes a background costs none either.
 
 ## Gestures
 
