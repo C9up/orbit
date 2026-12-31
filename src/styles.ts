@@ -102,6 +102,10 @@ export interface StyledElement {
 	 * (`followsChildren`); absent, `has-*` never holds.
 	 */
 	children?(): readonly StyledElement[];
+	/** Whether it has no child elements and no non-empty text (`:empty`). */
+	empty?(): boolean;
+	/** Literal white space trimmed at a block boundary still counts as text. */
+	whitespace?: boolean;
 	/**
 	 * Its parent's element children in document order, itself included
 	 * (reactive), kept when the table has position rules (`first:`, `odd:`,
@@ -140,12 +144,19 @@ let known = new Set<string>();
 let properties: StyleTable["properties"] = {};
 /** The table has `has-*` rules: elements keep their children for them. */
 let hasRules = false;
+/** The table has `empty:` rules: elements keep text runs for them. */
+let emptyRules = false;
 /** The table has position rules (`first:`, `odd:`, `nth-*`): elements keep their order. */
 let positionRules = false;
 
 /** Whether elements must keep their children, for `has-*` and position rules. */
 export function followsChildren(): boolean {
-	return hasRules || positionRules;
+	return hasRules || emptyRules || positionRules;
+}
+
+/** Whether blank text runs need to be kept for `empty:` rules. */
+export function followsEmpty(): boolean {
+	return emptyRules;
 }
 
 /**
@@ -209,6 +220,9 @@ export function useStyles(table: unknown): void {
 		(table.fonts ?? []).map((f) => [f.family.toLowerCase(), f.family]),
 	);
 	hasRules = table.rules.some((rule) => (rule.when ?? []).some(usesHas));
+	emptyRules = table.rules.some((rule) =>
+		[...(rule.when ?? []), ...targetWhen(rule)].some(usesEmpty),
+	);
 	positionRules = table.rules.some((rule) =>
 		[...(rule.when ?? []), ...targetWhen(rule)].some(usesPosition),
 	);
@@ -299,8 +313,7 @@ function holds(cond: StyleCondition, el: StyledElement): boolean {
 
 /** `:first-child`, `:last-of-type`, `:nth-last-child(2)`… on `el`, among its siblings. */
 function atPosition(el: StyledElement, name: string, of?: string): boolean {
-	// orbit does not see an element's text, which `:empty` needs.
-	if (name === "empty") return false;
+	if (name === "empty") return el.empty?.() ?? false;
 	const fromEnd =
 		name.startsWith("last-") ||
 		name.startsWith("only-") ||
@@ -392,6 +405,19 @@ function usesHas(cond: StyleCondition): boolean {
 	if ("previous" in cond) return cond.previous.when.some(usesHas);
 	if ("previousAdjacent" in cond)
 		return cond.previousAdjacent.when.some(usesHas);
+	return false;
+}
+
+function usesEmpty(cond: StyleCondition): boolean {
+	if ("position" in cond) return cond.position === "empty";
+	if ("not" in cond) return cond.not.some(usesEmpty);
+	if ("any" in cond) return cond.any.some(usesEmpty);
+	if ("all" in cond) return cond.all.some(usesEmpty);
+	if ("ancestor" in cond) return cond.ancestor.when.some(usesEmpty);
+	if ("parent" in cond) return cond.parent.when.some(usesEmpty);
+	if ("previous" in cond) return cond.previous.when.some(usesEmpty);
+	if ("previousAdjacent" in cond)
+		return cond.previousAdjacent.when.some(usesEmpty);
 	return false;
 }
 

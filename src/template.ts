@@ -69,6 +69,7 @@ import {
 	rawText,
 	type Style,
 	setRegionListener,
+	setTextChangeListener,
 } from "./node.js";
 import { report, setErrorListener } from "./report.js";
 import { Stack } from "./stack.js";
@@ -76,13 +77,20 @@ import {
 	type Computed,
 	computeStyle,
 	followsChildren,
+	followsEmpty,
 	type StyledElement,
 	viewportSize,
 } from "./styles.js";
 
 type Part = string | number; // number = index into the template's values
 type TAttr = { name: string; parts: Part[] };
-type TElement = { kind: "el"; tag: string; attrs: TAttr[]; children: TNode[] };
+type TElement = {
+	kind: "el";
+	tag: string;
+	attrs: TAttr[];
+	children: TNode[];
+	whitespace: boolean;
+};
 type TNode = TElement | { kind: "text"; parts: Part[] };
 
 const OPEN = "";
@@ -248,7 +256,13 @@ function parse(strings: TemplateStringsArray): TNode[] {
 				}
 				attrs.push({ name, parts: splitParts(value) });
 			}
-			const el: TElement = { kind: "el", tag, attrs, children: [] };
+			const el: TElement = {
+				kind: "el",
+				tag,
+				attrs,
+				children: [],
+				whitespace: false,
+			};
 			top().children.push(el);
 			if (!selfClosing && !VOID.has(tag))
 				stack.push({ tag, children: el.children });
@@ -274,12 +288,20 @@ const isBlock = (n: TNode | undefined) =>
 
 // A space next to a block boundary renders nothing in CSS; next to inline
 // content it stays. A text left empty is dropped.
-function trimAtBlocks(children: TNode[]): void {
+function trimAtBlocks(children: TNode[], owner?: TElement): void {
 	children.forEach((n, i) => {
 		if (n.kind === "el") {
-			trimAtBlocks(n.children);
+			trimAtBlocks(n.children, n);
 			return;
 		}
+		if (
+			owner &&
+			n.parts.some(
+				(part) =>
+					typeof part === "string" && part.length > 0 && !/\S/.test(part),
+			)
+		)
+			owner.whitespace = true;
 		const first = n.parts[0];
 		if (isBlock(children[i - 1]) && typeof first === "string")
 			n.parts[0] = first.trimStart();
@@ -1036,7 +1058,13 @@ interface Styled {
 }
 
 /** An element as the style table sees it, and its computed style (reactive). */
-function styled(tag: string, attrs: Attrs, ctx: Ctx, root = false): Styled {
+function styled(
+	tag: string,
+	attrs: Attrs,
+	ctx: Ctx,
+	root = false,
+	whitespace = false,
+): Styled {
 	const { className } = attrs;
 	let classes: () => readonly string[];
 	if (typeof className === "string") {
@@ -1049,10 +1077,12 @@ function styled(tag: string, attrs: Attrs, ctx: Ctx, root = false): Styled {
 	const el: StyledElement = {
 		tag,
 		root,
+		whitespace,
 		classes,
 		attribute: (name) => attributeOf(attrs, name),
 		parent: ctx.parent,
 		previous: ctx.siblings.last,
+		empty: () => isEmpty(el),
 		get vars() {
 			return holder.computed?.().vars;
 		},
@@ -1079,18 +1109,21 @@ interface Kids {
 	order: Signal<number> | null;
 	/** Its element's native node, once built: before, its children are still being built. */
 	node: NativeNode | null;
+	/** White space runs omitted from the native tree, kept for `:empty`. */
+	emptyText: NativeNode[];
 	/**
 	 * Read before the node was built, when the list was not whole yet: as a
 	 * list (`has-*`), or counted from its end (`last:`, `nth-last-*`). A count
 	 * from its start (`first:`, `odd:`) holds already, children being built in order.
 	 */
-	early: { list: boolean; fromEnd: boolean };
+	early: { list: boolean; fromEnd: boolean; empty: boolean };
 }
 
 const kidsOf = new WeakMap<StyledElement, Kids>();
 /** The children of the element a native node draws (its scroll content's too, by its parent). */
 const kidsOfNode = new WeakMap<NativeNode, Kids>();
 const elementOfNode = new WeakMap<NativeNode, StyledElement>();
+const emptyTextOwner = new WeakMap<NativeNode, Kids>();
 
 /**
  * Give `el` its reactive children, and add it to its parent's: `has-*` and
@@ -1104,7 +1137,8 @@ function followChildren(el: StyledElement, parent: StyledElement | null): void {
 		version: null,
 		order: null,
 		node: null,
-		early: { list: false, fromEnd: false },
+		emptyText: [],
+		early: { list: false, fromEnd: false, empty: false },
 	};
 	kidsOf.set(el, kids);
 	el.children = () => {
@@ -1126,6 +1160,62 @@ function followChildren(el: StyledElement, parent: StyledElement | null): void {
 		above.list.splice(at, 1);
 		changed(above);
 	});
+}
+
+/** Retain omitted white space as style metadata, without making a native box. */
+function trackEmptyText(
+	parent: StyledElement | null,
+	children: readonly Child[],
+): void {
+	if (!followsEmpty() || !parent) return;
+	const kids = kidsOf.get(parent);
+	if (!kids) return;
+	for (const child of children) {
+		if (!(child instanceof NativeNode) || child.viewName !== "RCTRawText")
+			continue;
+		kids.emptyText.push(child);
+		emptyTextOwner.set(child, kids);
+		collecting?.push(() => {
+			const at = kids.emptyText.indexOf(child);
+			if (at < 0) return;
+			kids.emptyText.splice(at, 1);
+			emptyTextOwner.delete(child);
+			changed(kids);
+		});
+	}
+}
+
+/** Whether the element has no child elements and no non-empty text. */
+function isEmpty(el: StyledElement): boolean {
+	if (el.whitespace) return false;
+	const kids = kidsOf.get(el);
+	if (!kids) return true;
+	kids.version ??= signal(0);
+	kids.version();
+	if (!kids.node) {
+		kids.early.empty = true;
+		return true;
+	}
+	if (kids.emptyText.some((text) => str(text.props.text).length > 0))
+		return false;
+	const containsContent = (children: readonly Child[]): boolean => {
+		for (const child of children) {
+			if (child instanceof Region) {
+				if (containsContent(child.items)) return true;
+				continue;
+			}
+			if (elementOfNode.has(child)) return true;
+			if (
+				child.viewName === "RCTRawText" &&
+				typeof child.props.text === "string" &&
+				child.props.text.length > 0
+			)
+				return true;
+			if (containsContent(child.children)) return true;
+		}
+		return false;
+	};
+	return !containsContent(kids.node.children);
 }
 
 function changed(kids: Kids): void {
@@ -1177,7 +1267,7 @@ function attach<T extends NativeNode>(s: Styled, node: T): T {
 		kidsOfNode.set(node, kids);
 		kids.ordered = null;
 		// Only what was read while the list was not whole is told again.
-		if (kids.early.list) kids.version?.((v) => v + 1);
+		if (kids.early.list || kids.early.empty) kids.version?.((v) => v + 1);
 		if (kids.early.fromEnd) kids.order?.((v) => v + 1);
 	}
 	return node;
@@ -1191,6 +1281,22 @@ setRegionListener((parent) => {
 		const kids = kidsOfNode.get(n);
 		if (kids) {
 			changed(kids);
+			return;
+		}
+	}
+});
+
+setTextChangeListener((parent) => {
+	if (!followsChildren()) return;
+	const owner = emptyTextOwner.get(parent);
+	if (owner) {
+		owner.version?.((v) => v + 1);
+		return;
+	}
+	for (let n = parent.parent; n; n = n.parent) {
+		const kids = kidsOfNode.get(n);
+		if (kids) {
+			kids.version?.((v) => v + 1);
 			return;
 		}
 	}
@@ -1925,7 +2031,7 @@ function element(
 		]);
 	}
 	const attrs = readAttrs(el, values);
-	const s = styled(el.tag, attrs, ctx);
+	const s = styled(el.tag, attrs, ctx, false, el.whitespace);
 	return attach(s, elementNode(el, values, ctx, attrs, s));
 }
 
@@ -1979,7 +2085,13 @@ function virtualText(
 		throw new E_ORBIT_BLOCK_IN_TEXT([el.tag]);
 	}
 	const attrs = readAttrs(el, values);
-	return textSpan(el, values, ctx, attrs, styled(el.tag, attrs, ctx));
+	return textSpan(
+		el,
+		values,
+		ctx,
+		attrs,
+		styled(el.tag, attrs, ctx, false, el.whitespace),
+	);
 }
 
 /** An inline element, its style already read: a span of the text around it. */
@@ -2128,7 +2240,8 @@ function viewChildren(
 				c.viewName === "RCTRawText" &&
 				!/\S/.test(str(c.props.text)),
 		);
-		if (run.length > 0 && !blank) out.push(textRun(ctx, run));
+		if (blank) trackEmptyText(ctx.parent, run);
+		else if (run.length > 0) out.push(textRun(ctx, run));
 		run = [];
 	};
 	for (const n of nodes) {
@@ -2136,7 +2249,7 @@ function viewChildren(
 		if (n.kind === "el") {
 			if (isInline(n) && !flexItems && !isLink(n)) {
 				const attrs = readAttrs(n, values);
-				const s = styled(n.tag, attrs, ctx);
+				const s = styled(n.tag, attrs, ctx, false, n.whitespace);
 				if (isContainer(s)) {
 					flushRun();
 					out.push(attach(s, elementNode(n, values, ctx, attrs, s)));

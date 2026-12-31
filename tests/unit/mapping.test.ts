@@ -286,6 +286,29 @@ describe("the app's style table", () => {
 		expect(box(56).width).toBe(40);
 	});
 
+	it("matches empty content and updates text and child changes", async () => {
+		const host = setup();
+		const message = signal("");
+		const child = signal(false);
+		mount(
+			html`<div class="flex gap-4"><div class="empty:hidden">${message}</div><div class="empty:hidden"></div><div class="empty:hidden"> </div><div class="empty:hidden">${() => (child() ? html`<span>message</span>` : null)}</div></div>`,
+			{ viewport },
+		);
+		const emptyViews = () =>
+			host.all("RCTView").filter(([, node]) => node.props.display === "none");
+		expect(emptyViews()).toHaveLength(3);
+		const beforeMessage = host.batches.length;
+		message("message");
+		await Promise.resolve();
+		expect(host.batches.length).toBe(beforeMessage + 1);
+		expect(emptyViews()).toHaveLength(2);
+		const beforeChild = host.batches.length;
+		child(true);
+		await Promise.resolve();
+		expect(host.batches.length).toBe(beforeChild + 1);
+		expect(emptyViews()).toHaveLength(1);
+	});
+
 	it("matches a group or a peer by what it contains (group-has-*, peer-has-*)", () => {
 		const host = setup();
 		mount(

@@ -63,6 +63,15 @@ export function setRegionListener(
 	onRegionSet = listener;
 }
 
+/** Told when a raw text node changes its content. */
+let onTextChange: (text: NativeNode) => void = () => {};
+
+export function setTextChangeListener(
+	listener: (text: NativeNode) => void,
+): void {
+	onTextChange = listener;
+}
+
 /** A run of children that a reactive slot replaces wholesale. */
 export class Region {
 	parent: NativeNode | null = null;
@@ -126,6 +135,7 @@ export class NativeNode {
 			? Object.assign(this.pendingProps, patch)
 			: { ...patch };
 		markChildrenDirty(this.parent);
+		if (this.viewName === "RCTRawText" && "text" in patch) onTextChange(this);
 	}
 }
 
