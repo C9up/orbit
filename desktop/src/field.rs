@@ -11,8 +11,7 @@ use std::ops::Range;
 use parley::editing::PlainEditorDriver;
 use parley::editing::{Cursor, Selection};
 use parley::{
-    Affinity, Alignment, BoundingBox, FontFamily, FontStyle, FontWeight, Layout, PlainEditor,
-    StyleProperty,
+    Affinity, Alignment, BoundingBox, FontStyle, FontWeight, Layout, PlainEditor, StyleProperty,
 };
 use serde_json::Value;
 use winit::keyboard::{Key, ModifiersState, NamedKey};

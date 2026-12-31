@@ -2164,7 +2164,9 @@ function inputElement(
 			readOnly: readOnly !== false || Boolean(live("?readonly")),
 			autocomplete: str(live("autocomplete")),
 			// Left out, the platform does as a browser.
-			...(spellcheck == null ? {} : { spellcheck: str(spellcheck) !== "false" }),
+			...(spellcheck == null
+				? {}
+				: { spellcheck: str(spellcheck) !== "false" }),
 		};
 	};
 	const node = new NativeNode("OrbitTextInput", {}, []);

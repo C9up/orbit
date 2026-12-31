@@ -1880,8 +1880,7 @@ function resolve(el: StyledElement, inherited: Style): Computed {
 	for (const [key, value] of Object.entries(style)) {
 		(TEXT_KEYS.has(key) ? text : box)[key] = value;
 	}
-	if (state.flex && box.flexDirection === undefined)
-		box.flexDirection = "row";
+	if (state.flex && box.flexDirection === undefined) box.flexDirection = "row";
 	const computed: Computed = {
 		box,
 		text,
