@@ -394,5 +394,5 @@ not there yet.
 
 ## Requirements
 
-`@c9up/aurora` 0.1.53 or later (its host-free `./core` and `./renderer`
+`@c9up/aurora` 0.1.59 or later (its host-free `./core` and `./renderer`
 entries), React Native 0.87 with the new architecture, Hermes.

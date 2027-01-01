@@ -62,7 +62,7 @@
     "typecheck": "tsc --noEmit -p ."
   },
   "peerDependencies": {
-    "@c9up/aurora": "^0.1.53",
+    "@c9up/aurora": "^0.1.59",
     "@c9up/photon": "^0.1.25"
   },
   "dependencies": {
@@ -71,7 +71,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.8",
-    "@c9up/aurora": "^0.1.53",
+    "@c9up/aurora": "^0.1.59",
     "@c9up/photon": "^0.1.25",
     "@tailwindcss/cli": "^4.3.3",
     "@types/node": "^22.20.1",
